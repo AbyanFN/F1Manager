@@ -1,0 +1,21 @@
+{
+  "name": "f1-manager-mobile-3d",
+  "private": true,
+  "version": "0.4.1",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "tsc && vite build",
+    "check:career": "esbuild scratch/check-all-features-sim.ts scratch/check-task22.ts --bundle --platform=node --format=cjs --out-extension:.js=.cjs --outdir=node_modules/.cache/career --sourcemap=inline && node --enable-source-maps node_modules/.cache/career/check-all-features-sim.cjs && node --enable-source-maps node_modules/.cache/career/check-task22.cjs",
+    "preview": "vite preview --host",
+    "train:ai": "esbuild scripts/train-ai.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/train-ai.mjs && node node_modules/.cache/train-ai.mjs"
+  },
+  "dependencies": {
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.170.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3"
+  }
+}

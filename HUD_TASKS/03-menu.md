@@ -1,0 +1,55 @@
+# 03 · Menu ringkas balapan
+
+**Status: DONE**  
+**Masukan:** 02 DONE. Pengendali panel HUD tersedia di `src/ui/hudPanels.ts` (API: `createHudPanels(definitions, { escapeKey? })` → `{ open, close, toggle, isOpen, activeId, sync, destroy }`; definisi `{ id, panel, content?, triggers?, hooks?: { setOpen(open, panel), isOpen(panel) } }`; default toggle/baca kelas `hidden`; contoh wiring drawer Car/HQ di `src/main.ts` blok `// Top-right drawers (Car Livery / Team HQ)`; pola backdrop `.race-stage .drawer-backdrop` di `src/style.css` agar pemicu tidak tertutup panel). Detail lengkap ada di catatan 02. Tidak ada file baru lain yang diteruskan.  
+**Prasyarat:** 01–02 DONE di indeks.  
+**Indeks:** [GAME_HUD_TASKS.md](../GAME_HUD_TASKS.md)
+
+> **PENTING — jangan buka file yang tidak diperlukan.** Ikuti aturan indeks. Satu tugas per sesi. Jika bukan NEXT atau sesi perbaikan yang ditunjuk, jangan mulai.
+
+## Batas file
+
+- **Boleh baca/edit** — index.html, src/style.css, src/main.ts. Hanya bagian tugas ini. Indeks dan file tugas aktif boleh diperbarui.
+- **Cari terbatas** — hud-top-right, open-hub-btn, auto-mgr-btn, audio-btn, quality-btn, menu().
+- **Kondisional** — 02 untuk pengendali panel. Hanya pemicu navigasi dari Track.
+- **Kondisional umum** — GAME_HUD_PLAN.html hanya baca potongan referensi visual terkait jika spesifikasi belum cukup. package.json hanya baca bagian scripts bila perintah uji belum diketahui. Boleh menjalankan toolchain proyek tanpa menelusuri file dependensi. Jika ada uji HUD yang diketahui, catat path spesifik dan alasan sebelum membaca atau mengubah uji fitur ini. File baru dari tugas terdahulu hanya jika tercatat di Masukan atau serah terima untuk ID ini. [04](./04-standings.md) hanya untuk status dan Masukan setelah lulus.
+- **Dilarang** — semua file lain. Termasuk dokumen desain umum, log lama, task lain tanpa rujukan, database, konten HQ/karier, fisika, AI balapan, .env, .git, dist dan node_modules. Jangan pindai proyek secara global. Jangan mengubah prototipe atau fitur lain.
+
+## Hasil yang diminta
+
+Kelompokkan Race, Car, HQ, Menu utama, SFX dan kualitas/FPS di ☰. AUTO tetap cepat diakses dan statusnya jelas. Sembunyikan DEV pada rilis, pertahankan akses debug yang ada. Sambungkan ke handler lama.
+
+## Uji penerimaan
+
+Coba tiap pintasan dan kembali ke Track. AUTO dan SFX berubah sekali per ketuk, status bertahan setelah panel dibuka ulang. Cek build rilis tanpa DEV. Jangan mengubah isi Car/HQ.
+
+## Catatan eksekusi wajib
+
+- **Tanggal dan lingkungan** — 2026-12-19 08:39–09:04 (lokal). Windows 11 Home Single Language, Node v22.17.0, TypeScript 5.7.2 (`node_modules`), Vite 6.0.3, Chrome 159.0.8154.108 `--headless=new` + CDP (emulasi viewport/touch + SwiftShader, **bukan perangkat HP fisik**). Server uji: Vite dev `http://127.0.0.1:5199` (mode DEV) dan `vite preview --outDir node_modules/.cache/vite-build-03` di `http://127.0.0.1:4179` (build rilis). Harness CDP sementara di `%TEMP%/f1hud03` (di luar repo, dihapus setelah sesi).
+- **Path kondisional, simbol, alasan dan hak akses**
+  - `src/ui/hudPanels.ts` (baca saja; tidak diedit) — `createHudPanels`, `HudPanelHooks`. Alasan: mendaftarkan panel `menu` ke pengendali panel tunggal dari 02 (tanpa controller kedua). Hak: baca.
+  - `HUD_TASKS/02-panels.md` (baca) — catatan serah terima pengendali panel (API + aturan backdrop). Hak: baca.
+  - `GAME_HUD_PLAN.html` (baca potongan) — CSS `#sheet`/`#sheet.quick` (baris 8–16, 60–70) dan `menu()` (baris 881) sebagai referensi visual sheet kiri-bawah dan pengelompokan tombol. Hak: baca.
+  - `package.json` (baca bagian scripts) — perintah build/uji untuk verifikasi. Hak: baca.
+  - `HUD_TASKS/04-standings.md` (baca/edit administratif setelah lulus) — status + Masukan.
+- **Perubahan dan file aktual**
+  - `index.html`: `.top-icon-bar` kini hanya berisi `#hud-menu-btn` (☰, `aria-haspopup="true"`, `aria-expanded="false"`, `aria-controls="hud-menu-panel"`) dan `#auto-mgr-btn` (AUTO, `aria-pressed="false"`). Elemen lama dipindah dengan ID tetap ke panel baru `#hud-menu-panel` (`.hud-menu-backdrop.hidden` > `.hud-menu-card` role dialog) di dalam `#race-stage` sebelum `#dev-qa-panel`: baris Race/Car/HQ (`data-drawer` `none`/`car`/`team`, tetap berkelas `.top-icon-btn`), baris `#audio-btn` + `#quality-btn` (dengan `#fps-counter`, `#quality-label`), baris `#open-hub-btn` ("⌂ Menu utama"), dan grup DEV `#hud-menu-dev` (select `#dev-session-select` 11 opsi + `#dev-reset-start-btn` + `#dev-finish-anim-btn`). Tombol tutup header berkelas `.close-drawer`. Markup `#drawer-car`/`#drawer-team` tidak disentuh.
+  - `src/style.css`: blok baru `Quick race menu (03-menu)` baris 2424–2527 (setelah `.drawer-card`): `.hud-menu-backdrop` (absolute, `inset: 46px 0 0 0` seperti drawer agar top bar tetap dapat diketuk, `z-index: 30`, `align-items: flex-end`), `.hud-menu-backdrop.hidden`, `.hud-menu-card`, `.hud-menu-head`, `.hud-menu-row` + tombol, `.active`, `.perf`, `.dev`, `.dev-sess-sel`, `.hud-menu-dev` + `.hud-menu-dev.hidden`. Override mobile di dalam media `(orientation: landscape) and (max-height: 480px)` (blok skeleton 01, baris 6079–6137): backdrop mulai di bawah top bar + padding safe-area, kartu `min(268px, 100%)`, font/padding kompak, `.top-icon-bar > .top-icon-btn` stretch setinggi bar (☰ 33×22, AUTO 51–55×22 pada 568×320), `#hud-menu-btn` font 14px. Nilai variabel skeleton 01 (`--hud-topbar-h` 28px, `--hud-row-top`, kartu 120px) tidak diubah.
+  - `src/main.ts`: (1) panel `menu` ditambahkan ke `createHudPanels([...])` (baris 4709–4716: `id: 'menu'`, panel `#hud-menu-panel`, content `.hud-menu-card`, trigger `#hud-menu-btn`) sehingga buka/tutup/switch/Escape/klik luar/aria memakai pengendali 02; (2) listener `#open-hub-btn` memanggil `hudPanels.close()` sebelum `gameMenu?.show('home')`; (3) `devJumpToSession` memanggil `hudPanels.close()` (menggantikan `sync()`) agar menu ikut tertutup; (4) `toggleAutoManage` menyetel `aria-pressed`; (5) blok baru setelah listener `.close-drawer` (baris 4739–4748): `menuDevEnabled = import.meta.env.DEV || URL ?dev` → `#hud-menu-dev` diberi `hidden` saat rilis, plus listener `#dev-reset-start-btn`/`#dev-finish-anim-btn` untuk `hudPanels.close()`. Handler lama (SFX `audioBtn`, quality, auto-mgr, open-hub, drawer Car/HQ/Race, dev session) dipakai ulang; tidak ada listener ganda pada trigger controller.
+- **Perintah, langkah uji, hasil dan bukti**
+  - `node ./node_modules/typescript/bin/tsc --noEmit` → exit 0.
+  - `node ./node_modules/vite/bin/vite.js build --outDir node_modules/.cache/vite-build-03 --emptyOutDir` → exit 0, `✓ built in 3.94s` (sebelum perbaikan CSS) dan `4.93s` (sesudah); hanya peringatan chunk >500 kB yang sudah ada.
+  - Uji interaksi nyata (CDP `Input.dispatchMouseEvent`/`Input.dispatchTouchEvent`/`Input.dispatchKeyEvent`; hit-test `elementFromPoint` sebelum tiap ketuk; spy click bubble di `document`, `#race-stage`, `#gl-canvas`). Alur: muat ulang → hub → scroll + klik `#hm-go-race-btn` ("ENTER FP1 IN 3D →") → race stage. Viewport: **568×320 dsf2 mobile + touch** (HP landscape kecil), **915×412 dsf2 mobile + mouse** (HP landscape lebar), **1366×768 dsf1 desktop + mouse**. Semua emulasi Chrome headless, bukan perangkat fisik.
+  - Dev server (DEV terlihat): 568 → PASS=138 FAIL=0; 915 → PASS=138 FAIL=0; 1366 (+ DEV jump) → PASS=143 FAIL=0. Cakupan yang lulus: top bar hanya ☰ + AUTO (tanpa kontrol DEV); ☰ buka/tutup 1 aksi, `aria-expanded` sinkron; kartu tidak menutupi top bar (☰/AUTO tetap hit-test true); kartu di dalam viewport dan mulai di bawah bar; semua item menu + grup DEV dapat diketuk; SFX ON/OFF 1× per ketuk dan status bertahan setelah menu dibuka ulang; kualitas ECO→MED→HIGH 1× per ketuk; AUTO ON/OFF 1× per ketuk + `aria-pressed`, status bertahan dan tap AUTO di bar = outside tap (menu tertutup) tanpa menyentuh kanvas; Car/HQ terbuka 1 ketuk dari ☰ lalu ☰ mengembalikan ke menu; Race kembali ke Track; isi Car (4 preset + input warna, preset PAPAYA masih berfungsi) dan HQ (`#hq-costcap`, `#hq-open-qa-panel-btn`) utuh; backdrop/lintasan menutup tanpa bocor ke kanvas/stage; Escape menutup; jeda `0` tidak berubah selama buka/isi/tutup menu; loop 10× buka → aksi (SFX/Car) → pindah/tutup = 1 aksi per ketuk, 0 bocor; Menu utama → hub (menu tertutup) → masuk race lagi → ☰ tetap 1 aksi; DEV select RACE → menu tertutup dan `#timed-session-bar` tersembunyi (sesi Race).
+  - Build rilis (`vite preview`, 4179): 915 → PASS=39 FAIL=0; 1366 → PASS=39 FAIL=0; 915 dengan tambahan cek tombol ✕ → PASS=39 FAIL=0. Cakupan: top bar ☰ + AUTO; grup DEV `display: none` di menu rilis (select tetap terpasang 11 opsi untuk handler, tidak tampil); semua item menu tampil & dapat diketuk; tombol ✕ header menutup menu tanpa bocor; SFX/AUTO 1× per ketuk; Car/HQ/Race/Menu utama berfungsi dan isi utuh; tanpa scroll horizontal. `prod/1366` juga membuka `?dev`: grup DEV tampil & select dapat diketuk (akses debug dipertahankan).
+  - Log halaman: 0 exception; hanya 404 `favicon.ico` (sudah ada sebelumnya, bukan HUD).
+- **Bug, perbaikan, uji ulang atau penghambat**
+  - Bug dalam cakupan (568×320): tombol ☰/AUTO hanya 30×21 dan 51×19 px karena tinggi bar 28px dan tombol tidak mengisi bar → target ketuk terlalu kecil. Perbaikan CSS mobile (`.top-icon-bar > .top-icon-btn` stretch + padding 0; `#hud-menu-btn` font 14px). Uji ulang dev/568 → PASS=138 FAIL=0; ukuran menjadi ☰ 33×22 dan AUTO 51×22 (AUTO `h >= 22` lulus). Build rilis di-build ulang sesudah perbaikan dan seluruh suite rilis dijalankan ulang.
+  - Catatan harness (bukan bug game): tombol masuk race di hub berada jauh di bawah lipatan halaman bergulir pada 568×320 sehingga skrip uji perlu `scrollIntoView` sebelum hit-test; setelah itu seluruh alur lulus.
+  - Penghambat: tidak ada. Tidak mengklaim bebas bug di luar cakupan uji (perangkat fisik, audio nyata, dan HQ/karier tidak diuji di sini).
+- **Serah terima per ID tujuan — 04-standings.md**
+  - Path & simbol: `index.html` → `#hud-menu-panel` (`.hud-menu-backdrop.hidden` > `.hud-menu-card`), `#hud-menu-btn` (☰), `#auto-mgr-btn`; `src/style.css` → `.hud-menu-backdrop`, `.hud-menu-card`, `.hud-menu-row`, `.hud-menu-dev` (blok `Quick race menu (03-menu)` baris 2424–2527) dan override di media `(orientation: landscape) and (max-height: 480px)` (baris 6079–6137); `src/main.ts` → definisi panel `menu` dalam `hudPanels` (`createHudPanels`, baris 4709–4716), `menuDevEnabled` (baris 4739–4748); `src/ui/hudPanels.ts` → `createHudPanels`.
+  - Alasan: 04 (klasemen ramping) menyentuh area leaderboard di `#race-stage` yang berbagi top bar 28px dan ruang di bawah `--hud-row-top`; panel ☰ menutupi area di bawah top bar (`z-index: 30`, `inset` mulai di bawah bar) dan top bar kini hanya ☰ + AUTO. Jangan menambah tombol ke `.top-icon-bar` tanpa memperbarui tata letak; panel baru cukup didaftarkan ke `hudPanels` (jangan buat controller kedua).
+  - Izin baca/edit: `src/ui/hudPanels.ts` (baca; edit hanya bila API perlu diubah), `index.html`, `src/style.css`, `src/main.ts` sesuai batas file 04 (jangan perluas izin berantai).
+
+**Status: DONE.** Prosedur penutupan selesai; jangan mulai 04 di sesi ini, lanjutkan hanya sesuai indeks.

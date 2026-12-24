@@ -1,0 +1,210 @@
+#hub-content .deck-off,#hub-content .deck-empty>:not(.deck-controls,.deck-switch){display:none!important}
+#hub-content .deck-switch{display:grid;gap:5px;min-width:0}
+#hub-content .deck-switch button,#hub-content .deck-controls button{
+ display:flex;flex-direction:column;justify-content:center;align-items:center;gap:4px;
+ min-height:42px;width:100%;min-width:0;margin:0;padding:5px;color:#d0ddec;background:#101722;
+ border:1px solid #34425a;border-radius:9px;font:bold 12px/1.15 'Segoe UI';text-align:center
+}
+#hub-content .deck-switch button[aria-pressed=true]{border-color:#ff824a;background:linear-gradient(125deg,#412e29,#2a2428);color:white}
+#hub-content .deck-switch button:hover{border-color:#ff824a}
+#hub-content .deck-switch small{font-size:11px;color:#aebed4}
+#hub-content .deck-switch button[aria-pressed=true] small{color:#ffb38e}
+#hub-content .deck-tabs{display:flex;gap:6px;margin-bottom:6px}
+#hub-content .deck-tabs button{flex:1;min-height:38px;border-radius:18px;flex-direction:row}
+#hub-content .deck-tabs [aria-pressed=true]{color:#ff9f70}
+#hub-content :is(.deck-people,.deck-split){display:grid;grid-template-columns:minmax(0,38fr) minmax(0,62fr);grid-template-rows:auto 1fr;gap:6px 12px;align-items:start;overflow:visible;max-height:none}
+#hub-content :is(.deck-people,.deck-split)>.deck-switch{grid-column:1;grid-row:2;align-self:start}
+#hub-content :is(.deck-people,.deck-split)>:not(.deck-controls,.deck-switch){grid-column:2;grid-row:1/3;min-width:0;width:100%;height:auto}
+#hub-content .deck-split{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:0 1fr;row-gap:0}
+#hub-content .deck-split:has(.deck-controls){grid-template-rows:auto 1fr;row-gap:5px}
+#hub-content .deck-split>.hm-row-card,#hub-content .deck-people>.hm-row-card{display:grid;grid-template-columns:1fr;gap:9px;align-content:center;align-self:stretch;padding:10px;background:#101925;border-radius:10px}
+#hub-content .deck-stock{grid-template-columns:repeat(3,minmax(0,1fr))}
+#hub-content .deck-stock svg{width:100%;max-height:32px}
+#hub-content .deck-split .hm-row-right{display:flex;flex-flow:row wrap;align-items:center;gap:4px}
+#hub-content .deck-split .hm-row-right button{flex:1 1 28%;padding:4px;line-height:1.15}
+#hub-content .deck-split .hm-row-right [data-fit]{flex-basis:45%}
+#hub-content .deck-split strong{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
+#hub-content .deck-caption{font-weight:500;color:#c4cfe0;letter-spacing:0;font-size:12px;padding-bottom:3px;white-space:pre-wrap}
+.deck-score{display:flex;gap:10px;align-items:center;color:#57d3c4;font-size:12px}
+#hub-content :is(.deck-score,.deck-skill,.deck-people,.hm-card:has([data-crew-mode])) progress{height:6px;flex:1;width:100%;border:none;border-radius:6px;overflow:hidden;display:block}
+#hub-content progress::-webkit-progress-bar{background:#344056}
+#hub-content progress::-webkit-progress-value{background:#54d1bf}
+#hub-content .deck-engine{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+#hub-content :is(.deck-engine,.deck-wrap) .hm-sub-card{padding:9px;gap:6px}
+#hub-content .deck-engine .hm-events-head{font-size:13px;padding-bottom:4px}
+#hub-content .deck-condition{grid-template-columns:repeat(5,minmax(0,1fr));gap:3px}
+#hub-content .deck-unit{display:grid;gap:6px}
+.deck-ring{width:clamp(34px,5vw,60px);aspect-ratio:1;display:grid;place-items:center;border-radius:50%;font-size:clamp(10px,1.35vw,14px);color:white;background:radial-gradient(circle closest-side,#101722 78%,transparent 81%),conic-gradient(var(--tone) var(--n),#3f4e69 0)}
+#hub-content .deck-unit>.hm-row-card{display:grid;grid-template-columns:1fr;gap:5px;padding:6px}
+#hub-content .deck-unit .hm-row-right{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:5px}
+#hub-content .deck-unit .hm-row-right :is(button,select){width:100%;padding:4px;min-width:0;font-size:12px}
+#hub-content .deck-penalty{display:flex;flex-flow:row wrap;gap:2px 12px}
+#hub-content .deck-penalty>div{display:flex;flex:1;gap:6px;padding:0;flex-wrap:nowrap;justify-content:space-between;border:0}
+#hub-content .deck-penalty>div span{font-size:11px}
+#hub-content .deck-controls{display:flex;align-items:center;gap:5px;grid-column:1;grid-row:1;font:600 12px 'Segoe UI';white-space:nowrap}
+#hub-content .deck-controls button{max-width:40px;min-height:38px;font-size:21px}
+#hub-content .deck-controls input{background:#0a111d;border:1px solid #374866;border-radius:8px;min-height:38px;padding:5px 8px;flex:1;min-width:0;color:white;font-size:14px}
+#hub-content .deck-names button{display:grid;grid-template-columns:auto 1fr auto;text-align:left;gap:7px;align-items:center;padding:5px 9px}
+.deck-person{display:grid;place-items:center;font:bold 11px Arial;width:29px;height:29px;border-radius:50%;background:hsl(var(--hue) 36% 25%);color:hsl(var(--hue) 91% 82%)}
+#hub-content .deck-names button small{font-size:12px;color:#88e6d0}
+#hub-content .deck-people .hm-row-right{display:flex;flex-flow:row wrap;justify-content:start;gap:5px;width:100%}
+#hub-content .deck-people .hm-row-right button{flex:auto}
+#hub-content .deck-market{padding:8px;gap:5px}
+#hub-content .deck-market>.hm-events-head{font-size:12px;padding:0}
+#hub-content .deck-market>.hm-ot-btn-row{flex-flow:row wrap;gap:4px}
+#hub-content .deck-market>.hm-ot-btn-row button{flex:1;min-height:36px;padding:4px;font-size:11px}
+#hub-content .deck-people .hm-ot-field>span{display:flex;gap:8px;align-items:center}
+#hub-content .deck-people .hm-ot-field progress{max-width:50%}
+#hub-content .deck-skill{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 14px}
+#hub-content .deck-skill>div{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;padding:3px;border:none;gap:3px}
+#hub-content .deck-skill progress{grid-column:span 2}
+#hub-content .deck-skill span{font-size:11px}
+#hub-content .deck-slots{grid-template-columns:repeat(2,minmax(0,1fr))}
+#hub-content .deck-slots .vi svg{width:34px;height:34px}
+#hub-content .deck-offers{display:block}
+#hub-content .deck-brands button{border-left:5px solid var(--brand);grid-template-columns:minmax(0,1fr) auto}
+#hub-content .deck-people>.hm-ot-sponsor-card{padding:10px;gap:6px}
+#hub-content .deck-people>.hm-ot-sponsor-card small{font-size:12px;line-height:1.35}
+#hub-content .deck-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+#hub-content .deck-metrics>div{display:grid;grid-template-columns:auto minmax(0,1fr);justify-content:start;gap:5px 10px;background:#101722;border-radius:9px;padding:8px;border:none}
+#hub-content .deck-metrics>div b{grid-column:span 2;text-align:left}
+.deck-metrics .vi{color:#76dcff}
+@media(max-width:700px){
+ #hub-content .deck-switch button{font-size:11px;padding:4px}
+ #hub-content .deck-names button{padding:4px;gap:3px}
+ #hub-content .deck-controls button{max-width:30px}
+ #hub-content .deck-engine .hm-sub-card{padding:5px}
+ #hub-content .deck-condition{gap:2px}
+ #hub-content .deck-condition button{padding:2px 0}
+ #hub-content .deck-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #hub-content .deck-stock svg{height:24px}
+ #hub-content .deck-split .hm-row-right button{font-size:11px}
+ #hub-content .deck-unit .hm-row-right :is(button,select){font-size:11px}
+}
+#game-hub.deck-focus:not(.deck-open) .hub-top-bar{display:none}
+#hub-content .deck-top{color:#ff905c;background:#1b2839;flex:none;font-size:19px;border:0;width:42px}
+#hub-content .deck-unit-cost summary{min-height:28px;font-size:12px;padding:3px 4px}
+#hub-content .deck-unit-cost[open] small{display:block;padding:6px}
+#hub-content .deck-split:has(.deck-stock)>.hm-row-card{gap:4px;padding:5px 8px}
+#hub-content .deck-stock button{padding:4px;gap:3px}
+#hub-content .deck-stock svg{height:28px}
+#hub-content .deck-penalty b{white-space:nowrap}
+#hub-content .deck-crew{display:grid;grid-template-columns:1.15fr 1fr;align-items:start;gap:8px 16px}
+#hub-content .deck-crew>:is(.hm-events-head,.v-fold,.hm-ot-note,.hm-ot-grid3,.hm-table-list,.hm-ot-btn-row){grid-column:1/-1}
+#hub-content .deck-crew>.hm-kv-list{grid-column:1;grid-row:2/4}
+#hub-content .deck-crew>.hm-ot-field{grid-column:2}
+#hub-content .deck-crew .hm-kv-list>div{padding:4px 0;display:grid;grid-template-columns:auto 1fr}
+#hub-content .deck-crew progress{grid-column:1/-1}
+#hub-content .deck-crew .hm-kv-list>div:first-child progress::-webkit-progress-value{background:#ff9958}
+#hub-content .deck-contract{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1fr);gap:12px}
+#hub-content .deck-contract>:not(.hm-kv-list,.hm-ot-form){grid-column:1/-1}
+#hub-content .deck-contract .hm-ot-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+#hub-content .deck-contract .hm-ot-form>:not(.hm-ot-field){grid-column:1/-1}
+#hub-content .deck-contract .hm-ot-note{margin:0}
+#hub-content .deck-contract .hm-kv-list{align-self:start}
+#hub-content .deck-names button{min-height:39px;padding-block:3px}
+#hub-content .deck-market>.hm-ot-btn-row .hm-ot-toggle-on{background:#f97339;color:#10151e;border-color:#ff935e}
+#hub-content .deck-market .hm-ot-filter-row button{padding-inline:2px;flex:auto}
+#hub-content .deck-market .hm-ot-market-row{padding:7px}
+#hub-content .deck-market .hm-ot-market-row small{line-height:1.25}
+#hub-content .deck-market .hm-ot-market-row .hm-ot-input{min-height:36px}
+#hub-content .deck-market .hm-row-right .hm-mini-go,#hub-content .deck-market .hm-row-right .hm-upg-btn{font-size:11px;padding:3px}
+#hub-content .deck-brands button{padding:6px}
+#hub-content .deck-offers .hm-ot-sponsor-tier{padding:0;background:none;border:0}
+#hub-content .deck-offers .hm-ot-sponsor-card{display:flex;flex-direction:column;gap:4px}
+#hub-content .deck-offers .hm-ot-sponsor-card small{line-height:1.25}
+#hub-content .deck-wrap .hm-card:has(.deck-offers)>.hm-events-head{order:2}
+#hub-content .deck-wrap .hm-card:has(.deck-slots)>.hm-events-head{order:2}
+#hub-content .deck-slots button{min-height:65px}
+#hub-content .deck-slots .vi{height:26px}
+#hub-content .deck-wrap .hm-card:has(.deck-stock)>.deck-caption{order:2}
+#hub-content .deck-wrap .hm-card:has(.deck-stock){gap:4px}
+@media(max-height:365px){
+ #hub-content .deck-tabs button{min-height:34px}
+ #hub-content .deck-market{padding:5px}
+ #hub-content .deck-market .hm-ot-filter-row button{font-size:10px}
+ #hub-content .deck-people .hm-row-card{padding:6px}
+ #hub-content .deck-contract .hm-ot-form{grid-template-columns:1fr}
+ #hub-content .deck-split:has(.deck-stock)>.hm-row-card{gap:1px}
+ #hub-content .deck-split .hm-row-right button{min-height:37px}
+ #hub-content .deck-stock svg{height:24px}
+ #hub-content .deck-people .hm-row-right button{font-size:11px}
+ #hub-content .deck-people .hm-ot-sponsor-card small{font-size:11px}
+}
+#hub-content .deck-week{grid-column:1/-1;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+#hub-content .deck-week>div{display:grid;gap:4px;justify-items:center;text-align:center;background:#101722;border-top:2px solid currentColor;border-radius:6px;padding:5px 1px;font-size:11px}
+.deck-week b{color:white}
+.REST_RECOVERY{color:#57dcbd}.SPEED_DRILL{color:#ff9163}.CONSISTENCY_DRILL{color:#86cbff}
+#hub-content .deck-week select{width:100%;padding:3px;font-size:11px}
+#hub-content .deck-crew .hm-kv-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+#hub-content .deck-crew .hm-kv-list>div{display:flex;flex-direction:column;align-items:start;gap:2px;border:0;padding:0}
+#hub-content .deck-crew .hm-kv-list>div :is(span,b){font-size:11px;text-align:left}
+#hub-content .deck-crew .hm-kv-list progress{flex:auto;max-height:6px}
+#hub-content .deck-crew>.hm-ot-field{margin:0}
+#hub-content .deck-contract .hm-kv-list>div{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:4px}
+#hub-content .deck-contract .hm-kv-list>div b{grid-column:span 2;text-align:left}
+#hub-content .deck-contract .vi{color:#8cd8ff}
+#hub-content .deck-contract .hm-ot-form{grid-template-columns:repeat(2,minmax(0,1fr));align-content:start;gap:6px}
+#hub-content .deck-contract .hm-ot-form label{font-size:12px}
+#hub-content .deck-rating{display:flex;align-items:center;gap:8px;max-width:230px;font-size:11px;font-weight:700;color:#7ce0cd;margin:4px 0}
+#hub-content .deck-cash{display:grid;grid-template-columns:auto auto minmax(0,1fr);gap:9px;align-items:center}
+#hub-content .deck-cash>div{display:grid;background:#0d1927;padding:5px 8px;border-radius:6px}
+#hub-content .deck-cash>div b{font-size:15px;color:#75e0c8}
+#hub-content .deck-cash small{font-size:11px}
+#hub-content .deck-offers .hm-ot-sponsor-card{gap:3px;padding:6px 9px}
+#hub-content .deck-offers .hm-ot-sponsor-card button{width:100%}
+#hub-content .deck-switch .deck-person{font-size:11px}
+#hub-content .deck-people .hm-ot-market-row small{display:block}
+#hub-content .deck-people .hm-ot-market-row strong{font-size:13px}
+#hub-content .deck-market .deck-controls{gap:4px}
+@media(max-height:400px){
+ #hub-content .deck-market:has(.deck-controls) .deck-names button{min-height:36px;padding:3px}
+ #hub-content .deck-market .deck-controls button,#hub-content .deck-market .deck-controls input{min-height:36px}
+ #hub-content .deck-market .deck-names{gap:3px}
+ #hub-content .deck-market .deck-people{row-gap:3px}
+ #hub-content .deck-crew .hm-events-head{font-size:12px;padding:0}
+ #hub-content .deck-crew .hm-kv-list{gap:4px}
+ #hub-content .deck-crew .hm-kv-list>div span{line-height:1.15}
+ #hub-content .deck-week .vi svg{width:14px;height:14px}
+ #hub-content .deck-week>div{gap:2px;padding:3px 0}
+ #hub-content .deck-week span{font-size:10px}
+ #hub-content .deck-crew{row-gap:4px}
+}
+#hub-content .deck-offers .hm-ot-sponsor-card .hm-ot-btn-row{margin:0;gap:2px}
+#hub-content .deck-offers .hm-ot-sponsor-card .hm-upg-btn{min-height:37px}
+#hub-content .deck-offers .deck-people{row-gap:3px}
+#hub-content .deck-offers .deck-names button{min-height:36px}
+#hub-content .deck-offers .deck-names{gap:3px}
+#hub-content .deck-wrap .hm-card:has(.deck-offers){padding:4px 7px}
+#hub-content .deck-offers .deck-tabs{margin:0 0 4px}
+#hub-content .deck-offers .deck-tabs button{min-height:35px}
+#hub-content .deck-offers .deck-cash>div{padding:2px 5px}
+#hub-content .deck-crew .v-fold{grid-column:1/-1}
+#hub-content .deck-crew .deck-week{grid-row:4}
+#hub-content .deck-crews .hm-ot-field{min-width:0}
+#hub-content .deck-unit-cost summary{color:#b9d5f3}
+#hub-content .deck-contract .hm-ot-form .hm-ot-field{min-width:0}
+@media(max-width:600px){
+ #hub-content .deck-offers .deck-tabs button{font-size:10px}
+ #hub-content .deck-cash>div b{font-size:12px}
+ #hub-content .deck-brands button{grid-template-columns:1fr}
+ #hub-content .deck-brands button small{display:none}
+ #hub-content .deck-crew .hm-kv-list>div :is(span,b){font-size:10px}
+}
+#hub-content .deck-session>.hm-table-list{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+#hub-content .deck-session .hm-row-card{display:flex;flex-direction:column;align-items:stretch;gap:4px;justify-content:flex-start;padding:8px}
+#hub-content .deck-session .hm-row-card strong{font-size:13px}
+#hub-content .deck-session .hm-row-card small{font-size:11px}
+#hub-content .deck-session .hm-row-card progress{height:6px;width:100%;overflow:hidden;border-radius:4px;border:none}
+#hub-content .deck-session .hm-row-card .hm-ot-btn-row{display:grid;grid-template-columns:1fr auto;gap:4px}
+#hub-content .deck-session .hm-row-card .hm-ot-btn-row .hm-ovr-pill{display:none}
+#hub-content .deck-session>.hm-events-head{order:2}
+#hub-content .deck-session>.hm-ot-btn-row{display:flex;flex-wrap:wrap;align-items:center}
+#hub-content .deck-session .hm-ot-note{margin:0;padding:3px;background:none;border:0}
+#hub-content .deck-session input.hm-ot-input{width:100%!important;min-width:0}
+#hub-content .deck-crew .deck-week select{white-space:nowrap;font-size:12px}
+@media(max-height:365px){
+ #hub-content .deck-wrap:has(.deck-offers) .deck-tabs button{min-height:32px}
+ #hub-content .deck-offers .hm-ot-sponsor-card small{font-size:11px;line-height:1.1}
+ #hub-content .deck-crew .deck-week select{font-size:11px}
+}

@@ -1,0 +1,39 @@
+.hub-race-alert {
+  --signal: #ffca52;
+  position: fixed;
+  z-index: 10000;
+  bottom: calc(var(--bar, 56px) + env(safe-area-inset-bottom) + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  width: max-content;
+  max-width: 93vw;
+  border-radius: 11px;
+  border: 1px solid var(--signal);
+  box-shadow: 0 4px 18px #0009;
+  background: #101a2a;
+  overflow: hidden;
+}
+.hub-race-alert[data-kind=weather] { --signal: #72d5ff }
+.hub-race-alert[data-kind=pit] { --signal: #ff985d }
+.hub-race-alert[data-kind=red] { --signal: #ff7373 }
+.hub-race-alert[data-kind=finish] { --signal: #61e3c8 }
+.hub-race-alert[hidden], .hub-race-alert button[hidden] { display: none !important }
+body .hub-race-alert button {
+  min-width: 44px;
+  min-height: 44px;
+  display: flex;
+  gap: 10px;
+  padding: 4px 11px;
+  align-items: center;
+  justify-content: center;
+  font: 700 clamp(13px,1.65vw,17px)/1.2 'Segoe UI',sans-serif;
+  background: transparent;
+  color: #fff;
+  border: 0;
+  cursor: pointer;
+}
+body .hub-race-alert button + button { border-left: 1px solid #ffffff30 }
+body .hub-race-alert .hra-close { font-size: 22px }
+.hub-race-alert svg { flex: none; width: 23px; fill: none; stroke: var(--signal); stroke-width: 2; stroke-linejoin: round }
+.hub-race-alert .hra-return span { background: var(--signal); color: #0c1421; padding: 7px 12px; border-radius: 6px; white-space: nowrap }

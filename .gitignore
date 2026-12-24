@@ -1,0 +1,18 @@
+# Dependencies & build artefacts
+node_modules/
+dist/
+scratch/
+
+# Vite / TypeScript caches
+.vite/
+*.tsbuildinfo
+
+# Logs
+*.log
+npm-debug.log*
+
+# Editor & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

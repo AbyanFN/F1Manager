@@ -1,0 +1,76 @@
+<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>F1 Manager 26 • Preview Karier</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#090c12;color:#fafafa;font:16px "Segoe UI",sans-serif;--hot:#ff642c;--paint:#ff642c}
+body:before{content:"";position:fixed;inset:0;background:radial-gradient(ellipse at 76% 51%,#344052 0,transparent 48%),linear-gradient(106deg,#090c12 32%,#171e29);z-index:-2}
+header,footer,main,.row,button,.line{display:flex;align-items:center;justify-content:space-between;gap:14px}
+header,footer{margin:0 5vw;height:88px;border-bottom:1px solid #ffffff24}footer{border-top:1px solid #ffffff24;border-bottom:0;height:65px}
+.logo{font:italic 900 21px Arial;letter-spacing:-1px}.logo:before{content:'';display:inline-block;transform:skew(-29deg);width:32px;height:16px;margin-right:13px;background:linear-gradient(90deg,var(--hot) 45%,transparent 45% 54%,var(--hot) 54% 78%,transparent 78% 87%,var(--hot) 87%)}
+em,small{color:var(--hot)}small,footer,#steps,label,.tag{font: bold 12px/1.45 Consolas,monospace;letter-spacing:1.6px;text-transform:uppercase}
+footer,#steps,label,.tag{color:#aeb9ca}main{min-height:calc(100svh - 153px);padding:38px 5vw 38px 8vw;position:relative;overflow:hidden}
+section{width:39%;max-width:510px;z-index:2}h1{font:italic 900 clamp(44px,5vw,90px)/.98 Arial;letter-spacing:-.059em;margin:20px 0;text-transform:uppercase;overflow-wrap:anywhere}
+p{color:#bcc5d3;line-height:1.55;margin:0 0 26px;max-width:420px}
+button,input,select,.line{color:white;font:600 16px "Segoe UI",sans-serif;border:1px solid #ffffff35;background:#171d28;border-radius:7px;padding:15px 18px;width:100%;margin:9px 0}
+button{cursor:pointer;text-align:left}button:hover,button:focus-visible{border-color:var(--hot);filter:brightness(1.16)}button.go{background:var(--hot);color:#100e0e;border:none;font-weight:800}button b{font:24px Arial}button span{display:block;font-size:14px;color:#b2bdce;margin-top:5px}
+input[type=color]{height:54px;padding:6px}label{display:block;margin-top:14px}.row>*{flex:1;min-width:0}.line{background:#0b101995;font-size:14px;color:#aeb9ca}.line strong{color:white;text-align:right;overflow-wrap:anywhere;max-width:68%}
+#back{width:auto;padding:5px 0;background:none;border:0;font-size:14px;color:#bcc5d3}#back:hover{color:white}
+aside{position:absolute;right:0;width:58%;height:min(48vw,78vh);pointer-events:none;display:grid;place-items:center}
+#number{font:italic 900 min(34vw,54vh)/1 Arial;letter-spacing:-.11em;padding-right:.13em;transform:translateY(-22%);color:var(--paint);opacity:.83;mask-image:linear-gradient(black 40%,transparent 91%)}
+aside:before{content:'';position:absolute;inset:65% 0 -50%;background:repeating-linear-gradient(0deg,#fff1 0 1px,transparent 1px 45px),repeating-linear-gradient(90deg,#fff1 0 1px,transparent 1px 80px);transform:perspective(230px) rotateX(65deg);mask-image:radial-gradient(ellipse,black,transparent 67%)}
+canvas{position:absolute;width:100%;height:100%;top:4%;filter:drop-shadow(0 22px 14px #000a)}
+#caption{position:absolute;bottom:2%;border-left:4px solid var(--paint);padding:0 13px;color:white;overflow-wrap:anywhere;max-width:90%}
+#portrait{width:55%;position:absolute;bottom:10%;filter:drop-shadow(0 20px 30px #0008)}
+@media(max-height:560px) and (orientation:landscape){header,footer{height:44px}main{padding:15px 5vw;min-height:calc(100svh - 88px)}section{width:46%}h1{font-size:32px;margin:9px 0}button,input,select,.line{padding:8px;margin:6px 0}p{font-size:14px;margin-bottom:8px}}
+
+button,select,input{touch-action:manipulation}
+button{min-height:46px}
+.liveries,.palette{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}
+.liveries button,.palette button{margin:0;display:grid;gap:4px;justify-content:stretch;text-align:center;padding:4px;min-width:0;font:bold 12px Consolas,monospace}
+.liveries i{height:15px;border-radius:3px}
+.liveries [aria-pressed=true]{border-color:white;background:#3a485d}
+.palette{grid-template-columns:repeat(7,1fr);margin-bottom:14px}
+.palette button{background:radial-gradient(circle,var(--swatch) 48%,transparent 51%);border:0}
+#steps:after{content:'';display:block;height:3px;margin-top:5px;background:linear-gradient(to right,var(--hot) var(--progress),transparent var(--progress))}
+#teams:before,#new:before{content:'';flex:none;width:40px;height:40px;background:repeating-conic-gradient(white 0 25%,#414b5c 25% 50%) 0 0/14px 14px;clip-path:polygon(15% 5%,100% 5%,85% 95%,0 95%)}
+#new:before{background:var(--hot);clip-path:polygon(42% 8%,58% 8%,58% 42%,92% 42%,92% 58%,58% 58%,58% 92%,42% 92%,42% 58%,8% 58%,8% 42%,42% 42%)}
+#new div,#teams div{flex:1}
+@media(max-height:560px) and (orientation:landscape){
+ aside{position:fixed;top:12vh;width:50%;right:1vw}
+ #portrait{height:85%}
+}
+
+
+@media(orientation:landscape) and (max-height:600px){
+ body{overflow:hidden;display:grid;height:100dvh;grid-template-rows:40px minmax(0,1fr) 44px}
+ header,footer{height:auto;margin:0 4vw}#back{margin:0;min-height:42px}
+ .logo{font-size:17px}
+ main{padding:0 4vw;min-height:0;align-items:stretch}
+ section{overflow:auto;width:50%;max-width:none;scrollbar-width:thin;padding:6px 10px 6px 0;align-self:center;max-height:100%}
+ aside{position:absolute;right:1%;width:48%;top:0;height:100%}
+ #portrait{height:88%;width:90%}
+ #caption{bottom:3%;font-size:11px}
+ h1{font-size:clamp(22px,7vh,36px);margin:4px 0 8px}
+ h1 br{display:none}
+ h1 br:after{content:" "}
+ p{font-size:13px;margin:6px 0;line-height:1.3}
+ button,input,select,.line{padding:6px 10px;margin:4px 0;font-size:14px}
+ input,select{font-size:16px;min-height:42px}
+ label{margin:3px 0;font-size:11px}
+ button{min-height:44px}
+ button span{font-size:12px;margin-top:2px}
+ section>small,[data-page=teams] label:has(#team),[data-page=teams] p,[data-page=profile] p{display:none}
+ [data-page=teams] section{display:grid;grid-template-columns:1fr 1fr;gap:4px 6px}
+ [data-page=teams] section>*{grid-column:1/-1;margin:0}
+ [data-page=teams] section>button{grid-column:auto;font-size:13px}
+ .liveries{gap:4px}
+ .line{padding:4px 9px;font-size:13px}
+ .palette{margin:0;gap:0}
+ [data-page=profile] section>button{width:49%;display:inline-flex;font-size:13px}
+ [data-page=profile] #face{margin-right:2%}
+}
+</style>
+<header><div class="logo">F1 MANAGER <em>26</em></div><div id="steps"></div></header>
+<main><section></section><aside><div id="number">26</div><canvas></canvas><div id="portrait"></div><div id="caption" class="tag"></div></aside></main>
+<footer><button id="back">← &nbsp; Kembali</button><div>Preview karier &nbsp; / &nbsp; Offline</div></footer>
+<script>/*APP*/</script></html>
+

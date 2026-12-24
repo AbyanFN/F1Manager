@@ -1,0 +1,241 @@
+#hub-content:has(.pit-view){--mint:#65e2cb;--sky:#82dbff;--hot:#ff8046;--touch:39px;--gap:6px}
+#hub-content>.pit-view{margin-bottom:5px}
+#hub-content:has(.pit-view) .deck-tabs button,#hub-content .pit-btn,#hub-content .pit-tools select,#hub-content .pit-star{border-radius:8px;background:#182638;border:1px solid #364b64;color:#deeafd;font:600 clamp(11px,1.48vw,16px)/1.15 'Segoe UI',sans-serif;min-height:var(--touch);padding:4px 8px;display:flex;align-items:center;justify-content:center;gap:6px}
+#hub-content:has(.pit-view) .deck-tabs button[aria-pressed=true],#hub-content .pit-btn[aria-pressed=true],#hub-content .pit-btn:hover{background:#36241f;border-color:var(--hot);color:#ff9c6f}
+#hub-content .pit-dialog{color:#e8f1ff;width:min(780px,92vw);margin:auto;border:1px solid #405573;border-radius:14px;padding:0;background:#121e2f;max-height:90dvh;overflow:auto;font-size:13px}
+.pit-dialog::backdrop{background:#040915cb}
+.pit-dialog>header,.pit-tools,.pit-actions,.pit-offer{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.pit-dialog>header{background:#1b2b40;padding:6px 12px;position:sticky;top:0;z-index:2}
+.pit-dialog>section{padding:12px;display:grid;gap:9px}
+.pit-dialog section>small{color:#a7c5df}
+.pit-facts,.pit-pair,.pit-compare,.pit-driver-stats,.pit-axes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.pit-facts>div,.pit-meter,.pit-compare article{background:#0c1522;padding:8px;border-radius:8px;display:grid;gap:4px}
+.pit-facts span,#hub-content .pit-meter small,.pit-compare small{font-size:12px;color:#a9c2db;line-height:1.2}
+.pit-meter{grid-template-columns:minmax(0,1fr) auto;align-items:center;color:var(--mint);font-size:14px}
+#hub-content .pit-meter progress{width:100%;grid-column:1/-1;display:block;height:5px;border:0;border-radius:4px;overflow:hidden}
+#hub-content .pit-meter:nth-child(2) progress::-webkit-progress-value{background:var(--hot)}
+#hub-content .deck-tabs .deck-caption{display:flex;align-items:center;gap:6px;max-width:48%;font-size:12px;white-space:normal;line-height:1.25;padding:0 6px}
+#hub-content .deck-stock svg{height:clamp(27px,10dvh,65px);max-height:none}
+#hub-content .deck-stock button{padding:6px 3px;background:radial-gradient(ellipse,#23394f,#0c1421)}
+#hub-content .deck-stock button[aria-pressed=true]{background:#38271f}
+#hub-content .deck-split .hm-row-card{align-content:space-evenly}
+#hub-content .deck-split [data-fit]{color:#9ce7ff}
+#hub-content .deck-split [data-mfg-speed=EMERGENCY]{border-color:#fb985a;color:#ffac72;background:#312423}
+#hub-content .deck-engine .hm-events-head{display:flex;align-items:center;gap:9px;color:var(--paint);font:italic 900 clamp(13px,2vw,21px) Arial}
+#hub-content .deck-unit>.hm-row-card>div:first-child{display:flex;align-items:center;justify-content:space-between;gap:4px}
+#hub-content .deck-unit>.hm-row-card small{font-size:11px}
+.pit-rack{display:grid;grid-template-columns:repeat(auto-fit,minmax(52px,1fr));gap:4px}
+#hub-content .pit-rack button{flex-direction:column;gap:1px;padding:4px;background:linear-gradient(var(--mint),var(--mint)) left bottom/var(--health) 3px no-repeat,#0a1421}
+#hub-content .pit-rack button[aria-pressed=true]{color:var(--paint);border-color:var(--paint)}
+#hub-content .deck-engine+.hm-ot-note{font-size:11px;padding:4px;margin:4px 0}
+.pit-panel{display:grid;grid-template-columns:35% 1fr;gap:10px}
+.pit-art{border-radius:10px;background:repeating-linear-gradient(90deg,#79bbff09 0 1px,transparent 1px 18px),repeating-linear-gradient(#79bbff09 0 1px,transparent 1px 18px),radial-gradient(ellipse,#243e54,#0b1624);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:6px;gap:4px;text-align:center;font:italic 800 clamp(12px,1.6vw,21px) Arial}
+.pit-art svg{width:100%;height:clamp(65px,27dvh,190px)}
+.pit-stack{display:grid;gap:4px}
+.pit-stack>div{display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,1.4fr);align-items:center;gap:6px;background:#0d1624;border-radius:7px;padding:6px 9px;color:#b2c9dd;font-size:clamp(11px,1.45vw,16px)}
+.pit-stack b{color:#ecf4ff;text-align:right}
+.pit-stack i,.pit-panel strong,.deck-session i{color:var(--sky)}
+.pit-level{display:flex;gap:4px;width:94%}
+.pit-level span{flex:1;background:#33435b;padding:3px;color:#d1ddee;border-radius:4px}
+.pit-level .on{background:var(--hot);color:#101825}
+#hub-content .pit-engine>.hm-ot-btn-row{display:flex;gap:6px;flex-wrap:wrap}
+#hub-content .pit-engine>.hm-ot-btn-row button{flex:auto;min-height:var(--touch)}
+#hub-content .deck-session>.hm-events-head{display:none}
+#hub-content .deck-session .hm-row-card strong{display:flex;align-items:center;gap:4px}
+#hub-content .deck-session input[type=range]{width:100%;min-height:22px;height:22px;accent-color:var(--hot);margin:0}
+#hub-content .deck-session .hm-row-card>small{line-height:1.2}
+#hub-content .deck-session>.hm-ot-btn-row{justify-content:space-between}
+#hub-content .pit-tools{width:100%;font-size:12px;font-weight:500;letter-spacing:0;color:var(--sky)}
+#hub-content .pit-tools>span{margin-right:auto}
+#hub-content .pit-tools .pit-btn,#hub-content .pit-star{color:#ffbf60}
+#hub-content .pit-star{float:right;font-size:24px;width:40px;margin-left:5px}
+#hub-content .pit-recruit .hm-ot-market-row{gap:5px;padding:7px}
+#hub-content .pit-recruit>.hm-events-head{padding:0;border:0}
+#hub-content .pit-recruit .hm-ot-market-row small{font-size:12px;line-height:1.27}
+#hub-content .pit-recruit .deck-rating{display:none}
+#hub-content .pit-recruit .hm-ot-market-row strong{font-size:14px}
+#hub-content .pit-recruit .hm-row-right button{min-height:var(--touch);padding:3px}
+#hub-content .pit-offer{clear:both;margin-top:4px}
+#hub-content .pit-offer label{display:flex!important;align-items:center;gap:6px;font-size:12px;flex:1}
+#hub-content .pit-offer input{width:85px;min-height:var(--touch)}
+#hub-content .pit-offer button{font-size:11px;flex:1}
+.pit-compare,.pit-driver-stats{grid-template-columns:repeat(3,minmax(0,1fr))}
+.pit-compare article{align-content:start;gap:7px}
+#hub-content .pit-compare .pit-meter{background:#17283b}
+#hub-content .pit-compare button:first-of-type{background:var(--hot);color:#090e18}
+.pit-axes{grid-template-columns:repeat(5,minmax(0,1fr))}
+.pit-axes .pit-meter{display:flex;flex-direction:column;padding:4px}
+.pit-saved .deck-person{outline:2px solid #ffbf60}
+#hub-content .pit-recruit .hm-ot-filter-row button{white-space:nowrap}
+#hub-content .pit-recruit .hm-ot-filter-row button:nth-child(3),#hub-content .pit-recruit .hm-ot-filter-row button:last-child{flex:1.6}
+#hub-content .pit-recruit .hm-ot-market-row .pit-pair{clear:both}
+#hub-content .deck-contract:has(.pit-exit){display:flex;flex-direction:column;gap:5px}
+#hub-content .deck-contract .hm-events-head{display:flex;align-items:center;justify-content:space-between;padding:0;gap:5px}
+#hub-content .deck-contract .hm-events-head span{font-size:12px;color:var(--mint)}
+#hub-content .deck-contract .hm-ot-form{grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 10px}
+#hub-content .deck-contract .hm-ot-form :is(input:not([type=checkbox]),select){min-height:var(--touch);padding:4px}
+#hub-content .deck-contract .hm-ot-btn-row button{flex:1;min-height:var(--touch)}
+#hub-content .pit-exit{font-size:12px!important;line-height:1.2}
+#hub-content .pit-exit input{width:18px;height:18px}
+#hub-content .v-driver:has(.pit-actions){gap:7px;min-width:0;padding:9px}
+#hub-content .v-driver .hm-drv-header-row>div{flex:1;min-width:0}
+#hub-content .pit-driver-stats .pit-meter{display:flex;flex-direction:column;padding:4px}
+#hub-content .pit-driver-stats small{font-size:10px}
+#hub-content .pit-actions button{flex:1}
+#hub-content .pit-actions button+button{color:#ffcb70}
+#hub-content .pit-reserve .hm-kv-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+#hub-content .pit-reserve .hm-kv-list>div{display:flex;background:#0a1421;padding:6px;border-radius:8px;gap:5px;flex-wrap:wrap;align-items:center}
+#hub-content .pit-reserve .hm-kv-list>div:nth-child(4){grid-column:span 2}
+.pit-reserve .pit-meter{flex:1;padding:2px}
+#hub-content .pit-reserve button{flex:1}
+#hub-content .pit-reserve .hm-ot-note{margin:0;padding:5px;font-size:12px}
+#hub-content .pit-training .deck-skill{grid-template-columns:28% repeat(2,minmax(0,1fr));gap:3px 9px}
+#hub-content .pit-training .deck-skill .pit-radar{display:grid;grid-area:1/1/5/2}
+.pit-radar svg{width:100%;max-height:132px}
+#hub-content .pit-training .deck-skill>div:nth-child(2){grid-column:span 2}
+#hub-content .pit-training{gap:5px;padding:8px}
+#hub-content .pit-training .hm-ot-note{padding:3px;margin:0;font-size:12px}
+#hub-content .deck-market:not(.pit-recruit) .hm-row-right{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+#hub-content .deck-market:not(.pit-recruit) .hm-row-right button{font-size:11px;padding:3px}
+#hub-content .deck-market:not(.pit-recruit) .hm-row-card{gap:5px;padding:7px}
+
+#hub-content .pit-links,#hub-content .pit-filter{display:none}
+.pit-flash summary{background:#123033;color:#89ebda;cursor:pointer;padding:4px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px}
+#hub-content .pit-recruit .hm-row-card>div:first-child{display:block;position:relative;min-width:0;padding-right:43px}
+#hub-content .pit-recruit .pit-star{position:absolute;right:0;top:0;min-height:38px}
+#hub-content .pit-recruit .hm-row-card>div:first-child>:is(.pit-offer,.pit-axes,.pit-pair){margin-right:-43px;margin-top:6px}
+#hub-content .pit-recruit .hm-row-card>div:first-child>:is(.pit-axes,.pit-pair){margin-top:10px}
+#hub-content .pit-recruit .hm-row-card{gap:5px;padding:6px}
+#hub-content .pit-recruit .deck-people .hm-row-right{align-items:center}
+#hub-content .pit-recruit .deck-people .hm-row-right .hm-ovr-pill{white-space:nowrap}
+#hub-content .pit-notes{display:grid;gap:6px}
+#hub-content .pit-notes small{color:var(--sky)}
+#hub-content .deck-engine .hm-row-right{grid-template-columns:1fr 1.2fr}
+#hub-content .deck-engine .hm-row-right :is(select,button){min-height:var(--touch)}
+#hub-content .pit-view~.deck-engine .hm-sub-card{gap:4px;padding:6px}
+#hub-content .pit-view~.deck-engine .hm-row-card{gap:4px;padding:4px}
+#hub-content .deck-engine .hm-events-head{padding-bottom:2px}
+#hub-content .pit-view~.deck-wrap .pit-engine .pit-art svg{height:clamp(62px,23dvh,164px)}
+#hub-content .hm-grid-2:has(>.v-driver){grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+#hub-content .deck-market .hm-row-card:has([data-academy-promote])>div:first-child{display:block}
+#hub-content .deck-market .hm-row-card:has([data-academy-promote]) .pit-driver-stats{margin:4px 0}
+#hub-content .pit-driver-stats .pit-meter:last-child b::after{content:"%"}
+#hub-content .deck-market .pit-driver-stats .pit-meter:last-child b::after{content:""}
+@media(max-height:370px),(max-width:700px){
+ #hub-content:has(.pit-view){--touch:34px}
+ #hub-content>.pit-view{margin-bottom:3px}
+ #hub-content:has(.pit-view) .deck-tabs{margin-bottom:4px;gap:4px}
+ #hub-content:has(.pit-view) .deck-tabs button{padding:3px}
+ #hub-content .pit-view~.deck-wrap .hm-sub-card,#hub-content .deck-market.pit-recruit{padding:5px;gap:4px}
+ #hub-content .deck-stock svg{height:24px}
+ #hub-content .deck-stock button{padding:4px 1px;gap:2px}
+ #hub-content .deck-split .hm-row-card{gap:3px;padding:4px}
+ #hub-content .deck-split .hm-row-card strong{font-size:11px;gap:3px}
+ #hub-content .deck-split .hm-row-right button{min-height:34px;font-size:11px}
+ #hub-content .deck-tabs .deck-caption{font-size:11px}
+ #hub-content .deck-engine .hm-events-head{font-size:12px}
+ #hub-content .deck-unit .hm-row-card>div:first-child{display:none}
+ #hub-content .pit-rack button{min-height:34px;padding:2px;font-size:11px}
+ #hub-content .deck-engine .hm-row-right :is(select,button){font-size:11px;padding:2px}
+ #hub-content .deck-condition button{padding:2px;gap:2px}
+ #hub-content .pit-stack>div{padding:3px 5px;grid-template-columns:1fr 1.4fr;gap:3px;font-size:11px}
+ #hub-content .pit-stack .vi{display:none}
+ #hub-content .pit-art{padding:3px;font-size:11px}
+ #hub-content .pit-panel{gap:5px}
+ #hub-content .pit-engine>.hm-ot-btn-row button{padding:3px;font-size:11px}
+ #hub-content .deck-session .hm-row-card{padding:5px;gap:3px}
+ #hub-content .deck-session .hm-row-card strong{font-size:11px;min-height:28px}
+ #hub-content .deck-session .hm-row-card input[type=number],#hub-content .deck-session .hm-ot-btn-row button{min-height:33px}
+ #hub-content .deck-session .hm-row-card .vi{display:none}
+ #hub-content .deck-session .hm-ot-btn-row{gap:4px;font-size:11px}
+ #hub-content .pit-view~.deck-wrap .v-driver{gap:3px;padding:6px}
+ #hub-content .v-driver .hm-drv-portrait{width:50px;height:62px}
+ #hub-content .v-driver .hm-drv-header-row{gap:5px}
+ #hub-content .v-driver .hm-star-badge{font-size:8px;padding:1px}
+ #hub-content .v-driver .hm-tag-cyan{font-size:10px}
+ #hub-content .v-driver h3{font-size:14px;margin:2px 0}
+ #hub-content .v-driver .mp-skills{gap:5px;padding:3px 0}
+ #hub-content .v-driver .mp-skills label{font-size:10px}
+ #hub-content .v-driver .hm-kv-list{padding:0;gap:3px}
+ #hub-content .pit-driver-stats{gap:3px}
+ #hub-content .pit-driver-stats .pit-meter{font-size:12px;gap:2px;padding:2px}
+ #hub-content .pit-driver-stats small{font-size:9px}
+ #hub-content .pit-actions button{font-size:10px;padding:3px}
+ #hub-content .pit-reserve .hm-kv-list>div{padding:4px;gap:3px}
+ #hub-content .pit-reserve button{min-height:34px}
+ #hub-content .deck-market:not(.pit-recruit) .hm-row-right button{min-height:34px}
+ #hub-content .deck-market:not(.pit-recruit) .hm-row-card small{font-size:11px;line-height:1.1}
+ #hub-content .pit-training{padding:5px;gap:3px}
+ #hub-content .pit-training .hm-events-head{padding:0}
+ #hub-content .pit-training select{min-height:34px}
+ #hub-content .pit-training .deck-skill{gap:3px}
+ #hub-content .pit-training .deck-skill>div{padding:1px}
+ #hub-content .pit-training .deck-skill span{font-size:10px}
+ #hub-content .pit-training .deck-skill b{font-size:11px}
+ #hub-content .pit-filters{display:none}
+ #hub-content .pit-filter{display:flex}
+ #hub-content .pit-tools{gap:3px}
+ #hub-content .pit-tools>span{font-size:10px;white-space:normal}
+ #hub-content .pit-tools :is(select,.pit-btn){padding:2px;font-size:11px;max-width:25vw}
+ #hub-content .pit-recruit .deck-people{column-gap:6px}
+ #hub-content .pit-recruit .hm-row-card>div:first-child>strong{font-size:12px;line-height:1.15}
+ #hub-content .pit-recruit .hm-row-card>div:first-child>small{font-size:11px;line-height:1.14}
+ #hub-content .pit-recruit .hm-row-card>div:first-child>:is(.pit-offer,.pit-axes,.pit-pair){margin-top:4px}
+ #hub-content .pit-recruit .pit-offer input{width:58px}
+ #hub-content .pit-recruit .hm-row-right button{padding:2px;font-size:10px}
+ #hub-content .pit-recruit .hm-row-card{gap:4px;padding:4px}
+ #hub-content .pit-recruit .pit-axes .pit-meter{padding:1px;gap:1px}
+ #hub-content .pit-recruit .pit-axes .pit-meter small{font-size:10px}
+ #hub-content .pit-recruit .deck-names button{min-height:34px;padding:2px}
+ #hub-content .deck-contract .hm-ot-form{gap:3px 6px}
+ #hub-content .deck-contract .hm-events-head{font-size:12px}
+ #hub-content .deck-contract .hm-ot-form label{font-size:11px}
+ #hub-content .deck-contract .pit-exit{font-size:10px!important}
+ #hub-content .pit-compare article{gap:4px;padding:4px}
+ #hub-content .pit-compare .pit-meter{padding:4px}
+}
+
+#hub-content .pit-job{display:grid;grid-template-columns:19% minmax(0,1fr) auto;gap:10px;align-items:center}
+.pit-job svg{width:100%;height:48px}
+.pit-job progress{width:100%;height:7px;display:block;border:0;border-radius:6px;overflow:hidden;margin-top:6px}
+#hub-content .deck-contract .pit-dialog .hm-kv-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+#hub-content .deck-contract .pit-dialog .hm-kv-list>div{background:#0b1624;border-radius:7px;padding:6px;border:none}
+#hub-content .pit-recruit .pit-money{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
+.pit-money span{padding:4px 6px;border-radius:5px;background:#152e3d;color:#84d9ff;font-size:12px;font-weight:600}
+.pit-money span:nth-child(2){background:#342822;color:#ffb077}
+#hub-content .pit-lead>.hm-events-head{margin:0}
+#hub-content .pit-lead .pit-axes .pit-meter{padding:4px}
+#hub-content .pit-recruit .deck-controls{min-width:0}
+#hub-content .pit-lead .hm-row-card{align-content:start}
+#hub-content .pit-lead .hm-row-card>div:first-child>.pit-axes{margin-top:4px}
+@media(min-height:371px) and (min-width:701px){
+ #hub-content .pit-tools select.pit-filter,#hub-content .pit-btn.pit-inventory{display:none}
+}
+@media(max-height:370px),(max-width:700px){
+ #hub-content .pit-inventory.pit-btn{margin-left:auto;min-height:25px;font-size:10px;padding:1px 5px}
+ #hub-content .pit-money span{font-size:10px;padding:3px}
+ #hub-content .pit-lead .pit-tools :is(button,select){min-height:32px}
+ #hub-content .pit-lead .hm-row-card .hm-row-right{flex-wrap:nowrap}
+ #hub-content .pit-lead .hm-row-card .hm-row-right button{min-height:32px}
+ #hub-content .pit-lead .pit-axes .pit-meter{padding:1px}
+ #hub-content .pit-recruit .hm-row-card>div:first-child>.pit-axes{margin-top:4px}
+ #hub-content .pit-lead .hm-row-card{padding:3px;gap:3px}
+ #hub-content .pit-tools .pit-btn{min-height:34px}
+ #hub-content .pit-lead .hm-row-card>div:first-child>small{font-size:10px}
+ #hub-content .pit-lead .hm-row-card>div:first-child>strong{font-size:11px}
+ #hub-content .pit-lead .hm-row-card>div:first-child{line-height:1.1}
+ #hub-content .deck-contract .pit-dialog .hm-kv-list{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+
+#hub-content .pit-lead .deck-names button{min-height:36px;padding:3px 7px}
+#hub-content .pit-lead .deck-names{gap:3px}
+#hub-content .pit-lead .deck-people{row-gap:3px}
+#hub-content .pit-lead .deck-controls :is(input,button){min-height:36px}
+#hub-content .pit-lead .pit-tools .pit-btn{min-height:var(--touch)}
+#hub-content .pit-lead .pit-tools .pit-btn:first-child{margin-right:auto}
+@media(max-height:370px){
+ #hub-content .pit-flash~.deck-wrap:has(.pit-lead:not(.deck-off)) .deck-tabs{margin-bottom:2px}
+ #hub-content .pit-lead .deck-names button{min-height:32px;padding:1px 4px}
+ #hub-content .pit-lead .deck-controls :is(input,button){min-height:32px}
+ #hub-content .pit-lead .pit-tools .pit-btn{min-height:32px}
+}
