@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-26 - Bos Tim AI Memutuskan Sendiri dengan Saran Engineer
+- Jadwal riset yang dipatok (ronde 22, 10, dst.) dihapus. Tiap Team Principal AI menyusun sendiri campuran upgrade, riset, RUSH, dan ukuran proyek (x1/x1,5/x2) dari sisa waktu, kas, Cost Cap, posisi, selisih poin, dan regulasi musim depan (`planDevelopment` di `src/sim/aiTeamPrincipal.ts`).
+- Team Principal AI punya keterampilan strategi/teknis/finansial dan OVR (`principalSkills`, `principalOvr` di `src/sim/careerState.ts`). OVR rendah = lebih sering salah taksir. Save lama terisi otomatis.
+- Technical Director, Head of Aero, dan Chief Designer tiap tim AI memberi saran sesuai rating mereka; bos menimbangnya. Engineer yang direkrut pemain berhenti memberi saran ke tim lamanya.
+- Riset kini makin banyak makin kecil tambahannya. Hasil mobil baru bergantung pada keterampilan bos + engineer dan kecocokan konsep per era regulasi (`conceptFit`, tersimpan di save). Catch-up ATR tim bawah dinaikkan 0,096 -> 0,30.
+- Uji baru `scratch/check-ai-boss.ts`; `train:principals --eval-only` 18/18 tanpa mengubah ambang.
+## 2026-12-26 - Keseimbangan R&D Tim Papan Depan
+- Gain R&D pemain (Design & Research) kini mengecil saat mobil mendekati rival terbaik: penuh bila tertinggal >= 4,5%, turun linear sampai 30% saat setara (`getFrontRunnerGainFactor` di `src/sim/carDevelopment.ts`). Persentasenya tampil di form proyek R&D. Proyek yang sudah berjalan tidak berubah.
+- Simulasi musim 2026 (8 variasi per tim, `scratch/check-rd-balance.ts`): gelar MER/FER/RBR/MCL dengan R&D turun dari 30/32 menjadi 15/32; HAA, AUD, WIL, AST, CAD tidak berubah.
+
 ## 2026-12-26 — Polish Karier 2026: Wizard, Skenario & Slot Kosong
 - Wizard Mode A: 11 chip livery dengan rating, kartu tim visual, badge `⚙ Full Works` untuk 5 tim pabrikan, serta pilihan 5 pemasok PU / mesin sendiri + toggle Customer TRC untuk 6 tim customer.
 - Wizard Mode B: 7 langkah, 6 skenario (UNDERDOG $22M, baru: FACTORY_WORKS, YOUTH_ACADEMY, FALLEN_GIANT), bar anggaran langsung, pilih pembalap & staf manual atau otomatis termasuk membajak dari tim F1; tim AI mengisi kursi yang kosong (selalu 24 pembalap unik).

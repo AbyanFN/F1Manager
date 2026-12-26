@@ -68,6 +68,8 @@ export interface RdProjectPreview {
   focusFitPct: number;
   /** TASK-08: risiko Correlation Mismatch (%) — terbongkar di FP1 bila roll seeded < angka ini. */
   correlationRiskPct: number;
+  /** Gain yang tersisa (%) karena mobil sudah dekat/di atas rival terbaik; 100 = penuh. */
+  frontRunnerGainPct: number;
 }
 
 export interface StartRdResult {
@@ -649,6 +651,26 @@ export function computeGridCarComparison(state: CareerStateV2, carIndex: 0 | 1) 
 }
 
 // ===== R&D project =====
+/** Jarak ke mobil rival terbaik (%) yang masih memberi gain R&D penuh. */
+const RD_FULL_GAIN_GAP_PCT = -4.5;
+/** Gain minimum saat mobil pemain sudah setara atau di atas rival terbaik. */
+const RD_FRONT_RUNNER_FLOOR = 0.3;
+
+/**
+ * Diminishing returns untuk tim papan depan: gain penuh selama mobil tertinggal >= 4,5% dari rival
+ * terbaik, lalu turun linear sampai batas minimum saat setara. Tim kecil tidak terkena.
+ */
+export function getFrontRunnerGainFactor(state: CareerStateV2): number {
+  let best = 0;
+  for (const [id, profile] of Object.entries(state.rivalTeamRatings ?? {})) {
+    if (id !== state.playerTeamId) best = Math.max(best, profileAverage(profile));
+  }
+  if (best <= 0) return 1;
+  const mine = (profileAverage(computeCarProfile(state, 0)) + profileAverage(computeCarProfile(state, 1))) / 2;
+  const closeness = clampNum(1 - ((mine / best - 1) * 100) / RD_FULL_GAIN_GAP_PCT, 0, 1);
+  return 1 - (1 - RD_FRONT_RUNNER_FLOOR) * closeness;
+}
+
 /** Cost / duration / projected gain preview for a proposed R&D project (no state mutation). */
 function rdConditionPenalty(state: CareerStateV2) {
   const weakest = Math.min(...(['designCentre','windTunnel','cfdSimulator'] as const)
@@ -667,6 +689,7 @@ export function previewRdProject(state: CareerStateV2, req: RdProjectRequest): R
       focusShares: {},
       focusFitPct: 0,
       correlationRiskPct: computeCorrelationRiskPct(state, req),
+      frontRunnerGainPct: 100,
     };
   }
   const intensity = RD_INTENSITY[req.intensity] ?? RD_INTENSITY.NORMAL;
@@ -702,7 +725,8 @@ export function previewRdProject(state: CareerStateV2, req: RdProjectRequest): R
   const version = nextDesignVersion(state, req.partType);
   const specFactor = version === 2 ? 1 : version === 3 ? .85 : version === 4 ? .70 : .55;
   const factor = (req.mode === 'RESEARCH' ? 1 + .18 * director : specFactor) * morale;
-  const rawPerfGain = Number((clampNum(baseGain * skillFactor * fitMult, 3, 12) * factor).toFixed(1));
+  const frontRunner = getFrontRunnerGainFactor(state);
+  const rawPerfGain = Number((clampNum(baseGain * skillFactor * fitMult, 3, 12) * factor * frontRunner).toFixed(1));
   // TASK-04: saat Customer TRC, gain part SUSPENSION dibatasi sisa ruang menuju plafon pemasok.
   const trcHeadroom = req.partType === 'SUSPENSION' ? getTrcSuspensionHeadroom(state) : null;
   const perfGain = trcHeadroom === null ? rawPerfGain : Number(Math.min(rawPerfGain, trcHeadroom).toFixed(1));
@@ -715,6 +739,7 @@ export function previewRdProject(state: CareerStateV2, req: RdProjectRequest): R
     focusFitPct: Number(focus.fitPct.toFixed(1)),
     // TASK-08: risiko correlation dari intensitas + level Wind Tunnel/CFD saat proyek dimulai.
     correlationRiskPct: computeCorrelationRiskPct(state, req),
+    frontRunnerGainPct: Math.round(frontRunner * 100),
   };
 }
 

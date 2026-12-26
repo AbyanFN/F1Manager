@@ -2,7 +2,7 @@
  * V4-16 — Evolutionary Policy Genome for AI Team Principals.
  *
  * Ekstraksi seluruh parameter adaptif keputusan AI Team Principal:
- * 1) Design vs Next-Year Research (ATR, diminishing returns, reset regulasi FIA, gap poin)
+ * 1) Skala hasil Design & riset (kapan riset diputuskan TP sendiri di `aiTeamPrincipal.planDevelopment`)
  * 2) Cost Cap discipline, Board Panic, cadangan kas & investasi fasilitas
  * 3) Grey Area risk & cadangan kas
  * 4) Silly Season, poaching staf, pergantian TP & mid-season swap
@@ -18,10 +18,6 @@ export interface AiPrincipalPolicyGenome {
   atrCatchupSwing: number;
   seasonConceptDecayPct: number;
   researchPacePerPtScale: number;
-  researchSwitchRoundBase: number;
-  moneyballResearchRound: number;
-  majorResetResearchShift: number;
-  pointsGapResearchThreshold: number;
   rushGainEfficiency: number;
 
   // 2. Cost Cap Discipline, Cash Solvency, Board Panic & Facilities
@@ -63,10 +59,6 @@ export const AI_PRINCIPAL_POLICY_KEYS: readonly AiPrincipalPolicyKey[] = [
   'atrCatchupSwing',
   'seasonConceptDecayPct',
   'researchPacePerPtScale',
-  'researchSwitchRoundBase',
-  'moneyballResearchRound',
-  'majorResetResearchShift',
-  'pointsGapResearchThreshold',
   'rushGainEfficiency',
   'capBufferNormalM',
   'capPanicSlackM',
@@ -98,10 +90,6 @@ export const AI_PRINCIPAL_POLICY_BOUNDS: Record<AiPrincipalPolicyKey, readonly [
   atrCatchupSwing: [0.05, 0.55],
   seasonConceptDecayPct: [1.50, 6.50],
   researchPacePerPtScale: [0.60, 1.50],
-  researchSwitchRoundBase: [16, 22],
-  moneyballResearchRound: [10, 16],
-  majorResetResearchShift: [3, 8],
-  pointsGapResearchThreshold: [35, 120],
   rushGainEfficiency: [0.75, 0.96],
   capBufferNormalM: [1.0, 14.0],
   capPanicSlackM: [1.0, 9.0],
@@ -134,10 +122,6 @@ export const DEFAULT_AI_PRINCIPAL_POLICY: AiPrincipalPolicyGenome = {
   atrCatchupSwing: 0.12,
   seasonConceptDecayPct: 1.50,
   researchPacePerPtScale: 1.00,
-  researchSwitchRoundBase: 22,
-  moneyballResearchRound: 10,
-  majorResetResearchShift: 3.0,
-  pointsGapResearchThreshold: 110,
   rushGainEfficiency: 0.85,
   capBufferNormalM: 1.0,
   capPanicSlackM: 8.0,
@@ -170,13 +154,9 @@ export const DEFAULT_AI_PRINCIPAL_POLICY: AiPrincipalPolicyGenome = {
 export const TRAINED_AI_PRINCIPAL_POLICY: AiPrincipalPolicyGenome = {
   designGainScale: 1.15,
   diminishingCeilingStrength: 0.8157,
-  atrCatchupSwing: 0.096,
+  atrCatchupSwing: 0.3,
   seasonConceptDecayPct: 4.455,
   researchPacePerPtScale: 1.4095,
-  researchSwitchRoundBase: 22,
-  moneyballResearchRound: 10,
-  majorResetResearchShift: 6.5245,
-  pointsGapResearchThreshold: 110.074,
   rushGainEfficiency: 0.96,
   capBufferNormalM: 4.6928,
   capPanicSlackM: 1,

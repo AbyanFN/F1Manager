@@ -1382,6 +1382,43 @@ export const AI_PRINCIPAL_ROSTER_2026: Record<string, { name: string; parody: st
   CAD: { name: 'Graeme Lowdon', parody: 'Graham Lowden', age: 61, tenure: 0 },
 };
 
+/** Keterampilan Team Principal AI (0–100): menentukan mutu keputusan R&D-nya sendiri. */
+export interface AiPrincipalSkills {
+  /** Menimbang musim ini vs musim depan. */
+  strategy: number;
+  /** Ketepatan menaksir hasil upgrade & riset. */
+  technical: number;
+  /** Disiplin kas & Cost Cap. */
+  finance: number;
+}
+
+const PRINCIPAL_SKILLS_2026: Record<string, [number, number, number]> = {
+  'Toto Wolff': [93, 84, 92],
+  'Frederic Vasseur': [88, 87, 84],
+  'Laurent Mekies': [84, 88, 84],
+  'Andrea Stella': [92, 95, 86],
+  'Alan Permane': [80, 84, 78],
+  'Steve Nielsen': [76, 76, 80],
+  'Ayao Komatsu': [85, 87, 83],
+  'Jonathan Wheatley': [84, 82, 82],
+  'James Vowles': [90, 86, 80],
+  'Adrian Newey': [80, 98, 70],
+  'Graeme Lowdon': [76, 74, 80],
+};
+
+/** Keterampilan awal per nama; TP generasi baru deterministik 60–89 (juga dipakai mengisi save lama). */
+export function principalSkillsFor(name: string): AiPrincipalSkills {
+  const known = PRINCIPAL_SKILLS_2026[name];
+  const roll = (key: string): number => 60 + (regHashStr(`${name}:${key}`) % 30);
+  return known
+    ? { strategy: known[0], technical: known[1], finance: known[2] }
+    : { strategy: roll('strategy'), technical: roll('technical'), finance: roll('finance') };
+}
+
+export function principalOvr(skills: AiPrincipalSkills): number {
+  return Math.round(skills.strategy * 0.4 + skills.technical * 0.35 + skills.finance * 0.25);
+}
+
 const PRINCIPAL_FIRST = ['Marco', 'Henrik', 'Tomas', 'Elena', 'Julien', 'Rafael', 'Ingrid', 'Callum', 'Noemi', 'Kenji', 'Oskar', 'Lucia'];
 const PRINCIPAL_LAST = ['Baldetti', 'Sorvik', 'Quintero', 'Hartwell', 'Delacour', 'Ostermann', 'Pellworth', 'Marchesin', 'Takamori', 'Vandermeer', 'Aldridge', 'Kowalczuk'];
 
@@ -1439,6 +1476,10 @@ export interface AiTeamPrincipalEntry {
   /** V4-15: nama asli Team Principal (tampilkan lewat `aiPrincipalDisplayName` agar mode PARODY ikut). */
   principalName: string;
   principalAge: number;
+  /** Mutu keputusan TP; OVR lewat `principalOvr`. */
+  principalSkills: AiPrincipalSkills;
+  /** Kecocokan konsep mobil dengan satu era regulasi (-1..1); diundi sekali per era. */
+  conceptFit: { era: number; fit: number } | null;
   /** Musim penuh yang sudah dijalani bersama tim ini. */
   tenureSeasons: number;
   /** Musim beruntun gagal target tim (>= 2 → TP diganti saat rollover). */
@@ -1456,6 +1497,7 @@ export interface AiTeamPrincipalEntry {
   designGainPenaltyPct: number;
   /** Poin riset carry-over untuk musim depan (Early Research Gamble / riset regulasi). */
   researchPts: number;
+  /** TP memilih mulai riset musim depan sebelum paruh musim (catatan, bukan aturan). */
   earlyResearchGamble: boolean;
   greyArea: AiTeamGreyAreaProgram | null;
   greyAreaCooldownRaces: number;
@@ -1507,13 +1549,16 @@ export function defaultAiTeamPrincipalEntry(team: TeamDbEntry, seasonYear = 2026
   for (const key of TEAM_FACILITY_KEYS) {
     facilityLevels[key] = clampNum(team.facilityLevels?.[key] ?? 3, 1, 5);
   }
+  const principalName = boss?.name ?? generatePrincipalName(`${team.short}:2026`, new Set());
   return {
     teamShort: team.short,
     baseTier: tier,
     tier,
     persona: known?.persona ?? aiTeamBasePersona(tier),
     style: known?.style ?? AI_TEAM_TIER_LABELS[tier],
-    principalName: boss?.name ?? generatePrincipalName(`${team.short}:2026`, new Set()),
+    principalName,
+    principalSkills: principalSkillsFor(principalName),
+    conceptFit: null,
     principalAge: (boss?.age ?? 48) + elapsed,
     tenureSeasons: (boss?.tenure ?? 0) + elapsed,
     underperformStreak: 0,
@@ -1686,6 +1731,16 @@ export function normalizeAiTeamPrincipals(
       named.add(team.short);
     }
     entry.principalAge = Math.round(num(s.principalAge, 30, 90, entry.principalAge));
+    const fallback = principalSkillsFor(entry.principalName);
+    const skills = (s.principalSkills && typeof s.principalSkills === 'object' ? s.principalSkills : {}) as Partial<AiPrincipalSkills>;
+    entry.principalSkills = {
+      strategy: Math.round(num(skills.strategy, 30, 99, fallback.strategy)),
+      technical: Math.round(num(skills.technical, 30, 99, fallback.technical)),
+      finance: Math.round(num(skills.finance, 30, 99, fallback.finance)),
+    };
+    const fit = s.conceptFit;
+    entry.conceptFit =
+      fit && Number.isFinite(fit.era) && Number.isFinite(fit.fit) ? { era: fit.era, fit: clampNum(fit.fit, -1, 1) } : null;
     entry.tenureSeasons = Math.round(num(s.tenureSeasons, 0, 60, entry.tenureSeasons));
     entry.underperformStreak = Math.round(num(s.underperformStreak, 0, 20, 0));
     const swap = s.midSeasonSwap as Partial<AiMidSeasonSwap> | null | undefined;
@@ -1725,6 +1780,7 @@ export function normalizeAiTeamPrincipals(
   for (const entry of Object.values(base.teams)) {
     if (named.has(entry.teamShort) || !storedNames.has(entry.principalName)) continue;
     entry.principalName = generatePrincipalName(`${entry.teamShort}:${seasonYear}`, storedNames);
+    entry.principalSkills = principalSkillsFor(entry.principalName);
     entry.principalAge = 46;
     entry.tenureSeasons = 0;
     storedNames.add(entry.principalName);

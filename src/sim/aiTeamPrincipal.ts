@@ -1,8 +1,10 @@
 import { DRIVERS_DATABASE, type DriverDbEntry } from '../data/driversDatabase';
+import { getCarEngineerById, type CarEngineerRole } from '../data/engineersDatabase';
 import { TEAM_FACILITY_KEYS, TEAMS_DATABASE } from '../data/teamsDatabase';
 import { resolveDisplayName } from '../config/namingMode';
 import type { CarPerformanceProfile } from '../types';
 import { getCircuitTechnicalProfile, type CircuitTechnicalProfile } from './carDevelopment';
+import { CALENDAR_2026 } from '../config/calendar2026';
 import { getActiveAiPrincipalPolicy } from './aiPrincipalPolicy';
 import { GREY_AREA_PACE_JUMP_THRESHOLD_PCT, GREY_AREA_TIER_META } from './greyAreaInnovation';
 import {
@@ -17,10 +19,13 @@ import {
   concordePrizeUsd,
   ensureAiTeamPrincipals,
   generatePrincipalName,
+  principalOvr,
+  principalSkillsFor,
   recordExpenditure,
   tallyRegulationVotes,
   getAiTeamCostCapLimitM,
   normalizeAiTeamRosters,
+  MAJOR_REGULATION_RESET_INTERVAL,
   PADDOCK_HOSTILE_PCT,
   paddockHostilityPct,
   type AiTeamGreyAreaProgram,
@@ -39,7 +44,7 @@ import {
  * TASK-22 — AI Team Principal.
  *
  * Otak manajemen off-track seluruh tim AI (10–11 tim). Tiap tim punya Cost Cap internal
- * `$215M`, kas, fasilitas, persona & tier sendiri. Keputusan mingguan (Design/RUSH,
+ * `$215M`, kas, fasilitas, persona & tier sendiri. Keputusan mingguan (Design/RUSH vs riset ditimbang TP bersama saran engineer,
  * riset carry-over, belanja fasilitas, poaching, Board Panic, grey-area) hanya menulis ke
  * `state.rivalTeamRatings`, `state.aiTeamPrincipals` & Inbox pemain — modul ini TIDAK
  * pernah mengubah roster, kas, fasilitas, `partBlueprints`, atau `greyAreaProgram` pemain.
@@ -128,7 +133,9 @@ const AI_GREY_AREA_GAIN_PCT: Record<GreyAreaTier, [number, number]> = {
 /** Biaya dasar upgrade fasilitas tim AI ($M, di luar Cost Cap — dibayar dari kas). */
 export const AI_FACILITY_UPGRADE_COST_M = 12;
 /** Poin riset carry-over → gain pace musim depan (% per poin). */
-export const AI_RESEARCH_PACE_PER_PT = 0.05;
+export const AI_RESEARCH_PACE_PER_PT = 0.025;
+/** Riset makin banyak makin kecil tambahannya; gain satu musim mendekati batas ini (%). */
+export const AI_RESEARCH_GAIN_MAX_PCT = 4;
 /** Batas penalti gain R&D AI (%) dari biaya crash + sanksi Cost Cap internal. */
 export const AI_DESIGN_PENALTY_CAP_PCT = 40;
 
@@ -242,13 +249,215 @@ function updateBoardPanic(state: CareerStateV2, entry: AiTeamPrincipalEntry, ran
   return `AI TP · ${entry.teamShort} BOARD PANIC (P${rank}) · ${entry.style} → RUSH design, poaching staf & ATR riset musim depan`;
 }
 
-/** Pilih part dengan demand sirkuit tertinggi (acuan profil teknis TASK-08, sama dengan grey-area). */
-function pickAiPartType(profile: CircuitTechnicalProfile, seed: string): PartType {
+/** Gain pace mobil musim depan (%) dari poin riset — menurun bertahap (diminishing returns). */
+export function aiResearchGainPct(points: number, yieldMult = 1): number {
+  const slope = AI_RESEARCH_PACE_PER_PT * getActiveAiPrincipalPolicy().researchPacePerPtScale;
+  return yieldMult * AI_RESEARCH_GAIN_MAX_PCT * (1 - Math.exp((-slope * Math.max(0, points)) / AI_RESEARCH_GAIN_MAX_PCT));
+}
+
+/** Regulasi baru membuka lahan baru: riset untuk mobil berikutnya lebih berharga. */
+function resetResearchBoost(resetRisk: number): number {
+  return 1 + 3 * resetRisk;
+}
+
+/**
+ * Seberapa berhasil konsep mobil baru saat rollover: rata-rata keterampilan teknis bos + engineer,
+ * ditambah untung-rugi konsep (deterministik per karier lewat poin musim yang baru selesai).
+ */
+export function researchConceptYield(state: CareerStateV2, entry: AiTeamPrincipalEntry, closedSeason: number): number {
+  const advice = getEngineerAdvice(state, entry.teamShort, 0);
+  const skill = advice.reduce((sum, a) => sum + a.skill, entry.principalSkills.technical) / (advice.length + 1);
+  const points = Object.values(state.teamPoints ?? {}).join('-');
+  // Sebagian nasib konsep melekat selama satu era regulasi: tim yang paham aturan baru bisa naik bertahap.
+  const era = state.regulationVoting?.lastMajorResetSeason ?? 0;
+  if (entry.conceptFit?.era !== era) {
+    entry.conceptFit = { era, fit: round2(seededUnit(`concept-era:${era}:${entry.teamShort}:${points}`) * 2 - 1) };
+  }
+  const eraFit = entry.conceptFit.fit;
+  const luck = seededUnit(`concept:${closedSeason}:${entry.teamShort}:${points}`) * 2 - 1;
+  return clampNum(1 + (skill - 84) * 0.02 + eraFit * CONCEPT_ERA_SWING + luck * CONCEPT_SWING, 0.2, 2.4);
+}
+
+/** Lebar untung-rugi konsep mobil baru (±). */
+const CONCEPT_SWING = 0.7;
+/** Lebar kecocokan konsep dengan satu era regulasi (±). */
+const CONCEPT_ERA_SWING = 0.9;
+
+/** Porsi rata-rata satu upgrade Design ke 6 atribut mobil (lihat `applyAiTeamPaceGain`). */
+const DESIGN_MEAN_SHARE = 1 / PROFILE_KEYS.length;
+const DAY_MS = 86_400_000;
+const FINAL_ROUND_DATE = CALENDAR_2026[CALENDAR_2026.length - 1].startDate;
+
+interface DevelopmentOption {
+  gainPct: number;
+  days: number;
+  costM: number;
+}
+
+export interface DevelopmentPlan {
+  action: 'DESIGN' | 'RUSH' | 'RESEARCH' | 'WAIT';
+  designs: number;
+  researches: number;
+  /** Ukuran proyek (kali biaya normal) yang dipilih. */
+  size: number;
+}
+
+/** Bos bebas memakai sisa anggaran untuk proyek lebih besar; hasilnya naik lebih lambat dari biayanya. */
+const PROJECT_SIZES = [1, 1.5, 2] as const;
+function sizedOption(o: DevelopmentOption, size: number): DevelopmentOption {
+  return size === 1 ? o : { days: o.days, costM: round2(o.costM * size), gainPct: round2(o.gainPct * Math.pow(size, 0.6)) };
+}
+
+/** Seberapa berharga mobil musim ini vs musim depan menurut satu orang. */
+interface SeasonOutlook {
+  now: number;
+  next: number;
+}
+
+interface PlanContext {
+  daysLeft: number;
+  budgetM: number;
+  resetRisk: number;
+}
+
+type DevelopmentOptions = Record<'DESIGN' | 'RUSH' | 'RESEARCH', DevelopmentOption>;
+
+/** Nilai dasar musim ini: selisih poin rapat dan posisi di papan atas membuatnya lebih berharga. */
+function seasonStake(closeness: number, front: number): number {
+  return 0.25 + 0.55 * closeness + 0.6 * front;
+}
+
+/** Salah taksir (log): makin rendah keterampilan makin lebar. Melekat satu musim per orang. */
+function misreadLog(seed: string, skill: number): number {
+  return (seededUnit(seed) * 2 - 1) * ((100 - skill) / 100) * 3;
+}
+
+export interface EngineerAdvice {
+  role: CarEngineerRole;
+  skill: number;
+  outlook: SeasonOutlook;
+}
+
+const ADVISOR_LABELS: Record<CarEngineerRole, string> = {
+  TECHNICAL_DIRECTOR: 'TD',
+  HEAD_OF_AERO: 'Aero',
+  CHIEF_DESIGNER: 'Desain',
+};
+
+/**
+ * Saran 3 Car Engineer tim AI. Mutu taksiran = rating engineer itu sendiri; Head of Aero condong ke
+ * upgrade musim ini, Chief Designer ke mobil musim depan. Engineer yang sudah direkrut pemain tidak
+ * ikut memberi saran.
+ */
+export function getEngineerAdvice(state: CareerStateV2, teamShort: string, stake: number): EngineerAdvice[] {
+  const ids = TEAMS_DATABASE.find((t) => t.short === teamShort)?.carEngineerIds;
+  if (!ids) return [];
+  const playerStaff = Object.values(state.carEngineers ?? {});
+  const advice: EngineerAdvice[] = [];
+  for (const role of ['TECHNICAL_DIRECTOR', 'HEAD_OF_AERO', 'CHIEF_DESIGNER'] as const) {
+    const eng = getCarEngineerById(ids[role]);
+    if (!eng || playerStaff.includes(eng.id)) continue;
+    const r = eng.ratings;
+    const skill = clampNum(
+      role === 'TECHNICAL_DIRECTOR' ? r.research : role === 'HEAD_OF_AERO' ? r.aero : (r.chassis + r.manufacturing) / 2,
+      0,
+      99,
+    );
+    const seed = `eng-plan:${eng.id}:${state.seasonYear}`;
+    advice.push({
+      role,
+      skill,
+      outlook: {
+        now: stake * (role === 'HEAD_OF_AERO' ? 1.15 : 1) * Math.exp(misreadLog(`${seed}:now`, skill)),
+        next: (0.4 + 0.006 * skill) * (role === 'CHIEF_DESIGNER' ? 1.15 : 1) * Math.exp(misreadLog(`${seed}:next`, skill)),
+      },
+    });
+  }
+  return advice;
+}
+
+/**
+ * Pandangan akhir Team Principal: penilaiannya sendiri + saran engineer. `strategy` = seberapa jauh ia
+ * menghargai musim depan dan seberapa pandai memilih suara yang layak didengar, `technical` = ketepatan
+ * taksirannya, karakter = selera, bukan aturan. `stake` = nilai dasar musim ini.
+ */
+export function weighPrincipalOutlook(
+  entry: AiTeamPrincipalEntry,
+  seasonYear: number,
+  stake: number,
+  advice: readonly EngineerAdvice[],
+): SeasonOutlook {
+  const { strategy, technical } = entry.principalSkills;
+  const seed = `tp-plan:${entry.principalName}:${seasonYear}`;
+  const taste = entry.persona === 'DESIGN_AGGRESSOR' ? 1.2 : entry.persona === 'MONEYBALL' ? 0.8 : 1;
+  const discernment = strategy / 15;
+  let total = 2 * Math.pow(technical / 80, discernment);
+  let now = total * (Math.log(stake * taste) + misreadLog(`${seed}:now`, technical));
+  let next = total * (Math.log(0.4 + 0.006 * strategy) + misreadLog(`${seed}:next`, technical));
+  for (const a of advice) {
+    const trust = Math.pow(a.skill / 80, discernment);
+    total += trust;
+    now += trust * Math.log(a.outlook.now);
+    next += trust * Math.log(a.outlook.next);
+  }
+  return { now: Math.exp(now / total), next: Math.exp(next / total) };
+}
+
+/**
+ * Susun sisa musim menurut satu pandangan: berapa upgrade untuk musim ini dan berapa riset untuk musim
+ * depan, dalam waktu, kas & Cost Cap yang ada. Tidak ada ronde mulai riset yang dipatok.
+ */
+export function planDevelopment(
+  entry: AiTeamPrincipalEntry,
+  ctx: PlanContext,
+  outlook: SeasonOutlook,
+  options: DevelopmentOptions,
+): DevelopmentPlan {
+  const { now: nowWeight, next: nextWeight } = outlook;
+  // Regulasi baru memangkas nilai upgrade mobil lama, sedangkan riset justru untuk mobil baru.
+  const designKeep = nextWeight * (1 - ctx.resetRisk);
+  const boost = resetResearchBoost(ctx.resetRisk);
+  const researchNow = aiResearchGainPct(entry.researchPts, boost);
+  const best: DevelopmentPlan & { value: number } = { action: 'WAIT', designs: 0, researches: 0, size: 1, value: 0 };
+  for (const size of PROJECT_SIZES) {
+    const research = sizedOption(options.RESEARCH, size);
+    const pointsEach = Math.max(2, Math.round(research.gainPct * 20));
+    for (const action of ['DESIGN', 'RUSH'] as const) {
+      const option = sizedOption(options[action], size);
+      // Satu minggu jeda antar proyek: selesai dan mulai diproses di tick mingguan yang berbeda.
+      const slot = option.days + 7;
+      let designValue = 0;
+      for (let d = 0; d * option.costM <= ctx.budgetM; d++) {
+        if (d > 0) {
+          const left = ctx.daysLeft - (d * slot - 7);
+          if (left < 0) break;
+          designValue += option.gainPct * DESIGN_MEAN_SHARE * ((nowWeight * left) / 270 + designKeep);
+        }
+        for (let r = 0; d * option.costM + r * research.costM <= ctx.budgetM; r++) {
+          if (r > 0 && d * slot + r * (research.days + 7) - 7 > ctx.daysLeft) break;
+          const gain = aiResearchGainPct(entry.researchPts + r * pointsEach, boost) - researchNow;
+          const value = designValue + gain * nextWeight;
+          if (value > best.value + 1e-9) {
+            best.value = value;
+            best.action = d > 0 ? action : 'RESEARCH';
+            best.designs = d;
+            best.researches = r;
+            best.size = size;
+          }
+        }
+      }
+    }
+  }
+  return { action: best.action, designs: best.designs, researches: best.researches, size: best.size };
+}
+
+/** Pilih part dengan demand sirkuit tertinggi; TP dengan skill teknis rendah lebih sering salah pilih. */
+function pickAiPartType(profile: CircuitTechnicalProfile, seed: string, technical: number): PartType {
   let best: PartType = PART_TYPES_LIST[0];
   let bestWeight = -1;
   for (const partType of PART_TYPES_LIST) {
     const demand = profile.demand[PART_ATTR[partType]] ?? 0.65;
-    const weight = demand + seededUnit(`${seed}:part:${partType}`) * 0.35;
+    const weight = demand + seededUnit(`${seed}:part:${partType}`) * (0.1 + (100 - technical) * 0.0125);
     if (weight > bestWeight) {
       bestWeight = weight;
       best = partType;
@@ -295,82 +504,85 @@ function progressAiDesign(state: CareerStateV2, entry: AiTeamPrincipalEntry, eve
   const nearestGap = Math.min(gapAhead, gapBehind);
 
   const proposals = state.regulationVoting?.proposals ?? [];
-  let hasMajorResetPassed = false;
-  let hasMajorResetOpen = false;
-  let hasMinorRegPassed = false;
+  // Peluang × besar pemangkasan mobil lama oleh regulasi musim depan (0..1).
+  let resetRisk = 0;
   for (const p of proposals) {
-    if (p.targetSeason !== state.seasonYear + 1) continue;
-    if (p.kind === 'MAJOR_REG_RESET') {
-      if (p.status === 'PASSED') hasMajorResetPassed = true;
-      else if (p.status === 'OPEN') hasMajorResetOpen = true;
-    } else if ((p.kind === 'AERO_FLOOR_CUT' || p.kind === 'THERMAL_STRESS') && p.status === 'PASSED') {
-      hasMinorRegPassed = true;
-    }
+    if (p.targetSeason !== state.seasonYear + 1 || p.status === 'REJECTED') continue;
+    const chance = p.status === 'PASSED' ? 1 : 0.5;
+    if (p.kind === 'MAJOR_REG_RESET') resetRisk += chance * (p.value / 100);
+    else if (p.kind === 'AERO_FLOOR_CUT' || p.kind === 'THERMAL_STRESS') resetRisk += chance * (p.value / 100) * 0.5;
   }
-  const regShift = hasMajorResetPassed
-    ? policy.majorResetResearchShift
-    : hasMajorResetOpen
-      ? policy.majorResetResearchShift * 0.45
-      : hasMinorRegPassed
-        ? policy.majorResetResearchShift * 0.35
-        : 0;
-  const isolationShift = (round >= 13 && totalPoints > 0 && nearestGap >= policy.pointsGapResearchThreshold) ? 3 : 0;
-  const titleFightDelay = (rank <= 2 && totalPoints > 0 && gapBehind < 25 && !hasMajorResetPassed) ? 2 : 0;
-
-  // Early Research Gamble (Moneyball): stop Design lebih awal (dipercepat bila ada reset regulasi).
-  const mbStart = Math.max(8, Math.round(policy.moneyballResearchRound - regShift * 0.5));
-  if (entry.persona === 'MONEYBALL' && round >= mbStart && round <= 16) entry.earlyResearchGamble = true;
-  const personaSwitch = entry.persona === 'DESIGN_AGGRESSOR'
-    ? policy.researchSwitchRoundBase + 1.5 - regShift - isolationShift + titleFightDelay
-    : policy.researchSwitchRoundBase - regShift - isolationShift;
-  const panicSwitch = entry.boardPanicWeeks > 0 && round >= Math.max(12, Math.round(policy.researchSwitchRoundBase - 2 - regShift));
-  const researchMode = entry.earlyResearchGamble || round >= Math.max(10, Math.round(personaSwitch)) || panicSwitch;
-  const rush = !researchMode && (entry.tier === 'TITLE_CONTENDER' || entry.boardPanicWeeks > 0);
-  const partType = researchMode
-    ? PART_TYPES_LIST[Math.floor(seededUnit(`${seed}:part`) * PART_TYPES_LIST.length) % PART_TYPES_LIST.length]
-    : pickAiPartType(profile, seed);
-  const midCost = (cfg.costM[0] + cfg.costM[1]) / 2;
-  const costM = round2(
-    researchMode
-      ? midCost * 0.6
-      : (cfg.costM[0] + (cfg.costM[1] - cfg.costM[0]) * seededUnit(`${seed}:cost`)) * (rush ? 1.15 : 1),
+  // Tahun jadwal reset besar: sebelum voting dibuka, bos berwawasan jauh sudah menduganya.
+  const voting = state.regulationVoting;
+  if (
+    voting &&
+    voting.lastCycleSeason !== state.seasonYear &&
+    state.seasonYear - voting.lastMajorResetSeason >= MAJOR_REGULATION_RESET_INTERVAL
+  ) {
+    resetRisk += 0.4 * (entry.principalSkills.strategy / 100);
+  }
+  const daysLeft = Math.floor(
+    (Date.parse(state.seasonYear + FINAL_ROUND_DATE.slice(4)) - Date.parse(state.currentDateIso)) / DAY_MS,
   );
-  const headroom = entry.costCapLimitM - entry.costCapSpentM;
+  const { technical, finance } = entry.principalSkills;
+  const midCost = (cfg.costM[0] + cfg.costM[1]) / 2;
+  const designCostM = cfg.costM[0] + (cfg.costM[1] - cfg.costM[0]) * seededUnit(`${seed}:cost`);
   const inPanic = entry.boardPanicWeeks > 0;
-  const tightTitleAggressor = entry.persona === 'DESIGN_AGGRESSOR' && rank <= 2 && round >= 16 && totalPoints > 0 && gapBehind < 30;
-  const capAllowance = inPanic
-    ? (entry.persona === 'DESIGN_AGGRESSOR' ? policy.capPanicSlackM : 0)
-    : tightTitleAggressor
-      ? 0
-      : -(entry.persona === 'DESIGN_AGGRESSOR' ? policy.capBufferNormalM * 0.35 : policy.capBufferNormalM);
-  const minCashUsd = (inPanic ? 2 : policy.designCashReserveM) * 1_000_000;
-  const costUsd = costM * 1_000_000;
-  const resetResetSolvent = researchMode && hasMajorResetPassed && entry.cashUsd >= costUsd;
-  if (headroom + capAllowance < costM || (!resetResetSolvent && entry.cashUsd < costUsd + minCashUsd)) {
-    entry.lastNote = `Menunggu anggaran · Cost Cap sisa $${headroom.toFixed(1)}M · kas $${(entry.cashUsd / 1_000_000).toFixed(1)}M`;
-    return;
-  }
+  // Cadangan Cost Cap & kas mengikuti kemampuan finansial TP; saat panik TP lemah berani melewati cap.
+  const capReserveM = inPanic ? -policy.capPanicSlackM * (1 - finance / 100) * 4 : policy.capBufferNormalM * (finance / 85);
+  const cashReserveM = policy.designCashReserveM * (finance / 85) * (inPanic ? 0.4 : 1);
+  const budgetM = Math.min(
+    entry.costCapLimitM - entry.costCapSpentM - capReserveM,
+    entry.cashUsd / 1_000_000 - cashReserveM,
+  );
   const avgTechFac = (entry.facilityLevels.designCentre + entry.facilityLevels.windTunnel) / 2;
   const skillFactor = clampNum(0.82 + 0.08 * (avgTechFac - 1), 0.82, 1.18);
-  const demand = profile.demand[PART_ATTR[partType]] ?? 0.65;
-  const circuitScale = clampNum(0.92 + 0.13 * demand, 0.92, 1.05);
   const draw = cfg.gainPct[0] + (cfg.gainPct[1] - cfg.gainPct[0]) * seededUnit(`${seed}:gain`);
   const penaltyFactor = 1 - clampNum(entry.designGainPenaltyPct, 0, AI_DESIGN_PENALTY_CAP_PCT) / 100;
   const rankNorm = clampNum((rank - 1) / Math.max(1, shorts.length - 1), 0, 1);
   const atrMult = 1 + (rankNorm - 0.5) * policy.atrCatchupSwing;
-  const atrEffect = researchMode ? atrMult : 1 + (rankNorm - 0.5) * policy.atrCatchupSwing * 0.35;
   const meanRating = meanCarRating(state, entry.teamShort);
   const headroomRatio = clampNum((1.18 - meanRating) / 0.14, 0.15, 1.0);
-  const diminishingMult = researchMode ? 1.0 : (1 - policy.diminishingCeilingStrength * (1 - headroomRatio));
-  const paceGainPct = round2(
-    clampNum(
-      draw * policy.designGainScale * skillFactor * circuitScale * penaltyFactor * atrEffect * diminishingMult * (rush ? policy.rushGainEfficiency : 1),
+  const ceilingMult = 1 - policy.diminishingCeilingStrength * (1 - headroomRatio);
+  const gainFor = (part: PartType, research: boolean, rushed: boolean): number => {
+    const circuitScale = clampNum(0.92 + 0.13 * (profile.demand[PART_ATTR[part]] ?? 0.65), 0.92, 1.05);
+    const atrEffect = research ? atrMult : 1 + (atrMult - 1) * 0.35;
+    return round2(clampNum(
+      draw * policy.designGainScale * skillFactor * circuitScale * penaltyFactor * atrEffect
+        * (research ? 1 : ceilingMult) * (rushed ? policy.rushGainEfficiency : 1),
       0.15,
       3.8,
-    ),
-  );
+    ));
+  };
   const baseDays = cfg.days[0] + (cfg.days[1] - cfg.days[0]) * seededUnit(`${seed}:days`);
-  const totalDays = Math.max(7, Math.round((rush ? baseDays * 0.7 : baseDays) / 7) * 7);
+  const daysFor = (rushed: boolean): number => Math.max(7, Math.round((rushed ? baseDays * 0.7 : baseDays) / 7) * 7);
+  // Belum ada poin (awal musim) = semua masih terbuka.
+  const closeness = totalPoints > 0 ? Math.exp(-nearestGap / 60) : 0.6;
+  const carRank = shorts.filter((s) => (state.rivalTeamRatings[s] ? meanCarRating(state, s) : 0) > meanRating).length;
+  const front = totalPoints > 0 ? 1 - rankNorm : 1 - clampNum(carRank / Math.max(1, shorts.length - 1), 0, 1);
+  const stake = seasonStake(closeness, front);
+  const advice = getEngineerAdvice(state, entry.teamShort, stake);
+  const partSkill = advice.reduce((sum, a) => sum + a.skill, technical) / (advice.length + 1);
+  const designPart = pickAiPartType(profile, seed, partSkill);
+  const researchPart = PART_TYPES_LIST[Math.floor(seededUnit(`${seed}:part`) * PART_TYPES_LIST.length) % PART_TYPES_LIST.length];
+  const options = {
+    DESIGN: { gainPct: gainFor(designPart, false, false), days: daysFor(false), costM: round2(designCostM) },
+    RUSH: { gainPct: gainFor(designPart, false, true), days: daysFor(true), costM: round2(designCostM * 1.15) },
+    RESEARCH: { gainPct: gainFor(researchPart, true, false), days: daysFor(false), costM: round2(midCost * 0.6) },
+  };
+  const planCtx: PlanContext = { daysLeft, budgetM, resetRisk: clampNum(resetRisk, 0, 0.9) };
+  const plan = planDevelopment(entry, planCtx, weighPrincipalOutlook(entry, state.seasonYear, stake, advice), options);
+  if (plan.action === 'WAIT') {
+    entry.lastNote = budgetM < options.RESEARCH.costM
+      ? `Menunggu anggaran · Cost Cap sisa $${(entry.costCapLimitM - entry.costCapSpentM).toFixed(1)}M · kas $${(entry.cashUsd / 1_000_000).toFixed(1)}M`
+      : 'Menahan dana · tidak ada proyek yang selesai sebelum musim berakhir';
+    return;
+  }
+  const researchMode = plan.action === 'RESEARCH';
+  const rush = plan.action === 'RUSH';
+  const partType = researchMode ? researchPart : designPart;
+  const { gainPct: paceGainPct, days: totalDays, costM } = sizedOption(options[plan.action], plan.size);
+  if (researchMode && round <= 12) entry.earlyResearchGamble = true;
   entry.costCapSpentM = round2(clampNum(entry.costCapSpentM + costM, 0, 400));
   entry.cashUsd = Math.max(0, entry.cashUsd - Math.round(costM * 1_000_000));
   entry.design = {
@@ -383,11 +595,20 @@ function progressAiDesign(state: CareerStateV2, entry: AiTeamPrincipalEntry, eve
     startedSeason: state.seasonYear,
     startedRound: round,
   };
+  const adviceText = advice
+    .map((a) => {
+      const own = planDevelopment(entry, planCtx, a.outlook, options).action;
+      return `${ADVISOR_LABELS[a.role]}: ${own === 'RESEARCH' ? 'riset' : own === 'WAIT' ? 'tunggu' : 'upgrade'}`;
+    })
+    .join(', ');
   entry.lastNote = `${researchMode ? 'Riset' : 'Design'} ${partType} dimulai · ${totalDays} hari · $${costM.toFixed(1)}M${
     rush ? ' · RUSH' : ''
-  }${researchMode ? ' · ATR musim depan' : ''}`;
+  }${plan.size > 1 ? ` · proyek besar x${plan.size}` : ''}${researchMode ? ' · ATR musim depan' : ''} · rencana ${plan.designs} upgrade / ${plan.researches} riset${
+    adviceText ? ` · saran ${adviceText}` : ''
+  }`;
   events.push(`AI TP · ${entry.teamShort} ${entry.lastNote}`);
 }
+
 /** Works / Risers (dan tim kaya / Board Panic) belanja fasilitas mahal di luar Cost Cap. */
 function maybeInvestFacility(state: CareerStateV2, entry: AiTeamPrincipalEntry, events: string[]): void {
   const policy = getActiveAiPrincipalPolicy();
@@ -1106,7 +1327,14 @@ function evolveAiPrincipals(state: CareerStateV2, ai: AiTeamPrincipalState, clos
     const targetRank = clampNum(AI_PRINCIPAL_TARGET_RANK[entry.baseTier] + slack, 3, 11);
     const gap = targetRank - teamConstructorRank(state, entry.teamShort);
     margin.set(entry.teamShort, gap);
-    if (scored) entry.underperformStreak = gap < 0 ? entry.underperformStreak + 1 : 0;
+    if (scored) {
+      entry.underperformStreak = gap < 0 ? entry.underperformStreak + 1 : 0;
+      // Pengalaman: target tercapai mengasah skill terlemah; mendekati usia pensiun mulai menurun.
+      const skills = entry.principalSkills;
+      const weakest = (['strategy', 'technical', 'finance'] as const).reduce((a, b) => (skills[b] < skills[a] ? b : a));
+      if (gap >= 0) skills[weakest] = Math.min(97, skills[weakest] + 1);
+      if (entry.principalAge >= 62) skills.strategy = Math.max(50, skills.strategy - 1);
+    }
     if (entry.principalAge >= AI_PRINCIPAL_RETIRE_AGE) queue.push({ entry, reason: 'PENSIUN' });
     else if (entry.underperformStreak >= AI_PRINCIPAL_MAX_FAILED_SEASONS) queue.push({ entry, reason: 'DIPECAT' });
   }
@@ -1134,12 +1362,14 @@ function evolveAiPrincipals(state: CareerStateV2, ai: AiTeamPrincipalState, clos
       persona = target.persona;
       entry.principalName = target.principalName;
       entry.principalAge = target.principalAge;
+      entry.principalSkills = { ...target.principalSkills };
       leaving.add(target.teamShort);
       queue.push({ entry: target, reason: 'DIBAJAK' });
     } else {
       const internal = seededUnit(`${seed}:origin`) < 0.5;
       origin = internal ? 'promosi internal' : 'generasi baru';
       entry.principalName = generatePrincipalName(seed, used);
+      entry.principalSkills = principalSkillsFor(entry.principalName);
       entry.principalAge = (internal ? 46 : 39) + Math.floor(seededUnit(`${seed}:age`) * 8);
       used.add(entry.principalName);
     }
@@ -1153,7 +1383,7 @@ function evolveAiPrincipals(state: CareerStateV2, ai: AiTeamPrincipalState, clos
     entry.underperformStreak = 0;
     const line = `${entry.teamShort}: ${aiPrincipalDisplayName(state, outName)} ${
       reason === 'DIBAJAK' ? 'pindah ke tim papan atas' : reason.toLowerCase()
-    } → ${aiPrincipalDisplayName(state, entry.principalName)} (${entry.principalAge} th, ${origin}). Arah tim: ${
+    } → ${aiPrincipalDisplayName(state, entry.principalName)} (${entry.principalAge} th, OVR ${principalOvr(entry.principalSkills)}, ${origin}). Arah tim: ${
       AI_TEAM_PERSONA_LABELS[outPersona]} → ${AI_TEAM_PERSONA_LABELS[persona]}.`;
     lines.push(line);
     events.push(`AI TP SHAKE-UP · ${line}`);
@@ -1284,6 +1514,13 @@ export function rolloverAiTeamPrincipals(state: CareerStateV2, closedSeason: num
   const policy = getActiveAiPrincipalPolicy();
   const ai = ensureAiTeamPrincipals(state);
   const events: string[] = [];
+  const resetSize = (state.regulationVoting?.proposals ?? []).reduce(
+    (max, p) =>
+      p.kind === 'MAJOR_REG_RESET' && p.targetSeason === closedSeason + 1 && p.status === 'PASSED'
+        ? Math.max(max, p.value / 100)
+        : max,
+    0,
+  );
   for (const entry of Object.values(ai.teams)) {
     const rank = teamConstructorRank(state, entry.teamShort);
     const prizeUsd = concordePrizeUsd(rank);
@@ -1292,7 +1529,9 @@ export function rolloverAiTeamPrincipals(state: CareerStateV2, closedSeason: num
     const meanRating = meanCarRating(state, entry.teamShort);
     const effectiveDecayPct = policy.seasonConceptDecayPct * clampNum((meanRating - 0.88) / 0.22, 0.65, 1.25);
     if (effectiveDecayPct > 0) cutAiTeamPace(state, entry.teamShort, effectiveDecayPct);
-    const researchGainPct = round2(clampNum(entry.researchPts * AI_RESEARCH_PACE_PER_PT * policy.researchPacePerPtScale, 0, 8.5));
+    const researchGainPct = round2(
+      aiResearchGainPct(entry.researchPts, researchConceptYield(state, entry, closedSeason) * resetResearchBoost(resetSize)),
+    );
     if (researchGainPct > 0) applyAiTeamPaceGain(state, entry.teamShort, researchGainPct);
     const overCap = entry.costCapSpentM > entry.costCapLimitM;
     const overageM = Math.max(0, entry.costCapSpentM - entry.costCapLimitM);
@@ -1510,7 +1749,7 @@ export function getAiTeamPrincipalSummary(state: CareerStateV2): string[] {
   return Object.values(ai.teams).map((entry) => {
     const cashM = (entry.cashUsd / 1_000_000).toFixed(1);
     const capM = entry.costCapSpentM.toFixed(1);
-    return `${entry.teamShort} · ${aiPrincipalDisplayName(state, entry.principalName)} (${entry.principalAge}) · ${AI_TEAM_TIER_LABELS[entry.tier]} · ${entry.persona} · kas $${cashM}M · Cost Cap ${capM}/${entry.costCapLimitM}M${
+    return `${entry.teamShort} · ${aiPrincipalDisplayName(state, entry.principalName)} (${entry.principalAge}, OVR ${principalOvr(entry.principalSkills)}) · ${AI_TEAM_TIER_LABELS[entry.tier]} · ${entry.persona} · kas $${cashM}M · Cost Cap ${capM}/${entry.costCapLimitM}M${
       entry.design ? ` · ${entry.design.mode} ${entry.design.partType} (${entry.design.daysRemaining} hari)` : ''
     }${entry.greyArea ? ` · ${entry.greyArea.tier} ${entry.greyArea.racesLeft} seri` : ''}${
       entry.boardPanicWeeks > 0 ? ` · BOARD PANIC ${entry.boardPanicWeeks} minggu` : ''

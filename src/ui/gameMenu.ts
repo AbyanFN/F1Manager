@@ -3186,7 +3186,7 @@ export function createGameMenu(opts: GameMenuOptions) {
           <label class="hm-ot-field"><span>Engineers (1..${maxPerProject}, tersisa ${pool.idleEngineers})</span><input class="hm-ot-input" type="number" min="1" max="${maxPerProject}" value="${rdDraft.eng}" data-rd-field="eng" /></label>
         </div>
         <label class="hm-ot-field"><span>Intensity</span><select class="hm-ot-input" data-rd-field="intensity">${intensityOptions}</select></label>
-        <div class="hm-ot-note">Durasi ${esc(PART_TYPE_META[rdDraft.part].label)}: ${partRange.minDays}–${partRange.maxDays} hari (proyek ini ${preview.totalDays} hari) · gain engineer diminishing returns · pool engineer &amp; kuota ATR dipakai bersama Design/Research.</div>
+        <div class="hm-ot-note">Durasi ${esc(PART_TYPE_META[rdDraft.part].label)}: ${partRange.minDays}–${partRange.maxDays} hari (proyek ini ${preview.totalDays} hari) · gain engineer diminishing returns · pool engineer &amp; kuota ATR dipakai bersama Design/Research.${preview.frontRunnerGainPct < 100 ? ` Mobil sudah dekat papan depan, jadi gain R&amp;D tinggal ${preview.frontRunnerGainPct}%.` : ''}</div>
         <div class="hm-ot-preview">Estimasi: <b>$${(preview.costUsd / 1_000_000).toFixed(2)}M</b> · <b>${preview.totalDays} hari</b> · <b>ETA ${preview.etaIso}</b> · <b>+${preview.perfGain} rating</b> · <b>fokus ${fitSign}${preview.focusFitPct}%</b> · <b>risiko korelasi ~${preview.correlationRiskPct}%</b></div>
         <button class="hm-launch-btn" data-rd-start="1" type="button" ${canStart ? '' : 'disabled'}>${
           trcBlocked
