@@ -20,3 +20,5 @@ Thumbs.db
 # Android APK outputs
 apk-output/
 *.apk
+*.keystore
+*.jks
