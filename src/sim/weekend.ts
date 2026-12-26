@@ -14,6 +14,9 @@ import {
 
 export type CarRunPhase = 'GARAGE' | 'OUTLAP' | 'FLYING' | 'INLAP';
 
+/** Setup baseline every car starts from, before the first practice lap. */
+const BASE_SETUP: CarSetupConfig = { frontWing: 50, rearWing: 50, antiRoll: 50, camber: 50, toe: 50 };
+
 export interface DriverSetupState {
   setup: CarSetupConfig;
   optimal: CarSetupConfig;
@@ -87,21 +90,11 @@ export function createWeekendController(carCount: number, hasSprint = false, ref
       camber: 48 + ((i * 3) % 11) - 5,
       toe: 44 + ((i * 11) % 13) - 6,
     };
-    const initial: CarSetupConfig =
-      i < 2
-        ? { frontWing: 50, rearWing: 50, antiRoll: 50, camber: 50, toe: 50 }
-        : {
-            frontWing: clamp(optimal.frontWing + ((i % 3) - 1) * 6, 10, 95),
-            rearWing: clamp(optimal.rearWing + (((i + 1) % 3) - 1) * 6, 10, 95),
-            antiRoll: clamp(optimal.antiRoll + ((i % 2) === 0 ? 5 : -5), 10, 95),
-            camber: clamp(optimal.camber + ((i % 2) === 1 ? 4 : -4), 10, 95),
-            toe: clamp(optimal.toe + ((i % 3) - 1) * 5, 10, 95),
-          };
     return {
-      setup: initial,
+      setup: { ...BASE_SETUP },
       optimal,
-      confidencePct: i < 2 ? 58 : 74 + (i % 5) * 3,
-      acclimatizationPct: i < 2 ? 0 : 22,
+      confidencePct: 58,
+      acclimatizationPct: 0,
       feedback: ['UNCHECKED', 'UNCHECKED', 'UNCHECKED', 'UNCHECKED', 'UNCHECKED'],
       hasTestedRun: false,
     };
@@ -117,8 +110,6 @@ export function createWeekendController(carCount: number, hasSprint = false, ref
   let finalGridOrder: number[] = Array.from({ length: carCount }, (_, i) => i);
   /** Sprint weekends re-open Parc Fermé between the Sprint and GP Qualifying. */
   let sprintSetupWindowOpen = false;
-  /** Race Engineer setup-feedback boost per car (0..18 confidence points / acclimatisation scaling). */
-  const engineerSetupBoost = new Float32Array(carCount);
   /** PU/component grid penalties per car index (places) applied when the starting grid is built. */
   let gridPenaltiesByCar: Record<number, number> = {};
   /** Rookie FP1 duty: which player car is handed to the reserve driver + their timing code. */
@@ -132,29 +123,8 @@ export function createWeekendController(carCount: number, hasSprint = false, ref
   const practice = bindPracticeWeekend(setupStates, refLapSec, () => schedule[stageIdx].id,
     i => runPhase[i], i => stageIdx === 0 && fp1RookieCarIdx === i);
 
-  function evaluateSetup(carIdx: number) {
-    const st = setupStates[carIdx];
-    if (!st) return;
-    if (practice[carIdx]) {
-      practice[carIdx].evaluate();
-      return;
-    }
-    const keys: (keyof CarSetupConfig)[] = ['frontWing', 'rearWing', 'antiRoll', 'camber', 'toe'];
-    let totalErr = 0;
-    keys.forEach((k, idx) => {
-      const diff = st.setup[k] - st.optimal[k];
-      const absDiff = Math.abs(diff);
-      totalErr += absDiff;
-      if (absDiff <= 3) st.feedback[idx] = 'OPTIMAL ✓';
-      else if (absDiff <= 8) st.feedback[idx] = 'GREAT';
-      else if (absDiff <= 16) st.feedback[idx] = diff > 0 ? 'SLIGHT HIGH' : 'SLIGHT LOW';
-      else st.feedback[idx] = diff > 0 ? 'TOO STIFF/HIGH' : 'TOO LOOSE/LOW';
-    });
-    const avgErr = totalErr / 5;
-    st.confidencePct = Math.round(clamp(100 - avgErr * 2.1 + engineerSetupBoost[carIdx], 35, 100));
-    st.hasTestedRun = true;
-  }
-
+  /** Lap time for a car that ran out of time, from the same simulation as everyone else's. */
+  let lapEstimator: ((carIdx: number) => number) | null = null;
   function resetWeekend() {
     stageIdx = 0;
     clockSec = schedule[0].durationSec;
@@ -170,17 +140,12 @@ export function createWeekendController(carCount: number, hasSprint = false, ref
     runPhase.fill('GARAGE');
     runTargetFlyingLaps.fill(0);
     setupStates.forEach((st, i) => {
-      if (i < 2) {
-        st.setup = { frontWing: 50, rearWing: 50, antiRoll: 50, camber: 50, toe: 50 };
-        st.confidencePct = 58;
-        st.acclimatizationPct = 0;
-        practice[i].reset();
-        st.feedback = ['UNCHECKED', 'UNCHECKED', 'UNCHECKED', 'UNCHECKED', 'UNCHECKED'];
-        st.hasTestedRun = false;
-      } else {
-        st.confidencePct = 76 + (i % 4) * 4;
-        st.acclimatizationPct = 22;
-      }
+      st.setup = { ...BASE_SETUP };
+      st.confidencePct = 58;
+      st.acclimatizationPct = 0;
+      practice[i].reset();
+      st.feedback = ['UNCHECKED', 'UNCHECKED', 'UNCHECKED', 'UNCHECKED', 'UNCHECKED'];
+      st.hasTestedRun = false;
       aiCooldownSec[i] = 2 + i * 2.8;
     });
   }
@@ -224,19 +189,15 @@ export function createWeekendController(carCount: number, hasSprint = false, ref
     }
   }
 
-  function finalizeTimedSession(drivers: DriverState[], wx: WeatherSnapshot) {
+  function finalizeTimedSession(drivers: DriverState[], wx: WeatherSnapshot, autoManagePlayer = false) {
     if (sessionFinished) return;
     sessionFinished = true;
     const meta = schedule[stageIdx];
 
     if (meta.kind === 'PRACTICE') {
-      practice.forEach(p => p.evaluate());
-      // Top off acclimation slightly and evaluate player/AI setups if they went out
       for (let i = 0; i < carCount; i++) {
-        if (!drivers[i].isPlayer) {
-          setupStates[i].confidencePct = Math.min(98, setupStates[i].confidencePct + 6);
-          setupStates[i].acclimatizationPct = Math.min(100, setupStates[i].acclimatizationPct + 24);
-        }
+        practice[i].evaluate();
+        if (!drivers[i].isPlayer || autoManagePlayer) practice[i].tuneFromFeedback();
         if (qualiBestLap[i] === Infinity) {
           qualiBestLap[i] = computeSimulatedLap(drivers[i], wx, 'PRACTICE');
         }
@@ -278,13 +239,15 @@ export function createWeekendController(carCount: number, hasSprint = false, ref
   }
 
   function computeSimulatedLap(d: DriverState, wx: WeatherSnapshot, kind: SessionKind): number {
+    const estimate = lapEstimator?.(d.id);
+    if (estimate !== undefined && Number.isFinite(estimate)) return estimate;
     const st = setupStates[d.id];
     const setupGain = ((st?.confidencePct ?? 80) - 70) * 0.032; // -1.1s..+1.0s
     const skillGain = (d.personality.skill - 0.8) * 3.8;
     const qualiBonus = kind === 'QUALIFYING' ? -2.2 - (practice[d.id]?.qualiGain ?? 0) : 0;
     const wetPenalty =
       wx.waterDepthMm >= 2.3 ? 11.5 : wx.waterDepthMm >= 0.55 ? 6.2 : 0;
-    const jitter = (Math.random() - 0.45) * 0.75;
+    const jitter = (((d.id * 37 + stageIdx * 53) % 100) / 100 - 0.45) * 0.75;
     // Base lap time follows the active circuit's reference clean lap (Bahrain 95.4 s, Austria 66.2 s).
     return clamp(refLapSec + qualiBonus - skillGain - setupGain + wetPenalty + jitter, refLapSec - 3.9, refLapSec + 18.6);
   }
@@ -292,15 +255,10 @@ export function createWeekendController(carCount: number, hasSprint = false, ref
   function simulateRemainingSession(drivers: DriverState[], wx: WeatherSnapshot) {
     const meta = schedule[stageIdx];
     if (meta.kind === 'RACE') return;
+    const laps = Math.max(0, Math.floor(clockSec / (refLapSec * 1.25)));
     for (let i = 0; i < carCount; i++) {
       if (eliminated[i]) continue;
-      if (meta.kind === 'PRACTICE') {
-        setupStates[i].acclimatizationPct = Math.min(
-          100,
-          setupStates[i].acclimatizationPct + (drivers[i].isPlayer ? 28 : 30) * (1 + engineerSetupBoost[i] * 0.01),
-        );
-        evaluateSetup(i);
-      }
+      if (meta.kind === 'PRACTICE') practice[i].creditLaps(laps, true);
       const simLap = computeSimulatedLap(drivers[i], wx, meta.kind);
       if (simLap < qualiBestLap[i]) qualiBestLap[i] = simLap;
     }
@@ -315,9 +273,10 @@ export function createWeekendController(carCount: number, hasSprint = false, ref
     inGarageFlags: boolean[],
     onSendCar: (carIdx: number, cmpd: TyreCompound, flyingLaps: number) => void,
     onCallCarIn: (carIdx: number) => void,
+    autoManagePlayer = false,
   ) {
     const meta = schedule[stageIdx];
-    if (meta.kind === 'RACE' || sessionFinished) return;
+    if (meta.kind === 'RACE' || sessionFinished || simDt <= 0) return;
 
     clockSec = Math.max(0, clockSec - simDt);
 
@@ -328,17 +287,19 @@ export function createWeekendController(carCount: number, hasSprint = false, ref
       }
       if (inGarageFlags[i] && runPhase[i] === 'INLAP') {
         runPhase[i] = 'GARAGE';
-        if (meta.kind === 'PRACTICE') evaluateSetup(i);
+        practice[i].endRun();
       }
 
       // AI run scheduling
-      if (!drivers[i].isPlayer && inGarageFlags[i]) {
+      if ((!drivers[i].isPlayer || autoManagePlayer) && !drivers[i].dnf && inGarageFlags[i] && runPhase[i] === 'GARAGE') {
+        practice[i].tuneFromFeedback();
         aiCooldownSec[i] -= simDt;
-        const needMoreRuns =
-          meta.kind === 'QUALIFYING'
-            ? qualiBestLap[i] === Infinity || clockSec < 220
-            : setupStates[i].acclimatizationPct < 88;
-        if (aiCooldownSec[i] <= 0 && needMoreRuns && clockSec > 135) {
+        // Leave enough time for the garage exit, out lap and a timed lap even on longer circuits.
+        const runTime = refLapSec * 2.35 + 18;
+        const needMoreRuns = qualiBestLap[i] === Infinity || (meta.kind === 'QUALIFYING'
+          ? clockSec < runTime + 60
+          : practice[i].laps < 15 || setupStates[i].acclimatizationPct < 88);
+        if (aiCooldownSec[i] <= 0 && needMoreRuns && clockSec > runTime) {
           // FIA Sprint Qualifying tyre rules: SQ1/SQ2 mandatory MEDIUM, SQ3 mandatory SOFT (lifted when wet).
           const isWet = isWetTrackFromRecommended(wx.recommendedTyre);
           const reqDry = getRequiredCompoundForSession(meta.id, isWet);
@@ -354,11 +315,11 @@ export function createWeekendController(carCount: number, hasSprint = false, ref
                     : i % 2 === 0
                       ? 'MEDIUM'
                       : 'SOFT';
-          const flyLaps = meta.kind === 'QUALIFYING' ? 1 : 2;
+          const flyLaps = meta.kind === 'QUALIFYING' ? 1 : practice[i].runLaps;
           runPhase[i] = 'OUTLAP';
           runTargetFlyingLaps[i] = flyLaps;
           onSendCar(i, cmpd, flyLaps);
-          aiCooldownSec[i] = meta.kind === 'QUALIFYING' ? 185 : 220;
+          aiCooldownSec[i] = meta.kind === 'QUALIFYING' ? 185 : 60;
         }
       }
 
@@ -369,7 +330,7 @@ export function createWeekendController(carCount: number, hasSprint = false, ref
     }
 
     if (clockSec <= 0) {
-      finalizeTimedSession(drivers, wx);
+      finalizeTimedSession(drivers, wx, autoManagePlayer);
     }
   }
 
@@ -408,7 +369,7 @@ export function createWeekendController(carCount: number, hasSprint = false, ref
     setDriverSetupParam(carIdx: number, key: keyof CarSetupConfig, val: number) {
       const st = setupStates[carIdx];
       if (!st) return;
-      st.setup[key] = clamp(Math.round(val), 0, 100);
+      practice[carIdx].setParam(key, val);
     },
     getSetupPaceBonusFactor(carIdx: number) {
       const st = setupStates[carIdx];
@@ -426,14 +387,11 @@ export function createWeekendController(carCount: number, hasSprint = false, ref
       isCleanFlying: boolean,
       onCallIn: () => void,
       minLapSec = 78,
+      tyreLife = 100,
     ) {
       const meta = schedule[stageIdx];
       if (meta.kind === 'RACE') return;
-      const st = setupStates[carIdx];
-      if (st && meta.kind === 'PRACTICE') {
-        st.acclimatizationPct = Math.min(100, st.acclimatizationPct + 14 * (1 + engineerSetupBoost[carIdx] * 0.01));
-        if (isCleanFlying) evaluateSetup(carIdx);
-      }
+      practice[carIdx]?.crossTimingLine(tyreLife, isCleanFlying);
       if (isCleanFlying && lapTimeSec > minLapSec && lapTimeSec < qualiBestLap[carIdx]) {
         qualiBestLap[carIdx] = lapTimeSec;
       }
@@ -449,7 +407,8 @@ export function createWeekendController(carCount: number, hasSprint = false, ref
     },
     notifyEnteredGarage(carIdx: number) {
       runPhase[carIdx] = 'GARAGE';
-      if (schedule[stageIdx].kind === 'PRACTICE') evaluateSetup(carIdx);
+      practice[carIdx].endRun();
+      practice[carIdx].evaluate();
     },
     recordTimedLapDirect(carIdx: number, lapSec: number, minLapSec = 78) {
       if (lapSec > minLapSec && lapSec < qualiBestLap[carIdx]) qualiBestLap[carIdx] = lapSec;
@@ -496,7 +455,7 @@ export function createWeekendController(carCount: number, hasSprint = false, ref
     /** Race Engineer setup-feedback rating (55..98) + driver affinity (%) → confidence/acclimatisation boost. */
     setRaceEngineerBoost(carIdx: number, setupFeedbackRating: number, affinityPct: number) {
       if (carIdx < 0 || carIdx >= carCount) return;
-      engineerSetupBoost[carIdx] = clamp((setupFeedbackRating - 60) * 0.12 + affinityPct * 0.06, 0, 18);
+      practice[carIdx].engineerBoost = clamp((setupFeedbackRating - 60) * 0.12 + affinityPct * 0.06, 0, 18);
     },
     /** Component/engine grid penalties (places per car index) applied to the starting grid copy. */
     setGridPenalties(penaltiesByCarIdx: Record<number, number>) {
@@ -522,6 +481,9 @@ export function createWeekendController(carCount: number, hasSprint = false, ref
       const was = fp1StartSignalPending;
       fp1StartSignalPending = false;
       return was;
+    },
+    setLapEstimator(fn: (carIdx: number) => number) {
+      lapEstimator = fn;
     },
     resetWeekend,
     initSessionStage,

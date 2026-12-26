@@ -659,6 +659,7 @@ body {
 }
 
 #minimap-canvas {
+  transform-origin: top left;
   width: 90px;
   height: 68px;
   background: var(--hud-bg);
@@ -4915,13 +4916,90 @@ body {
     padding: 8px 10px;
     gap: 5px;
   }
+  .setup-card {
+    max-width: min(680px, calc(100vw - 24px));
+    max-height: calc(100vh - 16px);
+    overflow-y: auto;
+  }
   .setup-card .sm-sliders {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
     gap: 4px;
   }
   .setup-card .sm-row {
     padding: 4px 6px;
     gap: 2px;
   }
+}
+
+.sm-feedback,
+.se-feedback {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: #dbe7f5;
+  background: rgba(0, 210, 255, 0.07);
+  border-left: 3px solid var(--cyan);
+  border-radius: 4px;
+  padding: 5px 8px;
+}
+
+.se-feedback {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 4px 14px;
+}
+
+.practice-guide {
+  margin: auto;
+  width: min(520px, 92vw);
+  max-height: 92vh;
+  overflow-y: auto;
+  padding: 16px 20px;
+  border: 1px solid #415269;
+  border-radius: 12px;
+  background: #101722;
+  color: #eef4ff;
+  font: 14px/1.45 system-ui;
+}
+
+.practice-guide::backdrop {
+  background: rgba(3, 7, 14, 0.7);
+}
+
+.practice-guide h2 {
+  margin: 0 0 4px;
+  font-size: 18px;
+}
+
+.practice-guide p {
+  margin: 0 0 8px;
+}
+
+.practice-guide ol {
+  margin: 0 0 12px;
+  padding-left: 20px;
+}
+
+.practice-guide li {
+  margin-bottom: 6px;
+}
+
+.practice-guide .rf-resume-btn {
+  min-height: 44px;
+}
+
+.se-feedback.hidden {
+  display: none;
+}
+
+.se-feedback span,
+.se-feedback em {
+  display: block;
+  font-style: normal;
+}
+
+.se-feedback em {
+  color: #96e8de;
 }
 
 .sm-sliders {
@@ -7489,6 +7567,45 @@ body {
 .race-stage .drv-quick:not(.hidden),
 .hud-menu-backdrop:not(.hidden) .hud-menu-card { animation: hud-panel-in 0.16s ease-out; }
 #lb-list, .drv-info { contain: layout style; }
+
+@keyframes ui-reveal {
+  from { opacity: .45; translate: 0 5px; }
+}
+@keyframes ui-fade {
+  from { opacity: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .sg-page:not([hidden]),
+  #hub-dock.expanded .secondary-nav,
+  .race-stage .drv-pane:not(.hidden),
+  .race-stage .hud-leaderboard:not(.collapsed) .lb-mode-bar,
+  .race-stage :is(.pr-table-wrap, #pad-event-log, #pad-fia-panel, #pad-pits-list):not(.hidden),
+  .race-stage .audio-mixer-pop:not(.hidden),
+  dialog[open]:not([aria-labelledby="rotate-title"]) {
+    animation: ui-reveal 150ms ease-out;
+  }
+
+  #game-hub:not(.hidden),
+  #start-gate:not([hidden]),
+  .race-stage :is(.drawer-backdrop, .postrace-backdrop, .rf-modal-backdrop, .paddock-overlay):not(.hidden),
+  .strat-backdrop:not(.hidden) {
+    animation: ui-fade 160ms ease-out;
+  }
+  .race-stage { transition: opacity 160ms ease-out; }
+
+  /* Let display switch at the end of the fade where supported. A closing
+     panel stops taking input immediately, even if it is still visible. */
+  @supports (transition-behavior: allow-discrete) {
+    :is(.hud-menu-backdrop, .drawer-backdrop, .postrace-backdrop, .rf-modal-backdrop,
+        .strat-backdrop, .paddock-overlay, .drv-quick, .cam-menu, .spd-menu,
+        .grip-detail, .audio-mixer-pop, .game-hub).hidden,
+    #start-gate[hidden] {
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 110ms ease-out, display 110ms allow-discrete;
+    }
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .race-stage .drv-quick:not(.hidden),
   .hud-menu-backdrop:not(.hidden) .hud-menu-card { animation: none; }
@@ -8903,6 +9020,8 @@ button.cs-switch{cursor:pointer;touch-action:manipulation}
 #hub-content .standings-tabs button{flex:1;min-height:42px;background:#18283b;color:#fff;border:1px solid #48617c;border-radius:5px}
 #hub-content .standings-tabs [aria-pressed=true]{background:#ad421b}
 #hub-content .standings-pages{display:block}
+#hub-content .standings-pages .hm-st-list{max-height:none;overflow:visible}
+#hub-content .standings-pages .hm-events-head{display:none}
 #hub-content .standings-pages [hidden],#hub-content .standings-trophy[hidden]{display:none}
 #hub-content .standings-header{display:grid;grid-template-columns:33px 1fr auto;gap:8px;padding:5px;color:#a4bcd0;font-size:11px}
 #hub-content .standings-pages .hm-st-row{display:grid;grid-template-columns:30px 4px minmax(0,1fr) auto auto;gap:7px;align-items:center;min-height:34px;padding:5px;border-bottom:1px solid #25384b}

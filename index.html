@@ -7,9 +7,16 @@
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
     <meta name="theme-color" content="#0b0e14" />
+    <link rel="stylesheet" href="/src/ui/loading.css" />
     <title>F1 Manager Mobile 3D</title>
   </head>
   <body>
+    <div id="game-loading" role="status" aria-live="polite">
+      <div class="loading-mark">F1 MANAGER <em>26</em></div>
+      <div class="loading-rail" aria-hidden="true"></div>
+      <span id="loading-label">Menyiapkan paddock…</span>
+      <button id="loading-retry" type="button" hidden>Coba lagi</button>
+    </div>
     <div id="app-shell">
       <!-- F1 Manager PC-Style Team Principal Game Hub -->
       <div class="game-hub" id="game-hub">
@@ -922,7 +929,7 @@
             <div class="pr-table-wrap" id="pr-race-wrap">
               <table class="pr-table">
                 <thead>
-                  <tr><th>P</th><th>DRV</th><th>TEAM</th><th>TYRE</th><th>BEST LAP</th><th>PEN</th><th>GAP / STATUS</th></tr>
+                  <tr><th>P</th><th>DRV</th><th>TEAM</th><th>TYRE</th><th>BEST LAP</th><th>PEN</th><th>GAP / STATUS</th><th>PTS</th></tr>
                 </thead>
                 <tbody id="pr-race-body"></tbody>
               </table>
@@ -959,6 +966,7 @@
                 <strong id="sm-acc-val">15%</strong>
               </div>
             </div>
+            <div class="sm-feedback" id="sm-feedback" role="status"></div>
             <div class="sm-sliders" id="sm-sliders">
               <label class="sm-row">
                 <div class="sm-row-top"><span>Front Wing Angle</span><b id="sm-v-frontWing">50</b><i id="sm-fb-0">UNCHECKED</i></div>
@@ -983,6 +991,7 @@
             </div>
             <div class="rf-actions">
               <button class="rf-hold-btn" id="sm-garage-note" type="button">PARKING IN GARAGE TO APPLY</button>
+              <button class="rf-hold-btn" id="sm-apply-btn" type="button">TERAPKAN SARAN</button>
               <button class="rf-resume-btn" id="sm-send-btn" type="button">SEND OUT TO TEST SETUP (2 LAPS) →</button>
             </div>
           </div>
@@ -998,6 +1007,7 @@
               </div>
             </div>
             <div class="rf-weather-bar" id="se-subtitle">Race Weekend · Setup &amp; Lap Times Recorded</div>
+            <div class="se-feedback hidden" id="se-feedback"></div>
             <div class="pr-table-wrap">
               <table class="pr-table">
                 <thead>
@@ -1130,7 +1140,7 @@
               <button class="top-icon-btn active" id="radio-voice-btn" type="button" aria-pressed="true" title="Team Radio voice (requires SFX)">Voice ON</button>
               <button class="top-icon-btn perf" id="quality-btn" type="button" title="Quality / FPS">
                 <span id="fps-counter">60</span>
-                <span id="quality-label">ECO</span>
+                <span id="quality-label">MED</span>
               </button>
             </div>
             <div class="hud-menu-row">
@@ -1152,7 +1162,7 @@
                 <option value="RACE">DEV: RACE</option>
               </select>
               <button class="top-icon-btn dev" id="dev-reset-start-btn" type="button" title="Dev: Reset & Replay Current Session">DEV ↻</button>
-              <button class="top-icon-btn dev" id="dev-finish-anim-btn" type="button" title="Dev: Preview Chequered Flag Finish & Podium Ceremony">DEV 🏁</button>
+              <button class="top-icon-btn dev" id="dev-finish-anim-btn" type="button" title="Simulasikan sisa balapan, simpan hasil, dan tampilkan podium">🏁 Sim &amp; Simpan</button>
             </div>
           </div>
         </div>
@@ -1193,7 +1203,7 @@
                 <div class="seg-row" id="dev-qa-raceflow" style="margin-top:4px">
                   <button class="seg-btn qa-cyan" data-qa-flow="start" type="button">▶ RACE START</button>
                   <button class="seg-btn" data-qa-flow="restart" type="button">↻ RESTART SESSION</button>
-                  <button class="seg-btn qa-warn" data-qa-flow="finish" type="button">🏁 FINISH → PODIUM</button>
+                  <button class="seg-btn qa-warn" data-qa-flow="finish" type="button">🏁 SIM &amp; SIMPAN → PODIUM</button>
                 </div>
               </div>
 
@@ -1223,7 +1233,7 @@
                   <button class="seg-btn qa-cyan" data-qa-pit="pit-wing" type="button">Pit + Wing</button>
                   <button class="seg-btn qa-cyan" data-qa-pit="double-stack" type="button">2x Stack</button>
                   <button class="seg-btn qa-purple" data-qa-pit="results" type="button">🏁 Results</button>
-                  <button class="seg-btn qa-warn" data-qa-pit="podium" type="button">🏆 Podium</button>
+                  <button class="seg-btn qa-warn" data-qa-pit="podium" type="button">🏆 Pratinjau podium</button>
                 </div>
               </div>
 
@@ -1399,6 +1409,6 @@
       </footer>
     </div>
 
-    <script type="module" src="/src/main.ts"></script>
+    <script type="module" src="/src/boot.ts"></script>
   </body>
 </html>

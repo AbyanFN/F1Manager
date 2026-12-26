@@ -3,6 +3,7 @@ import { development, diagram } from '../../career-preview/development.js';
 import '../../career-preview/development.css';
 import { getActiveSaveSlotMeta } from '../sim/saveSlots';
 import { getLocalProfileName } from './startGate';
+import { reveal } from './motion';
 import {
   CUSTOM_PAGES,
   createSetupUiState,
@@ -37,6 +38,7 @@ import { face } from './faces';
 import { carMap, crew, racePairs, driverCandidateCard, negotiationCard, rdStrip, staffCandidateCard, wireMarket } from './hubMarket';
 import { contractTerms } from '../sim/negotiationEngine';
 import { ACTIVE_REGULATIONS } from '../config/regulations';
+import { findAiRaceEngineer } from '../sim/aiRacePlan';
 import { fuelLaps, getPracticeCar, programs } from '../sim/carSetupAndPractice';
 import { nameOverrideKey, resolveDisplayName } from '../config/namingMode';
 import {
@@ -913,6 +915,7 @@ export function createGameMenu(opts: GameMenuOptions) {
   /** Posisi daftar kandidat, dikembalikan sesudah menutup negosiasi. */
   let marketScroll = 0;
   let lastViewKey = '';
+  let lastDialogKey = '';
   let openStaffOffer = '';
   const freshHub = () => !previewMobile && isSimpleHub();
   const teamColorOf = (short: string | null) =>
@@ -2133,17 +2136,24 @@ export function createGameMenu(opts: GameMenuOptions) {
 
   function syncPracticeProfiles() {
     const circuit = getCircuitTechnicalProfile(state.currentRound);
-    for (const i of [0, 1] as const) {
-      const db = getDriverDbById(currentDriverIdForSeat(i));
-      const driver = db ?? opts.getDrivers()[i];
-      const eng = getRaceEngineerById(i ? state.raceEngineers.car2EngineerId : state.raceEngineers.car1EngineerId);
+    const mine = [state.raceEngineers.car1EngineerId, state.raceEngineers.car2EngineerId];
+    opts.getDrivers().forEach((d, i) => {
+      const own = i === 0 || i === 1;
+      const id = own ? currentDriverIdForSeat(i) : d.dbId ?? '';
+      const db = getDriverDbById(id);
+      const eng = own ? getRaceEngineerById(mine[i]) : findAiRaceEngineer(d.code, d.teamShort, mine);
+      const progress = state.driverProgression[id];
+      // Experienced, tidy drivers describe the car best. The database value is close to 1 for nearly everyone.
+      const clear = db ? ((progress?.racecraft ?? db.racecraft) * .6 + (progress?.smoothness ?? db.smoothness) * .4 - 60) / 35
+        : d.character.commSkill;
       getPracticeCar(i)?.configure({
         style: db?.drivingStyle ?? 'NEUTRAL', aero: circuit.aeroNeedPct, cooling: circuit.coolingNeedPct,
-        weight: getCarWeightKg(state, i), comm: driver?.character.commSkill ?? .6,
-        feedback: eng?.ratings.setupFeedback ?? 60, simulator: state.facilities.raceSimulator.lvl,
-        adaptability: developDriver(state, currentDriverIdForSeat(i)).adaptability / 100,
+        weight: own ? getCarWeightKg(state, i) : 776, comm: Math.max(0, Math.min(1, clear)),
+        feedback: eng?.ratings.setupFeedback ?? 60,
+        simulator: own ? state.facilities.raceSimulator.lvl : getTeamById(d.teamShort).facilityLevels.raceSimulator ?? 1,
+        adaptability: (own ? developDriver(state, id).adaptability : progress?.adaptability ?? 80) / 100,
       });
-    }
+    });
   }
 
   function openPracticeGarage() {
@@ -2157,7 +2167,7 @@ export function createGameMenu(opts: GameMenuOptions) {
     function draw() {
       dialog.innerHTML = `<button style="float:right" type="button">Tutup ×</button>
         <strong>FP GARAGE · ${esc(getCircuitTechnicalProfile(state.currentRound).tag)}</strong>
-        <p>Garis putih = setup saat ini. Area hijau menyempit setelah lap bersih. Ubah saat di garasi FP.</p>
+        <p>Masukan pembalap datang pada 6, 10 dan 15 lap bersih. Garis putih = setup saat ini, area hijau = rentang saran (mulai 10 lap). Ubah saat di garasi FP.</p>
         ${issues?.length ? `<p style="color:#ffbd66">Korelasi aktif · ${issues.map(x => esc(x.partType + ' ' + x.status)).join(', ')}</p>` : ''}
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:22px">
         ${([0, 1] as const).map(i => {
@@ -2167,7 +2177,9 @@ export function createGameMenu(opts: GameMenuOptions) {
           const pit = car.heavyWear > 0 ? Math.ceil(70 / (car.heavyWear * (1 - car.saving))) : 0;
           const spread = Math.max(1, 5 - Math.floor(car.raceData / 3));
           return `<section><b>C${i+1} · ${esc(driverLabelForSeat(i))} · ${car.profile.style.replace(/_/g,' ')}</b>
-            <div>${car.session()} / ${car.phase()} · ${car.profile.weight.toFixed(1)} kg · ${car.laps} lap bersih</div>
+            <div>${car.session()} / ${car.phase()} · ${car.profile.weight.toFixed(1)} kg · ${car.progress}</div>
+            <p style="margin:6px 0;padding:6px 9px;border-left:3px solid #57cbbb;background:#152131">"${esc(car.feedback)}"${car.lastChange ? `<br><small style="color:#96e8de">Diubah AUTO: ${esc(car.lastChange)}</small>` : ''}</p>
+            <button type="button" data-apply="${i}" style="min-height:34px" ${locked || (car.notes.length ? '' : 'disabled')}>Terapkan saran ${esc(driverLabelForSeat(i))}</button>
             <div>Familiarity ${Math.round(car.familiarity)}% · Confidence ${car.state.confidencePct}%</div>
             <p><label>Fuel <select data-fuel="${i}" ${locked}>${Object.entries(fuelLaps).map(([key,n]) =>
               `<option value="${key}" ${key === car.fuel ? 'selected' : ''}>${key} · ${n} lap</option>`).join('')}</select></label>
@@ -2175,24 +2187,29 @@ export function createGameMenu(opts: GameMenuOptions) {
               `<option ${key === car.focus ? 'selected' : ''}>${key}</option>`).join('')}</select></label></p>
             ${car.windows.map(w => `<div style="margin:12px 0">
               <label>${w.label} · ${w.name} ${w.value}
-              <div style="height:9px;border-radius:4px;background:linear-gradient(to right,#344257 ${w.low}%,#16a97e ${w.low}% ${w.high}%,#344257 ${w.high}%);position:relative">
+              <div style="height:9px;border-radius:4px;background:${w.known && car.feedbackLevel > 1 ? `linear-gradient(to right,#344257 ${w.low}%,#16a97e ${w.low}% ${w.high}%,#344257 ${w.high}%)` : '#344257'};position:relative">
               <i style="position:absolute;left:${w.value}%;width:3px;height:11px;background:white"></i></div>
               <input style="width:100%" data-car="${i}" data-key="${w.key}" type="range" min="0" max="100" value="${w.value}" ${locked}></label>
-              <small style="color:#96e8de">${w.hint}</small></div>`).join('')}
+              <small style="color:#96e8de">${car.isManual(w.key) ? 'Manual, tidak diubah AUTO · ' : ''}${w.hint}</small></div>`).join('')}
             <div>Low · ${car.peakSpeed ? car.peakSpeed.toFixed(0)+' km/h · '+car.bestLow.toFixed(3)+' s' : 'Belum ada data'}</div>
             <div>Heavy · ${car.heavyBrake ? car.heavyBrake.toFixed(0)+' °C rem · '+car.heavyWear.toFixed(2)+'% ban/lap' : 'Belum ada data'}</div>
             ${pit ? `Pit window (ban sama, sisa 30%) · L${Math.max(1,pit-spread)}–${pit+spread}` : ''}
           </section>`;
         }).join('')}</div>
-        <small>Low + Qualifying Trim · 0.15–0.28 s di Q1–Q3. Heavy + Race Stint Trim · hemat ban 6–12% dan stabilisasi suhu. Balanced · pengumpulan data umum.</small>`;
+        <small>Low + Qualifying Trim · sampai 0.28 s di kualifikasi. Heavy + Race Stint Trim · hemat ban sampai 12%. Balanced · sebagian dari keduanya. Rival memakai aturan yang sama.</small>`;
       dialog.querySelector('button')!.onclick = () => dialog.close();
+      dialog.querySelectorAll<HTMLButtonElement>('[data-apply]').forEach(b => b.onclick = () => {
+        const car = getPracticeCar(Number(b.dataset.apply));
+        if (car?.editable) car.applyFeedback();
+        draw();
+      });
     }
     dialog.onchange = e => {
       const el = e.target as HTMLInputElement;
       const car = getPracticeCar(Number(el.dataset.car ?? el.dataset.fuel ?? el.dataset.focus));
       if (car?.editable) {
         const axis = car.windows.find(w => w.key === el.dataset.key);
-        if (axis) car.state.setup[axis.key] = Number(el.value);
+        if (axis) car.setParam(axis.key, Number(el.value));
         else if (el.dataset.fuel) car.fuel = el.value as typeof car.fuel;
         else if (el.dataset.focus) car.focus = el.value as typeof car.focus;
         car.evaluate();
@@ -2268,7 +2285,9 @@ export function createGameMenu(opts: GameMenuOptions) {
             ? 'LANJUT KE Q1 →'
             : (sessionInHub
                 ? 'KEMBALI KE ' + wkSum.sessionId
-                : 'ENTER ' + wkSum.sessionId + ' IN 3D') + ' →'
+                : weekendOpen()
+                  ? 'ENTER ' + wkSum.sessionId + ' IN 3D'
+                  : 'MAJUKAN WAKTU · ' + getDaysUntilRace(state) + ' HARI LAGI') + ' →'
         }</button>
         <button class="hm-mini-go" id="hm-open-setup-btn" type="button">${
           wkSum.parcFermeReopened ? '⚙ SETUP TUNER (OPEN)' : '⚙ SETUP TUNER'
@@ -2517,7 +2536,7 @@ export function createGameMenu(opts: GameMenuOptions) {
         ${btns
           .map(
             (b) =>
-            `<button class="hm-mini-go" data-fastsim="${b.mode}" type="button" ${state.raceCompletedThisRound ? 'disabled' : ''} title="${esc(b.hint)}">${esc(b.label)}</button>`,
+            `<button class="hm-mini-go" data-fastsim="${b.mode}" type="button" ${state.raceCompletedThisRound || !weekendOpen() ? 'disabled' : ''} title="${esc(b.hint)}">${esc(b.label)}</button>`,
           )
           .join(' ')}
       </div>
@@ -2881,7 +2900,9 @@ export function createGameMenu(opts: GameMenuOptions) {
                  )}</button>`
               : ''
           }
-          <button class="hm-launch-btn" data-ev-target="race" type="button">PROCEED TO RACE WEEKEND →</button>
+          <button class="hm-launch-btn" data-ev-target="race" type="button">${
+            weekendOpen() ? 'KE AKHIR PEKAN BALAPAN' : `MAJUKAN WAKTU · BALAPAN ${getDaysUntilRace(state)} HARI LAGI`
+          } →</button>
         </div>
       </div>
     </div>`;
@@ -3057,7 +3078,7 @@ export function createGameMenu(opts: GameMenuOptions) {
                 ${shutdownHit ? '<span class="hm-status-tag">SHUTDOWN</span>' : ''}
                 ${r.is3dReady ? '<span class="hm-status-tag ready">3D READY</span>' : ''}
                 ${done ? '<span class="hm-status-tag done">✓ DONE</span>' : ''}
-                ${active ? `<button class="hm-mini-go" data-ev-target="race" type="button">RACE 3D →</button>` : ''}
+                ${active ? `<button class="hm-mini-go" data-ev-target="race" type="button">${weekendOpen() ? 'RACE 3D' : `${getDaysUntilRace(state)} HARI LAGI`} →</button>` : ''}
               </div>
             </div>`;
           }).join('')}
@@ -5674,6 +5695,20 @@ export function createGameMenu(opts: GameMenuOptions) {
     }
   }
 
+  /** Sesi 3D baru boleh dimulai saat kalender sudah sampai hari FP1. */
+  function weekendOpen(): boolean {
+    return sessionInHub || state.raceCompletedThisRound || opts.getWeekendSummary().parcFermeReopened || getDaysUntilRace(state) <= 0;
+  }
+
+  /** Tombol menuju balapan: majukan kalender dulu bila akhir pekan belum tiba. */
+  function goToRaceWeekend() {
+    if (weekendOpen()) return opts.onStartOrResumeRace();
+    handleContinue();
+    if (weekendOpen()) return;
+    otNotice = `Sekarang ${fmtDate(state.currentDateIso)}. Akhir pekan balapan ${getDaysUntilRace(state)} hari lagi.`;
+    render();
+  }
+
   function handleContinue() {
     if (sessionInHub) return opts.onReturnToSession();
     const days = getDaysUntilRace(state);
@@ -5811,8 +5846,9 @@ export function createGameMenu(opts: GameMenuOptions) {
 
     const contentEl = document.getElementById('hub-content')!;
     // Isi tab diganti utuh; ingat posisi gulir selama halaman yang dilihat masih sama.
-    const viewKey = [activeTab, carsSub, driversSub, staffSub, finSub, standingsSub, negotiationOpen ? negTargetId : ''].join('|');
-    const keepScroll = viewKey === lastViewKey ? contentEl.scrollTop : 0;
+    const viewKey = [activeTab, carsSub, driversSub, staffSub, finSub, standingsSub, standingsSeries, standingsRegion, negotiationOpen ? negTargetId : ''].join('|');
+    const viewChanged = viewKey !== lastViewKey;
+    const keepScroll = viewChanged ? 0 : contentEl.scrollTop;
     const noticeBefore = contentEl.querySelector<HTMLElement>(':scope > .hm-ot-notice')?.offsetHeight ?? 0;
     lastViewKey = viewKey;
     const wizardScroll = contentEl.querySelector('#hm-newcareer-backdrop .hm-help-modal')?.scrollTop ?? 0;
@@ -5906,7 +5942,9 @@ export function createGameMenu(opts: GameMenuOptions) {
         tip: meta.tip,
         todos: activeTab === 'home' ? collectHubTodos() : [],
         preSeasonOpen: Boolean(preSeasonTestDay(state)),
-        openTab: (tab) => {
+        openTab: (tab, todo) => {
+          if (tab === 'finances') finSub = 'SPONSORS';
+          if (todo?.mailId) selectedMailId = todo.mailId;
           contentEl.scrollTop = 0;
           activeTab = tab as HubTab;
           render();
@@ -5919,6 +5957,12 @@ export function createGameMenu(opts: GameMenuOptions) {
     }
     const noticeAfter = contentEl.querySelector<HTMLElement>(':scope > .hm-ot-notice')?.offsetHeight ?? 0;
     contentEl.scrollTop = keepScroll > 0 ? keepScroll + noticeAfter - noticeBefore : 0;
+    // Re-rendering a live page (sliders, purchases, etc.) must not replay its entrance.
+    const dialog = contentEl.querySelector<HTMLElement>('.hm-help-backdrop > .hm-help-modal');
+    const dialogKey = dialog ? [dialog.parentElement!.id, newCareerWizardStep, driverProfileStatsTab].join('|') : '';
+    if (dialog && dialogKey !== lastDialogKey) reveal(dialog);
+    if (!dialog && (viewChanged || lastDialogKey)) reveal(contentEl);
+    lastDialogKey = dialogKey;
   }
 
   /** Daftar "menunggu keputusanmu" di Beranda (tampilan sederhana, hubSimple.ts). */
@@ -5955,7 +5999,17 @@ export function createGameMenu(opts: GameMenuOptions) {
     }
     for (const ob of state.pendingObligations) {
       if (ob.resolved !== 'PENDING') continue;
-      todos.push({ title: ob.title, detail: `Acara sponsor, paling lambat ${fmtDate(ob.dueIso)}`, tab: 'finances' });
+      todos.push({ title: ob.title, detail: `Acara sponsor, paling lambat ${fmtDate(ob.dueIso)}`, tab: 'finances', target: '[data-ob-resolve]' });
+    }
+    for (const o of state.pendingPoachOffers) {
+      const inInbox = state.inbox.some((m) => m.id === o.mailId);
+      todos.push({
+        title: `${o.team} ingin merekrut ${staffName(o.staffId)}`,
+        detail: 'Pertahankan atau lepaskan',
+        tab: inInbox ? 'inbox' : 'staff',
+        mailId: inInbox ? o.mailId : undefined,
+        target: `[data-staff-bid="${CSS.escape(o.mailId)}"]`,
+      });
     }
     return todos;
   }
@@ -6076,13 +6130,26 @@ export function createGameMenu(opts: GameMenuOptions) {
     if(standings){
       const group=standings.closest('.hm-grid-2')!;
       const trophy=group.previousElementSibling as HTMLElement;
+      // Keep the first points rows above the fold on short landscape screens.
+      const awards = contentEl.querySelector('.hm-st-awards');
+      if (awards) trophy.prepend(awards);
       const pages=[...Array.from(group.children) as HTMLElement[],trophy];
       group.classList.add('standings-pages');
       trophy.classList.add('standings-trophy');
       const tabs=document.createElement('div');tabs.className='standings-tabs';
       const show=()=>{pages.forEach((page,i)=>page.hidden=i!==standingsPage);Array.from(tabs.children).forEach((button,i)=>button.setAttribute('aria-pressed',String(i===standingsPage)));};
       ['Konstruktor','Pembalap','Trofi'].forEach((label,index)=>{
-        const button=document.createElement('button');button.type='button';button.textContent=label;button.onclick=()=>{standingsPage=index;show();};tabs.append(button);
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = label;
+        button.onclick = () => {
+          if (standingsPage === index) return;
+          standingsPage = index;
+          show();
+          contentEl.scrollTop = 0;
+          reveal(pages[index]);
+        };
+        tabs.append(button);
       });
       trophy.before(tabs);show();
     }
@@ -6100,7 +6167,10 @@ export function createGameMenu(opts: GameMenuOptions) {
     contentEl.querySelectorAll<HTMLButtonElement>('[data-powertrain-page]').forEach(btn => {
       btn.onclick = () => {
         powertrainPage = Number(btn.dataset.powertrainPage);
-        contentEl.querySelectorAll<HTMLElement>('.powertrain-pages > section').forEach((section,index)=>section.hidden=index!==powertrainPage);
+        contentEl.querySelectorAll<HTMLElement>('.powertrain-pages > section').forEach((section,index)=>{
+          if (section.hidden && index === powertrainPage) reveal(section);
+          section.hidden = index !== powertrainPage;
+        });
         contentEl.querySelectorAll('[data-powertrain-page]').forEach(button=>button.setAttribute('aria-pressed',String(button===btn)));
       };
     });
@@ -6137,7 +6207,7 @@ export function createGameMenu(opts: GameMenuOptions) {
     contentEl.querySelectorAll<HTMLButtonElement>('[data-fastsim]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const mode = btn.dataset.fastsim as FastSimMode | undefined;
-        if (!mode || !opts.onFastSimulate || state.raceCompletedThisRound) return;
+        if (!mode || !opts.onFastSimulate || state.raceCompletedThisRound || !weekendOpen()) return;
         fastSimReport = opts.onFastSimulate(mode);
         otNotice = '';
         save();
@@ -6757,6 +6827,7 @@ export function createGameMenu(opts: GameMenuOptions) {
       const launch=actions.querySelector<HTMLButtonElement>('#hm-go-race-btn')!;
       if(wkSum.parcFermeReopened)launch.textContent='Lanjut ke Q1 →';
       else if(state.raceCompletedThisRound&&!sessionInHub)launch.textContent='Ronde berikutnya →';
+      else if(!weekendOpen())launch.textContent='Majukan waktu · '+getDaysUntilRace(state)+' hari lagi →';
       else launch.textContent=(sessionInHub?'Kembali ke ':'Masuk ')+wkSum.sessionId+' →';
       const title=prep.querySelector('.hm-prep-title')!;
       const info=document.createElement('span');
@@ -6777,7 +6848,10 @@ export function createGameMenu(opts: GameMenuOptions) {
         const button=document.createElement('button');
         button.type='button';button.textContent=name;
         button.disabled=!pages[i];
-        button.onclick=()=>selectPage(i);
+        button.onclick=()=>{
+          if (i !== weekendPage && pages[i]) reveal(pages[i]);
+          selectPage(i);
+        };
         nav.append(button);
       });
       selectPage(weekendPage);
@@ -6794,12 +6868,18 @@ export function createGameMenu(opts: GameMenuOptions) {
         panels.forEach((panel,i)=>panel.hidden=index!==i);
         contentEl.scrollTop=0;
       };
-      tabs.forEach((tab,i)=>tab.onclick=()=>select(i));
+      tabs.forEach((tab,i)=>tab.onclick=()=>{
+        if (i !== homePanel && panels[i]) reveal(panels[i]);
+        select(i);
+      });
       select(homePanel);
       dashboard.querySelector<HTMLButtonElement>('[data-home-clock]')!.onclick=()=>{
         const panel=dashboard.querySelector<HTMLElement>('.home-clock')!;
         panel.hidden=!panel.hidden;
-        if(!panel.hidden)panel.scrollIntoView({block:'nearest'});
+        if (!panel.hidden) {
+          panel.scrollIntoView({block:'nearest'});
+          reveal(panel);
+        }
       };
     }
     contentEl.querySelectorAll<HTMLElement>('[data-jump]').forEach((card) => {
@@ -6812,7 +6892,7 @@ export function createGameMenu(opts: GameMenuOptions) {
     contentEl.querySelectorAll<HTMLElement>('[data-ev-target]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const tgt = btn.dataset.evTarget!;
-        if (tgt === 'race') opts.onStartOrResumeRace();
+        if (tgt === 'race') goToRaceWeekend();
         else {
           activeTab = tgt as HubTab;
           render();
@@ -6833,6 +6913,7 @@ export function createGameMenu(opts: GameMenuOptions) {
     contentEl.querySelectorAll<HTMLButtonElement>('[data-dev-sess]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const sid = btn.dataset.devSess as WeekendSessionId | undefined;
+        if (!weekendOpen()) return goToRaceWeekend();
         if(dashboard && sid===opts.getWeekendSummary().sessionId){
           if(state.raceCompletedThisRound&&!sessionInHub)handleContinue();
           else opts.onStartOrResumeRace();
@@ -7658,10 +7739,14 @@ export function createGameMenu(opts: GameMenuOptions) {
       });
     });
     document.getElementById('hm-go-race-btn')?.addEventListener('click', () => {
-      if(dashboard&&state.raceCompletedThisRound&&!sessionInHub)handleContinue();
-      else opts.onStartOrResumeRace();
+      if(state.raceCompletedThisRound&&!sessionInHub)handleContinue();
+      else goToRaceWeekend();
     });
-    document.getElementById('hm-open-setup-btn')?.addEventListener('click', () => opts.onOpenSetupTuner?.());
+    document.getElementById('hm-open-setup-btn')?.addEventListener('click', () => {
+      if (weekendOpen()) return opts.onOpenSetupTuner?.();
+      otNotice = `Setup bisa diatur saat latihan, ${getDaysUntilRace(state)} hari lagi.`;
+      render();
+    });
     document.getElementById('hm-open-strategy-btn')?.addEventListener('click', () => opts.onOpenStrategyPlanner?.());
     document.getElementById('hm-practice')?.addEventListener('click', openPracticeGarage);
     document.getElementById('hm-open-livery-btn')?.addEventListener('click', () => opts.onOpenCarLivery());
@@ -7781,9 +7866,17 @@ export function createGameMenu(opts: GameMenuOptions) {
     updateSessionButton,
     show(tab?: HubTab, fromTrack = false) {
       if (fromTrack || !visible) sessionInHub = fromTrack;
+      if (tab === 'standings') {
+        standingsSeries = 'F1';
+        standingsPage = 0;
+        lastViewKey = '';
+      }
       if (tab) activeTab = tab;
       visible = true;
       render();
+    },
+    advanceCompletedRound() {
+      if (state.raceCompletedThisRound && !sessionInHub) handleContinue();
     },
     hide() {
       sessionInHub = false;

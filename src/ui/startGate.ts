@@ -23,8 +23,8 @@ export type LocalProfile = {
 };
 
 export interface StartGateSlotHandlers {
-  /** Pemain masuk ke hub. `explicit` = tombol "Masuk ke paddock" / "Lanjutkan karier". */
-  onEnter?: (opts: { explicit: boolean }) => void;
+  /** Pemain masuk ke hub dari layar awal. */
+  onEnter?: () => void;
   onPlaySlot: (slotId: SaveSlotId, opts: { wasEmpty: boolean }) => void;
   onSlotMutated?: (
     slotId: SaveSlotId,
@@ -402,7 +402,7 @@ export function initStartGate(): StartGateController {
 
   function enterFromGate(profile?: LocalProfile) {
     enterHub(profile);
-    slotHandlers?.onEnter?.({ explicit: !profile });
+    slotHandlers?.onEnter?.();
   }
 
   continueBtn.addEventListener('click', () => enterFromGate());

@@ -1,0 +1,60 @@
+html, body { margin: 0; background: #0b0e14; overflow: hidden; }
+#game-loading {
+  position: fixed;
+  inset: 0;
+  z-index: 20000;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  background: radial-gradient(ellipse at 65% 38%, #1b2838, #0b0e14 72%);
+  color: #fafafa;
+  font: 500 13px system-ui, sans-serif;
+  transition: opacity 100ms ease-out;
+}
+#game-loading.ready {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 180ms ease-out, visibility 0s 180ms;
+}
+.loading-mark {
+  font: italic 900 clamp(23px, 4vw, 40px) Arial, sans-serif;
+  letter-spacing: -.04em;
+}
+.loading-mark em { color: #ff642c; }
+.loading-rail {
+  width: 100%;
+  height: 3px;
+  margin: 14px 0;
+  background: #344052;
+  overflow: hidden;
+  transform: skewX(-22deg);
+}
+.loading-rail::after {
+  content: '';
+  display: block;
+  width: 48%;
+  height: 100%;
+  background: linear-gradient(90deg, #ff642c, #ffc59c);
+  animation: loading-lap 750ms ease-in-out infinite alternate;
+}
+@keyframes loading-lap {
+  from { transform: translateX(0); }
+  to { transform: translateX(108%); }
+}
+#game-loading.ready .loading-rail::after,
+#game-loading:has(#loading-retry:not([hidden])) .loading-rail::after { animation-play-state: paused; }
+#loading-label { color: #c5cfdb; }
+#loading-retry {
+  margin-top: 12px;
+  border: none;
+  border-radius: 6px;
+  background: #ff642c;
+  color: #101722;
+  padding: 10px 18px;
+  font-weight: bold;
+}
+@media (prefers-reduced-motion: reduce) {
+  .loading-rail::after { animation: none; width: 100%; }
+  #game-loading, #game-loading.ready { transition: none; }
+}

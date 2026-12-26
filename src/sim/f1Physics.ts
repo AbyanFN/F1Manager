@@ -4,6 +4,7 @@ import { getActivePowertrainPhysicsMods, NEUTRAL_POWERTRAIN_PHYSICS_MODS } from 
 import { getPracticeCar } from './carSetupAndPractice';
 import { confidenceSpeed } from './driverConfidence';
 import {
+  CAR_WEIGHT_BUILD_META,
   CAR_WEIGHT_MIN_KG,
   NEUTRAL_CAR_WEIGHT_MODS,
   NEUTRAL_GREY_AREA_MODS,
@@ -74,6 +75,10 @@ export interface CarPhysicsInput {
   fuelMode: FuelMode;
   inPit: boolean;
   inGarage?: boolean;
+  /** Simulated timed laps are independent runs, not 22 cars starting side by side. */
+  cleanAir?: boolean;
+  /** The scene reports completed flying laps at the painted timing line. */
+  sceneTiming?: boolean;
   flag: RaceFlag;
   waterDepthMm: number;
   trackTempC: number;
@@ -129,6 +134,13 @@ const NEUTRAL_CAR_PERF: CarPerformanceProfile = {
   coolingEfficiency: 1,
   tyrePreservation: 1,
 };
+
+/** Share of speed lost to tyre wear. Below 34% life the tyre falls off a cliff. */
+export function tyreLifePenalty(life: number): number {
+  if (life >= 70) return (100 - life) * 0.00018;
+  if (life >= 34) return 30 * 0.00018 + (70 - life) * 0.00042;
+  return 30 * 0.00018 + 36 * 0.00042 + (34 - life) * 0.00195;
+}
 
 export function createF1Physics(carCount: number, trackLengthM = 5412) {
   let trackLenM = trackLengthM > 0 ? trackLengthM : 5412;
@@ -233,11 +245,11 @@ export function createF1Physics(carCount: number, trackLengthM = 5412) {
 
   function step(simDt: number, inputs: CarPhysicsInput[]) {
     if (simDt <= 0) return;
-    for (let i = 0; i < Math.min(2, states.length, inputs.length); i++) {
+    for (let i = 0; i < Math.min(states.length, inputs.length); i++) {
       getPracticeCar(i)?.prepare(inputs[i], states[i], simDt);
     }
     stepBase(simDt, inputs);
-    for (let i = 0; i < Math.min(2, states.length, inputs.length); i++) {
+    for (let i = 0; i < Math.min(states.length, inputs.length); i++) {
       getPracticeCar(i)?.apply(states[i], simDt);
     }
   }
@@ -285,7 +297,9 @@ export function createF1Physics(carCount: number, trackLengthM = 5412) {
       const isPlayerCar = inp.isPlayer !== undefined ? inp.isPlayer : (inp.carPerf !== undefined && i < 2);
       const ptMods = isPlayerCar ? getActivePowertrainPhysicsMods() : NEUTRAL_POWERTRAIN_PHYSICS_MODS;
       const wMods = isPlayerCar ? getActiveCarWeightPhysicsMods() : NEUTRAL_CAR_WEIGHT_MODS;
-      const wKg = !isPlayerCar ? CAR_WEIGHT_MIN_KG : i === 0 ? wMods.car1Kg : i === 1 ? wMods.car2Kg : CAR_WEIGHT_MIN_KG;
+      // Rivals run the standard build. Only an explicitly lighter chassis gets the mass advantage.
+      const wKg = !isPlayerCar ? (inp.carPerf ? CAR_WEIGHT_BUILD_META.STANDARD.baseKg : CAR_WEIGHT_MIN_KG)
+        : i === 0 ? wMods.car1Kg : i === 1 ? wMods.car2Kg : CAR_WEIGHT_MIN_KG;
       const weightMult = 1 - (Math.max(0, wKg - CAR_WEIGHT_MIN_KG) / 3) * (0.1 / 90);
       const greyMods = isPlayerCar ? getActiveGreyAreaPhysicsMods() : NEUTRAL_GREY_AREA_MODS;
       const greyGainSec = !isPlayerCar ? 0 : i === 0 ? greyMods.car1LapGainSec : i === 1 ? greyMods.car2LapGainSec : 0;
@@ -301,7 +315,7 @@ export function createF1Physics(carCount: number, trackLengthM = 5412) {
 
       // 1. Slipstream (tow on straights) & Dirty Air (downforce loss in corners)
       let closestWakeM = Infinity;
-      if (!inp.inPit) {
+      if (!inp.inPit && !inp.cleanAir) {
         for (let j = 0; j < n; j++) {
           if (j === i || inputs[j].inPit || inputs[j].dnf) continue;
           let dT = inputs[j].t - inp.t;
@@ -509,14 +523,7 @@ export function createF1Physics(carCount: number, trackLengthM = 5412) {
                 ? 0.992
                 : 0.978;
 
-      let lifePenalty = 0;
-      if (inp.tyreLife >= 70) {
-        lifePenalty = (100 - inp.tyreLife) * 0.00018;
-      } else if (inp.tyreLife >= 34) {
-        lifePenalty = 30 * 0.00018 + (70 - inp.tyreLife) * 0.00042;
-      } else {
-        lifePenalty = 30 * 0.00018 + 36 * 0.00042 + (34 - inp.tyreLife) * 0.00195;
-      }
+      const lifePenalty = tyreLifePenalty(inp.tyreLife);
 
       // TASK-05 Fuel Efficiency: massa bensin efektif = fuelKg * fuelBurnMult (mesin irit = start lebih ringan).
       const fuelBonus = (54 - s.fuelKg * ptMods.fuelBurnMult) * 0.00028; // full tank slightly slower -> lighter end of race

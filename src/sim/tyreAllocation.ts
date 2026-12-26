@@ -516,11 +516,39 @@ export function mountBestForSession(
   return mountSet(alloc, carIdx, candidate.id);
 }
 
+/** AUTO can substitute a different available slick, but must respect a required compound change. */
+export function availablePitCompound(
+  alloc: WeekendTyreAllocation,
+  carIdx: number,
+  target: TyreCompound,
+  avoid: readonly TyreCompound[] = [],
+  /** Life the set needs for the laps that are left. */
+  minLife = 14,
+): TyreCompound | null {
+  const inv = getDriverInventory(alloc, carIdx);
+  if (!inv) return null;
+  const eligible = inv.sets.filter(s => s.status === 'AVAILABLE' &&
+    isSlickCompound(s.compound) === isSlickCompound(target) && !avoid.includes(s.compound));
+  if (eligible.some(s => s.compound === target && s.lifePct >= minLife)) return target;
+  return eligible.sort(rankBestAvailable)[0]?.compound ?? null;
+}
+
+/** Life of the best set of this compound that a pit stop could fit now, 0 when there is none. */
+export function bestPitSetLife(alloc: WeekendTyreAllocation, carIdx: number, compound: TyreCompound): number {
+  let best = 0;
+  for (const s of getDriverInventory(alloc, carIdx)?.sets ?? []) {
+    if (s.status === 'AVAILABLE' && s.compound === compound && s.lifePct > best) best = s.lifePct;
+  }
+  return best;
+}
+
 /** Dipakai saat pit stop RACE: paksa ganti ke set AVAILABLE lain dengan kompon yang diminta. */
 export function mountPitSet(
   alloc: WeekendTyreAllocation,
   carIdx: number,
   compound: TyreCompound,
+  preferredSetId?: string | null,
+  outgoing?: { session: WeekendSessionId; lifePct: number },
 ): TyreSet | null {
   const inv = getDriverInventory(alloc, carIdx);
   if (!inv) return null;
@@ -530,16 +558,15 @@ export function mountPitSet(
   );
   if (pool.length === 0) return null;
   pool.sort(rankBestAvailable);
-  const chosen = pool[0];
+  const chosen = pool.find(s => s.id === preferredSetId) ?? pool[0];
   if (!chosen) return null;
-  if (oldId) {
-    const prev = inv.sets.find((s) => s.id === oldId);
-    if (prev && prev.status === 'MOUNTED') prev.status = 'AVAILABLE';
+  const prev = getMountedSet(alloc, carIdx);
+  if (prev && outgoing) {
+    if (!prev.usedInSessions.includes(outgoing.session)) prev.usedInSessions.push(outgoing.session);
+    prev.fresh = false;
+    prev.lifePct = Math.min(prev.lifePct, clamp(outgoing.lifePct, 0, 100));
   }
-  chosen.status = 'MOUNTED';
-  inv.mountedSetId = chosen.id;
-  if (inv.selectedSetId === chosen.id) inv.selectedSetId = null;
-  return chosen;
+  return mountSet(alloc, carIdx, chosen.id);
 }
 
 export interface CommitUsageOptions {

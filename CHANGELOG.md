@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-26 - Perbaikan 6 Bug Sebelum Beta & Awal Permainan
+- Kualifikasi/latihan live: melewati garis sesaat setelah keluar garasi tidak lagi mengakhiri out lap (`src/main.ts`). Waktu cadangan run AI naik dari 2 ke 2,35 x lap acuan (`src/sim/weekend.ts`).
+- Waktu lap dan sektor live dihitung tepat di garis, tidak lagi dibulatkan ke tick 10 Hz (`onLapCrossed(carIndex, pendingSec)` di `src/scene/raceScene.ts`).
+- Tombol menuju balapan, langkah sesi, setup, dan simulasi di Hub mengikuti kalender (`weekendOpen` / `goToRaceWeekend` di `src/ui/gameMenu.ts`).
+- Beranda: kartu acara sponsor membuka Agenda PR, dan tawaran tim lain untuk staf ikut tampil.
+- Peringatan radio bensin memakai hitungan yang sama dengan kartu HUD (`fuelMarginLaps`).
+- "Masuk ke paddock" dengan slot kosong membuka pemilihan tim. Petunjuk singkat muncul sekali di latihan pertama.
+
 ## 2026-12-26 - Bos Tim AI Memutuskan Sendiri dengan Saran Engineer
 - Jadwal riset yang dipatok (ronde 22, 10, dst.) dihapus. Tiap Team Principal AI menyusun sendiri campuran upgrade, riset, RUSH, dan ukuran proyek (x1/x1,5/x2) dari sisa waktu, kas, Cost Cap, posisi, selisih poin, dan regulasi musim depan (`planDevelopment` di `src/sim/aiTeamPrincipal.ts`).
 - Team Principal AI punya keterampilan strategi/teknis/finansial dan OVR (`principalSkills`, `principalOvr` di `src/sim/careerState.ts`). OVR rendah = lebih sering salah taksir. Save lama terisi otomatis.

@@ -228,7 +228,7 @@ function getPaceSpeedMult(p: StrategyPacePlan): number {
 }
 
 /** Water factor of the live track; wear and heat match `getWetTyreFactor` in `src/sim/weather.ts`. */
-function computeWetFactor(
+export function computeWetFactor(
   tyre: TyreCompound,
   waterDepthMm: number,
 ): { speedMult: number; wearMult: number; tempBias: number } {

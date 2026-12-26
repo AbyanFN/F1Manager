@@ -4,6 +4,7 @@
  * lewat tombol di Panduan (localStorage `f1m_hub_view_v1` = 'full').
  */
 import './hubSimple.css';
+import { reveal } from './motion';
 
 const VIEW_KEY = 'f1m_hub_view_v1';
 const ROW_LIMIT = 6;
@@ -17,6 +18,8 @@ export interface HubTodo {
   panel?: number;
   /** Elemen yang digulir ke layar sesudah panel dibuka. */
   target?: string;
+  /** Email yang dipilih saat tab Pesan dibuka. */
+  mailId?: string;
 }
 
 export interface HubSimpleContext {
@@ -25,7 +28,7 @@ export interface HubSimpleContext {
   todos: HubTodo[];
   /** Kartu tes pramusim hanya ditonjolkan saat jendelanya terbuka. */
   preSeasonOpen: boolean;
-  openTab: (tab: string) => void;
+  openTab: (tab: string, todo?: HubTodo) => void;
   rerender: () => void;
   clearNotice: () => void;
 }
@@ -202,8 +205,14 @@ function buildTodoCard(root: HTMLElement, ctx: HubSimpleContext): HTMLElement {
     btn.append(text, make('i', '', '›'));
     btn.onclick = () => {
       if (todo.tab) {
-        ctx.openTab(todo.tab);
-        if (todo.target) root.querySelector(todo.target)?.closest('.hm-card')?.scrollIntoView({ block: 'start' });
+        ctx.openTab(todo.tab, todo);
+        const card = todo.target ? root.querySelector(todo.target)?.closest<HTMLElement>('.hm-card') : null;
+        if (!card) return;
+        if (card.closest('.sponsor-overview')) {
+          root.querySelectorAll<HTMLButtonElement>('.sponsor-pages button')[1]?.click();
+        }
+        card.querySelector<HTMLElement>(':scope > .hs-toggle[aria-expanded="false"]')?.click();
+        card.scrollIntoView({ block: 'start' });
         return;
       }
       if (todo.panel !== undefined) {
@@ -275,7 +284,8 @@ function makeCollapsible(root: HTMLElement, ctx: HubSimpleContext) {
         break;
       }
     }
-    if (pair || card.closest('.weekend-panel')) return;
+    // Standings already have tabs. Collapsing them hides the points behind a second tap.
+    if (pair || card.closest('.weekend-panel, .standings-pages, .standings-trophy') || card.querySelector('.hm-st-list')) return;
     const alwaysOpen = isHome && !secondary;
     const key = `${ctx.tab}|${raw.replace(/\d+/g, '')}`;
     // Voting dan lobi FIA yang masih terbuka jangan sampai terlipat.
@@ -294,6 +304,7 @@ function makeCollapsible(root: HTMLElement, ctx: HubSimpleContext) {
       const open = card.classList.contains('hs-closed');
       openCards.set(key, open);
       apply(open);
+      if (open) reveal(card);
     };
     head.onclick = toggle;
     head.onkeydown = (e) => {

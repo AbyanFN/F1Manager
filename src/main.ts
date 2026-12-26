@@ -2,6 +2,7 @@ import { portrait } from './ui/landscape';
 import { wearReferenceScale } from './sim/f1Physics';
 import { initStartGate } from './ui/startGate';
 import './style.css';
+import { installPressFeedback, resizeMap, reveal } from './ui/motion';
 import { createRaceScene, type CarSimInput } from './scene/raceScene';
 import {
   CIRCUITS,
@@ -45,6 +46,7 @@ import { createGameMenu } from './ui/gameMenu';
 import { createHubRaceAlerts, type HubAlert } from './ui/hubRaceAlerts';
 import { createHudPanels, type HudPanelHooks } from './ui/hudPanels';
 import { createWeekendController } from './sim/weekend';
+import { weekendForm } from './sim/weekendForm';
 import {
   SCRUBBED_LIFE_MAX,
   SCRUBBED_LIFE_MIN,
@@ -53,8 +55,11 @@ import {
   commitSessionUsage,
   countSetsByCompound,
   countSlickRemaining,
+  availablePitCompound,
+  bestPitSetLife,
   createWeekendTyreAllocation,
   getDriverInventory,
+  getMountedSet,
   getPostPracticeSlickTarget,
   getRequiredCompoundForSession,
   getReturnDraft,
@@ -631,6 +636,12 @@ function syncSponsorsAndCrewFromCareer() {
     const affinity = eng ? getDriverEngineerAffinity(st, driverDbId, engId) : 50;
     weekend.setRaceEngineerBoost(seat, eng?.ratings.setupFeedback ?? 70, affinity);
   }
+  // Rivals learn their setup by the same rules, helped by their own engineers.
+  for (const d of drivers) {
+    if (d.isPlayer) continue;
+    const eng = findAiRaceEngineer(d.code, d.teamShort, [st.raceEngineers.car1EngineerId, st.raceEngineers.car2EngineerId]);
+    weekend.setRaceEngineerBoost(d.id, eng?.ratings.setupFeedback ?? 70, eng ? getDriverEngineerAffinity(st, d.dbId ?? '', eng.id) : 50);
+  }
   const reserveDb = st.activeSeats.reserveDriverId ? getDriverDbById(st.activeSeats.reserveDriverId) : undefined;
   weekend.setFp1RookieDriver(st.fp1RookieDriverIdx, reserveDb?.code);
   // TASK-07: Parc Fermé Pit-Lane Start (ganti Spec part setelah Qualifying) → start dari belakang grid.
@@ -982,16 +993,8 @@ function preparedScore(i: number) {
   const officialTarget = d.dbId ? getQualifyingTargetPosition(career, d.dbId) : 0;
   const target = officialTarget || 1 + drivers.filter(other => overall(other) > overall(d)).length;
   const baseScore = preparationConfidence({
-    familiarity: d.isPlayer
-      ? (practice?.familiarity ?? setup.acclimatizationPct)
-      : setup.acclimatizationPct > 15
-        ? setup.acclimatizationPct
-        : Math.round(45 + (progress?.adaptability ?? 75) * 0.22),
-    setupMatch: d.isPlayer
-      ? setup.confidencePct
-      : setup.confidencePct > 15
-        ? setup.confidencePct
-        : Math.round(48 + d.personality.skill * 18),
+    familiarity: practice?.familiarity ?? setup.acclimatizationPct,
+    setupMatch: setup.confidencePct,
     seasonMorale: morale ?? d.emotion.stability,
     incident: weekendIncidents.has(i) || d.dnf || d.damage.frontWing < 95 || d.damage.floor < 95,
     correlationIssue: d.isPlayer && Boolean(career.correlationIssues?.some(x =>
@@ -1002,6 +1005,37 @@ function preparedScore(i: number) {
   // TASK-20: capaian target finis GP sebelumnya memberi lonjakan Driver Confidence di ronde berikutnya.
   const boost = d.dbId ? getDriverConfidenceBonus(career, d.dbId) : 0;
   return Math.max(0, Math.min(100, baseScore + boost));
+}
+
+/** Weekend and session form per car, shared by the 3D loop and the quick simulation. */
+const carForm = new Float64Array(drivers.length).fill(1);
+function syncCarForm() {
+  const st = getCareerState();
+  const key = `${st.playerTeamId}:${st.seasonYear}:${activeRoundNumber}`;
+  for (const d of drivers) carForm[d.id] = weekendForm(key, weekend.getMeta().id, d.teamShort, d.code);
+}
+
+/** Pace and ERS last set by the run plan in practice and qualifying; any other value is the player's own choice. */
+const runPlanModes: ({ pace: PaceMode; ers: ErsMode; own: boolean } | null)[] = [null, null];
+const TIMED_QUALI_FUEL_KG = 12;
+
+/** New driver feedback after 6, 10 and 15 clean laps. */
+function announceSetupFeedback(carIdx: number) {
+  const car = carIdx < 2 ? getPracticeCar(carIdx) : undefined;
+  if (!car?.takeReport()) return;
+  showToast(`${drivers[carIdx].code} · ${car.laps} LAP · ${car.feedback}`, 'info', 6500);
+  if (setupModalOpen) renderSetupModal();
+}
+
+/** Setup work by the AUTO manager while the car stands in the garage. */
+function autoTuneSetup(carIdx: number) {
+  const car = getPracticeCar(carIdx);
+  if (!car || carIdx > 1 || !autoManagePlayer) return;
+  const before = car.lastChange;
+  car.tuneFromFeedback();
+  if (car.lastChange && car.lastChange !== before) {
+    showToast(`AUTO SETUP ${drivers[carIdx].code} · ${car.lastChange}`, 'info', 4200);
+  }
 }
 
 const confidenceOf = (i: number) => liveConfidence[i]?.score ?? preparedScore(i);
@@ -1062,7 +1096,6 @@ let autoManagePlayer = false;
 let autoRedResumeTimer = 0;
 const activeDrvTabs: ('tel' | 'set' | 'tac' | 'pit')[] = ['tel', 'tel'];
 const quickTabs: (typeof activeDrvTabs[number] | null)[] = [null, null];
-let quality: QualityPreset = 'ECO';
 let speedMultiplier: SpeedMultiplier = 1;
 let GP_TOTAL_LAPS = computeRaceLaps(5412, ACTIVE_REGULATIONS);
 let ACTIVE_SESSION_LAPS = GP_TOTAL_LAPS;
@@ -1169,6 +1202,7 @@ let mon6Tab: 'log' | 'fia' | 'pits' = 'log';
 let fiaScopeMine = true;
 let postRaceTab: 'race' | 'pits' = 'race';
 let postRaceOpen = false;
+let postRacePoints: number[] = [];
 let raceSessionStarted = false;
 let gameMenu: ReturnType<typeof createGameMenu> | null = null;
 
@@ -1177,6 +1211,22 @@ let gameMenu: ReturnType<typeof createGameMenu> | null = null;
 // (Standard vs Sprint), HUD day labels, sprint points and the Team Principal Hub calendar.
 let activeRoundNumber = 4;
 let activeCircuit = CIRCUITS.bahrain;
+let circuitReady = Promise.resolve();
+let loadingSequence = 0;
+
+// Keep the cover until the scene has had a frame to draw the new track.
+// A later request owns the cover if the player changes sessions again.
+function showLoading(label: string) {
+  const sequence = ++loadingSequence;
+  const layer = document.getElementById('game-loading')!;
+  document.getElementById('loading-label')!.textContent = label;
+  layer.classList.remove('ready');
+  void circuitReady.then(() => {
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (sequence === loadingSequence) layer.classList.add('ready');
+    }));
+  });
+}
 /** Developer QA circuit override: 'auto' follows the career round, otherwise forces 'melbourne' / 'shanghai' / 'bahrain' / 'austria'. */
 let debugCircuitOverride: CircuitId | 'auto' = 'auto';
 let weekend = createWeekendController(
@@ -1248,6 +1298,7 @@ function configureWeekendForRound(roundNumber: number) {
  * physics track length, climate profile, pitwall title & HUD (uses the circuit geometry length).
  */
 function applyCircuitRuntime(circuit: CircuitDefinition) {
+  const changingTrack = activeCircuit.id !== circuit.id;
   activeCircuit = circuit;
   GP_TOTAL_LAPS = computeRaceLaps(circuit.lengthM, ACTIVE_REGULATIONS);
   weekend.setSprintLaps(computeSprintLaps(circuit.lengthM, ACTIVE_REGULATIONS));
@@ -1262,11 +1313,12 @@ function applyCircuitRuntime(circuit: CircuitDefinition) {
     cornerBias: surface.cornerBias,
     altitudeHeatBiasC: surface.altitudeHeatBiasC,
   });
-  sceneCtrl.setCircuit(circuit.id, getCareerState().pitGarageOrder, () => {
+  circuitReady = sceneCtrl.setCircuit(circuit.id, getCareerState().pitGarageOrder, () => {
     syncMinimapChrome();
     syncMinimapSize();
     refreshCircuitDebugUi();
   });
+  if (changingTrack && loadingSequence) showLoading(`Memuat ${circuit.shortLabel}…`);
   const distEl = document.getElementById('hq-distance');
   if (distEl) distEl.textContent = `${GP_TOTAL_LAPS} Laps (> ${ACTIVE_REGULATIONS.race.targetDistanceKm} km)`;
   const padTitle = document.querySelector('.pad-title');
@@ -1638,7 +1690,7 @@ function syncStrategyCallout(wx: WeatherSnapshot, isRace: boolean) {
     });
     document.querySelector('.race-stage')?.append(pill);
   }
-  if (!isRace) activeCallout = null;
+  if (!isRace || autoManagePlayer) activeCallout = null;
   else if (performance.now() >= nextCalloutCheckMs) {
     nextCalloutCheckMs = performance.now() + 500;
     updateActiveCallout(wx);
@@ -2638,12 +2690,46 @@ function renderFlagBanner() {
   }
 }
 
+function autoPitCompound(d: DriverState, target: TyreCompound, needSecondDry: boolean) {
+  const avoid = needSecondDry && !d.usedCompounds.includes(target) ? d.usedCompounds : [];
+  // A half-used set only counts when it can still reach the flag.
+  const remLaps = Math.max(1, ACTIVE_SESSION_LAPS - carLaps[d.id]);
+  return availablePitCompound(tyreAllocation, d.id, target, avoid, Math.min(75, 14 + remLaps * 5));
+}
+
+function changeRaceTyres(d: DriverState, compound: TyreCompound) {
+  const carIdx = d.id;
+  const plan = d.isPlayer && autoManagePlayer && carIdx < 2 ? getLivePlan(carIdx as 0 | 1) : null;
+  const next = plan?.stints[planStintIdx[carIdx] + 1];
+  const plannedSet = plan && next && stopFulfilsPlan(plan, planStintIdx[carIdx], carLaps[carIdx], compound)
+    ? next.setId : null;
+  const mounted = mountPitSet(tyreAllocation, carIdx, compound, plannedSet, {
+    session: weekend.getMeta().id,
+    lifePct: d.tyreLife,
+  });
+  if (!mounted) {
+    if (d.isPlayer) addEngineerLog(`${d.code} · NO ${compound} SET AVAILABLE · KEEPING ${d.tyre}`, 'warn');
+    return false;
+  }
+  d.tyre = mounted.compound;
+  d.tyreLife = mounted.lifePct;
+  if (!d.usedCompounds.includes(d.tyre)) d.usedCompounds.push(d.tyre);
+  physics.onPitComplete(carIdx, d.tyre);
+  if (carIdx < 2) notePlanStop(carIdx as 0 | 1, d.tyre);
+  return true;
+}
+
+function redFlagCompound(d: DriverState, wx: WeatherSnapshot) {
+  const rem = Math.max(1, ACTIVE_SESSION_LAPS - carLaps[d.id]);
+  const needSecond = weekend.getMeta().id !== 'SPRINT' && !rules.checkMandatoryTyres(d.usedCompounds);
+  const chosen = chooseRedFlagTyre(d, rem, wx, needSecond);
+  return autoPitCompound(d, chosen, needSecond) ?? d.tyre;
+}
+
 function enterRedFlagPitLaneService() {
   const orderedIds = [...drivers].sort((a, b) => a.position - b.position).map((d) => d.id);
   sceneCtrl.snapAllToRedPitQueue(orderedIds);
   const wx = weather.getSnapshot(Math.max(...carLaps));
-
-  const isSprintSession = weekend.getMeta().id === 'SPRINT';
   for (const d of drivers) {
     if (d.dnf) continue;
     d.inPit = false;
@@ -2651,23 +2737,20 @@ function enterRedFlagPitLaneService() {
     d.pitTimerSec = 0;
     if (!d.isPlayer) {
       d.damage = fullDamage();
-      const rem = Math.max(1, ACTIVE_SESSION_LAPS - carLaps[d.id]);
-      const chosen = chooseRedFlagTyre(d, rem, wx, !isSprintSession && !rules.checkMandatoryTyres(d.usedCompounds));
-      if (chosen !== d.tyre || d.tyreLife < 92) {
-        d.tyre = chosen;
-        d.tyreLife = 100;
-        d.tyreTemp = 82;
-        if (!d.usedCompounds.includes(chosen)) d.usedCompounds.push(chosen);
-        physics.onPitComplete(d.id, chosen);
-      }
+      const chosen = redFlagCompound(d, wx);
+      if ((chosen !== d.tyre || d.tyreLife < 92) && changeRaceTyres(d, chosen)) d.tyreTemp = 82;
     }
   }
 
+  redFlagServiceActive = true;
+  preparePlayerRedService(wx);
+}
+
+function preparePlayerRedService(wx = weather.getSnapshot(Math.max(...carLaps))) {
   for (let i = 0; i < 2; i++) {
     const d = drivers[i];
-    const rem = Math.max(1, ACTIVE_SESSION_LAPS - carLaps[i]);
     rfChoiceCompound[i] = autoManagePlayer
-      ? chooseRedFlagTyre(d, rem, wx, !isSprintSession && !rules.checkMandatoryTyres(d.usedCompounds))
+      ? redFlagCompound(d, wx)
       : wx.recommendedTyre === 'WET'
         ? 'WET'
         : wx.recommendedTyre === 'INTER'
@@ -2684,7 +2767,6 @@ function enterRedFlagPitLaneService() {
     rfChoiceRepair[i] = minDmg < 96;
   }
   autoRedResumeTimer = autoManagePlayer ? 2.5 : 0;
-  redFlagServiceActive = true;
 }
 
 function completeRedFlagAndRestart() {
@@ -2695,19 +2777,15 @@ function completeRedFlagAndRestart() {
     const d = drivers[i];
     if (d.dnf) continue;
     const chosen = rfChoiceCompound[i];
-    d.tyre = chosen;
-    d.tyreLife = 100;
-    d.tyreTemp = 82;
+    if (changeRaceTyres(d, chosen)) d.tyreTemp = 82;
     d.pitRequested = false;
     d.inPit = false;
-    if (!d.usedCompounds.includes(chosen)) d.usedCompounds.push(chosen);
-    physics.onPitComplete(i, chosen);
-    notePlanStop(i as 0 | 1, chosen);
     if (rfChoiceRepair[i]) {
       d.damage = fullDamage();
     }
   }
 
+  saveSlotTyreAllocation(tyreAllocation);
   document.getElementById('redflag-modal')?.classList.add('hidden');
   if (drivers[viewedCarIdx]?.dnf) {
     const fallbackIdx = !drivers[0].dnf
@@ -2803,13 +2881,12 @@ const rules = createRaceRules(
       }
 
       if (flag === 'CHEQUERED' && weekend.getMeta().kind === 'RACE') {
-        if (!gameMenu?.isVisible()) f1Audio.playCrowdCheer();
         const raceMeta = weekend.getMeta();
         const isSprintSession = raceMeta.id === 'SPRINT';
         for (const d of drivers) {
           d.gapSeconds += d.unservedPenaltySec;
           // The mandatory 2-dry-compound rule only applies to the Grand Prix.
-          if (isSprintSession) continue;
+          if (isSprintSession || d.dnf) continue;
           d.dsq =
             ACTIVE_REGULATIONS.tyres.dsqOnDryViolation &&
             !rules.checkMandatoryTyres(d.usedCompounds);
@@ -2819,6 +2896,8 @@ const rules = createRaceRules(
         }
         const sortedEnd = [...drivers].sort((a, b) => a.position - b.position);
         const damages = drivers.map((d) => ({ ...d.damage, dnf: d.dnf }));
+        const career = getCareerState();
+        const before = drivers.map(d => career.driverPoints[d.id] ?? 0);
         if (isSprintSession) {
           // Official Sprint points (Top 8) + Parc Fermé re-opens for GP Qualifying setup.
           weekend.markSprintComplete();
@@ -2841,12 +2920,23 @@ const rules = createRaceRules(
             }
           }
           const lapsByCarId: Record<number, number> = {};
-          for (const d of drivers) lapsByCarId[d.id] = Math.max(0, carLaps[d.id] ?? 0);
+          // The HUD counts the current lap starting at one, not completed laps.
+          for (const d of drivers) lapsByCarId[d.id] = Math.max(0, carLaps[d.id] - 1);
           recordStewardPoints();
           gameMenu?.recordRaceResult(sortedEnd, fastestLapDriverId, damages, fastestPitTeam, {
             lapsByCarId,
             scheduledLaps: GP_TOTAL_LAPS,
           });
+        }
+        // Show the net points posted to the career, including any deductions.
+        postRacePoints = drivers.map(d => (career.driverPoints[d.id] ?? 0) - before[d.id]);
+        commitTyreSessionEnd(raceMeta.id);
+        if (gameMenu?.isVisible()) {
+          // A live race may finish while managing the team. Refresh the open
+          // standings and leave the result ready behind the return button.
+          showPostRaceResults();
+          gameMenu.render();
+          return;
         }
         launchPostRaceCeremony(sortedEnd);
         const finishTarget =
@@ -2962,7 +3052,20 @@ const sceneCtrl = createRaceScene(
       fpsEl.textContent = String(fps);
     }
   },
-  (carIdx) => {
+  (carIdx, pendingSec) => {
+    // Beberapa garasi ada sebelum garis: lewat garis sesaat setelah keluar bukan akhir out lap.
+    if (
+      weekend.getMeta().kind !== 'RACE' &&
+      weekend.getRunPhase(carIdx) === 'OUTLAP' &&
+      carLapElapsed[carIdx] + pendingSec < activeCircuit.refLapSec * 0.5
+    ) {
+      carSectorElapsed[carIdx] = -pendingSec;
+      carCurSector[carIdx] = 0;
+      return;
+    }
+    // Waktu di garis dihitung tepat, tidak dibulatkan ke tick 10 Hz (3 detik pada 30x).
+    carLapElapsed[carIdx] += pendingSec;
+    carSectorElapsed[carIdx] += pendingSec;
     if (carCurSector[carIdx] === 2 && carSectorElapsed[carIdx] >= 14) {
       recordSector(carIdx, 2, carSectorElapsed[carIdx]);
     }
@@ -2995,13 +3098,12 @@ const sceneCtrl = createRaceScene(
           sceneCtrl.requestPitStop(carIdx, drivers[carIdx].tyre, 0, false);
         },
         activeCircuit.refLapSec * 0.8,
+        drivers[carIdx].tyreLife,
       );
+      announceSetupFeedback(carIdx);
     } else {
       if (rules.getFlag() !== 'CHEQUERED') {
         carLaps[carIdx] += 1;
-        if (wkMeta.id === 'SPRINT' && carLaps[carIdx] > ACTIVE_SESSION_LAPS) {
-          rules.triggerFlag('CHEQUERED');
-        }
       }
       if (carLapCleanFull[carIdx] && carLapElapsed[carIdx] > activeCircuit.refLapSec * 0.8) {
         carLapStartMs[carIdx] = carLapElapsed[carIdx];
@@ -3020,8 +3122,9 @@ const sceneCtrl = createRaceScene(
       }
     }
     carLapCleanFull[carIdx] = true;
-    carLapElapsed[carIdx] = 0;
-    carSectorElapsed[carIdx] = 0;
+    // Tick berikutnya menambahkan pendingSec lagi, jadi lap baru mulai dari minus sisa itu.
+    carLapElapsed[carIdx] = -pendingSec;
+    carSectorElapsed[carIdx] = -pendingSec;
     carCurSector[carIdx] = 0;
     if (carIdx === viewedCarIdx) {
       const dayTag = formatSessionDay(getRound(activeRoundNumber), wkMeta.id);
@@ -3173,17 +3276,13 @@ const sceneCtrl = createRaceScene(
       }
     }
     // TASK-10: pit stop RACE memakai set dari sisa alokasi weekend (Fresh 100% / Scrubbed 92–96%).
-    let nextTyreLife = 100;
     if (weekend.getMeta().kind === 'RACE') {
-      const pitSet = mountPitSet(tyreAllocation, carIdx, compound);
-      if (pitSet) {
-        nextTyreLife = pitSet.lifePct;
+      if (changeRaceTyres(d, compound)) {
+        d.tyreTemp = 76;
         saveSlotTyreAllocation(tyreAllocation);
       }
+      compound = d.tyre;
     }
-    d.tyre = compound;
-    d.tyreLife = nextTyreLife;
-    d.tyreTemp = 76;
     d.inPit = false;
     d.pitRequested = false;
     d.pitTimerSec = 0;
@@ -3214,10 +3313,6 @@ const sceneCtrl = createRaceScene(
         );
       }
     }
-    if (!d.usedCompounds.includes(compound)) d.usedCompounds.push(compound);
-    physics.onPitComplete(carIdx, compound);
-    if (carIdx < 2 && weekend.getMeta().kind === 'RACE') notePlanStop(carIdx as 0 | 1, compound);
-
     // Record Pit Stop & evaluate Fastest Pit Stop Award (based on stationary service time)
     const prevBest = pitStopHistory.reduce(
       (min, rec) => (rec.stationarySec < min ? rec.stationarySec : min),
@@ -3319,6 +3414,7 @@ const sceneCtrl = createRaceScene(
     },
     onGarageEntered(carIdx) {
       weekend.notifyEnteredGarage(carIdx);
+      autoTuneSetup(carIdx);
       drivers[carIdx].inPit = false;
       drivers[carIdx].pitRequested = false;
       drivers[carIdx].pitTimerSec = 0;
@@ -3699,10 +3795,9 @@ function syncCardInfo(i: 0 | 1, sorted: DriverState[], fuelKg: number) {
   }
 
   setInfoBar(info.tyre, d.tyreLife, `${Math.round(d.tyreLife)}%`, d.tyreLife < 25 ? 'red' : d.tyreLife < 45 ? 'amber' : '');
-  const burnPerLap = 1.78 * activeCircuit.lengthM / 5412;
   if (isRace) {
-    const margin = fuelKg / burnPerLap - Math.max(0, ACTIVE_SESSION_LAPS - carLaps[i] + (hasCrossedLaunchSf[i] ? 1 - lapFracFromSf(sceneCtrl.getCarTrackT(i)) : 1));
-    setInfoBar(info.fuel, (fuelKg / Math.max(1, burnPerLap * ACTIVE_SESSION_LAPS)) * 100,
+    const margin = fuelMarginLaps(i, fuelKg);
+    setInfoBar(info.fuel, (fuelKg / Math.max(1, standardBurnPerLap() * ACTIVE_SESSION_LAPS)) * 100,
       `${margin >= 0 ? '+' : ''}${margin.toFixed(1)}L`, margin < -0.5 ? 'red' : margin < 0 ? 'amber' : '');
   } else setInfoBar(info.fuel, fuelKg, `${Math.round(fuelKg)}kg`, '');
   setInfoBar(info.ers, d.ersSoc, `${Math.round(d.ersSoc)}%`, d.ersSoc < 12 ? 'red' : d.ersSoc < 25 ? 'amber' : '');
@@ -3741,6 +3836,15 @@ function syncCardInfo(i: 0 | 1, sorted: DriverState[], fuelKg: number) {
     const state = !d.dnf && next && !d.inPit ? getPlanStatus(next, carLaps[i]) : '';
     if (info.plan.dataset.status !== state) info.plan.dataset.status = state;
   }
+}
+
+const standardBurnPerLap = () => 1.78 * activeCircuit.lengthM / 5412;
+
+/** Sisa bensin (lap) dengan mode standar: dipakai kartu HUD dan peringatan radio supaya selalu sama. */
+function fuelMarginLaps(i: number, fuelKg: number): number {
+  const lapsLeft = ACTIVE_SESSION_LAPS - carLaps[i]
+    + (hasCrossedLaunchSf[i] ? 1 - lapFracFromSf(sceneCtrl.getCarTrackT(i)) : 1);
+  return fuelKg / standardBurnPerLap() - Math.max(0, lapsLeft);
 }
 
 function updateWarning(driver: number, icon: SVGElement, level: '' | 'amber' | 'red', label: string) {
@@ -3956,7 +4060,8 @@ function syncUI() {
       : delta === '0.0' ? (margin > 0 ? '<+0.1 lap' : '>-0.1 lap')
       : `${margin > 0 ? '+' : '-'}${delta} lap`);
     fuelDlEl.className = `set-val ${!margin ? '' : margin > 0 ? 'green' : 'red'}`;
-    updateWarning(i, warnings.fuel, margin !== null && margin < 0 ? 'red' : '', `Bahan bakar kurang, ${fuelDlEl.textContent}`);
+    const fuelLeft = fuelMarginLaps(i, phys.fuelKg);
+    updateWarning(i, warnings.fuel, fuelLeft < 0 ? 'red' : '', `Bahan bakar kurang, ${fuelLeft.toFixed(1)} lap`);
 
     const fuelIdx = FUEL_ORDER.indexOf(d.fuelMode);
     const fuelColor = fuelIdx === 0 ? 'c-green' : fuelIdx === 1 ? 'c-amber' : 'c-red';
@@ -4400,27 +4505,26 @@ function finalizeTyreReturnsForSession(sessionId: WeekendSessionId) {
 /** Mobil peserta `⚡ Simulate` — semua field sama dengan input fisika loop 3D. */
 function fastSimCars(active: (carIdx: number) => boolean, paceScaleForAi = 1): FastSimCar[] {
   const st = getCareerState();
+  syncCarForm();
   const meta = weekend.getMeta();
   return drivers.map((d, i) => {
     const wet = weather.getWetTyreFactor(d.tyre);
-    const paceMode: PaceMode =
-      meta.kind === 'QUALIFYING'
-        ? 'PUSH'
-        : meta.kind === 'PRACTICE' && weekend.getRunPhase(i) === 'FLYING'
-          ? 'PUSH'
-          : 'STANDARD';
+    const progress = d.dbId ? st.driverProgression[d.dbId] : undefined;
+    const paceMode: PaceMode = meta.kind === 'RACE' ? 'STANDARD' : 'PUSH';
     return {
       carIdx: i,
       active: active(i),
       isPlayer: d.isPlayer,
       teamShort: d.teamShort,
       code: d.code,
-      skill: d.personality.skill,
+      skill: progress ? progress.pace / 100 : d.personality.skill,
+      wetSkill: progress?.wetSkill,
+      gridSlot: Math.max(0, d.gridPosition - 1),
       paceMode,
       fuelMode: 'BALANCED',
       setupPaceBonusFactor: weekend.getSetupPaceBonusFactor(i),
       rdPaceBonusFactor: gameMenu?.getRdPaceBonusFactor(i) ?? 1,
-      paceScale: d.isPlayer ? 1 : paceScaleForAi,
+      paceScale: carForm[i] * (d.isPlayer ? 1 : paceScaleForAi),
       carPerf: d.isPlayer ? gameMenu?.getCarPerformanceProfile(i) : st.rivalTeamRatings[d.teamShort],
       puWearPct: d.isPlayer ? getCarPuWearPct(st, i === 1 ? 1 : 0) : aiPowerUnit(st, d.teamShort).remainingPct,
       consistency: d.personality.consistency,
@@ -4428,10 +4532,10 @@ function fastSimCars(active: (carIdx: number) => boolean, paceScaleForAi = 1): F
       tyre: d.tyre,
       tyreLife: d.tyreLife,
       confidenceScore: preparedScore(i),
-      adaptability: d.dbId ? st.driverProgression[d.dbId]?.adaptability : undefined,
-      smoothness: d.dbId ? st.driverProgression[d.dbId]?.smoothness : undefined,
+      adaptability: progress?.adaptability,
+      smoothness: progress?.smoothness,
       damage: d.damage,
-      dnf: false,
+      dnf: meta.kind === 'RACE' && d.dnf,
       wetSpeedMult: wet.speedMult,
       wetWearMult: wet.wearMult,
       wetTempBias: wet.tempBias,
@@ -4466,7 +4570,27 @@ function fastSimRequest(
     climateKey: activeCircuit.climateKey,
     cars,
     lapsDone,
+    onPracticeStop(i) {
+      getPracticeCar(i)?.tuneFromFeedback();
+      return weekend.getSetupPaceBonusFactor(i);
+    },
   };
+}
+
+/** A car that ran out of time gets the lap the simulation gives it, not a random one. */
+function estimateTimedLap(carIdx: number): number {
+  const cars = fastSimCars((i) => i === carIdx);
+  const id = weekend.getMeta().id;
+  return simulateTimedSession(fastSimRequest('QUALIFYING', id, cars, 30, 0)).entries[carIdx].bestLapSec;
+}
+
+/** Tyre sets a car can still fit during the race, per compound. */
+function tyreStock(carIdx: number): Partial<Record<TyreCompound, number>> {
+  const stock: Partial<Record<TyreCompound, number>> = { SOFT: 0, MEDIUM: 0, HARD: 0, INTER: 0, WET: 0 };
+  for (const s of getDriverInventory(tyreAllocation, carIdx)?.sets ?? []) {
+    if (s.status === 'AVAILABLE' && s.lifePct >= 14) stock[s.compound] = (stock[s.compound] ?? 0) + 1;
+  }
+  return stock;
 }
 
 /** Terapkan best lap `⚡ Simulate` ke ranking timed session (identik dengan tombol Sim sisa sesi 3D). */
@@ -4528,6 +4652,7 @@ function runFastTimedSession(mode: 'SESSION' | 'REMAINDER'): string {
     weekend.recordTimedLapDirect(e.carIdx, e.bestLapSec, activeCircuit.refLapSec * 0.8);
     if (drivers[e.carIdx]) drivers[e.carIdx].tyreLife = Math.max(5, e.tyreLife);
   }
+  for (let i = 0; i < 2; i++) getPracticeCar(i)?.tuneFromFeedback();
   // dt besar → clock 0 → finalizeTimedSession (eliminasi + grid lock) tanpa lap acak tambahan.
   weekend.stepTimedSession(
     weekend.getClockSec() + 1,
@@ -4601,6 +4726,9 @@ function crashDamageFor(carIdx: number): CarDamageState {
  */
 function runFastRace(remainder: boolean): string {
   const meta = weekend.getMeta();
+  if (rules.getFlag() === 'CHEQUERED') return 'Hasil sesi sudah dicatat.';
+  // Never restart a race that is already running in 3D.
+  remainder ||= meta.kind === 'RACE' && raceSessionStarted && carLaps.some((l) => l > 1);
   if (remainder && meta.kind !== 'RACE') return '⚡ Sim Remainder balapan hanya tersedia saat balapan 3D sedang berjalan.';
   const raceIdx = weekend.getSchedule().findIndex((s) => s.id === 'RACE');
   const raceMeta = meta.kind === 'RACE' ? meta : raceIdx >= 0 ? weekend.getSchedule()[raceIdx] : null;
@@ -4612,15 +4740,17 @@ function runFastRace(remainder: boolean): string {
     : GP_TOTAL_LAPS;
 
   if (meta.kind !== 'RACE') {
+    weekend.jumpToRace();
+    syncActiveSessionLaps();
     // Grid + ban start identik `startWeekendSession('RACE')`, tetapi runtime 3D tidak dinyalakan.
-  const gridOrder = raceStartingGrid();
+    const gridOrder = raceStartingGrid();
     gridOrder.forEach((carIdx, rankIdx) => {
       drivers[carIdx].gridPosition = rankIdx + 1;
     });
     planRaceForAllCars(raceMeta.id);
     for (let i = 0; i < drivers.length; i++) {
       const d = drivers[i];
-      const preferred: TyreCompound = isSprintRace ? 'MEDIUM' : i >= 2 ? aiRacePlans[i].startCompound : i % 2 === 0 ? 'MEDIUM' : 'SOFT';
+      const preferred: TyreCompound = isSprintRace ? 'MEDIUM' : aiRacePlans[i].startCompound;
       const mounted = mountTyreForCar(i, raceMeta.id, wx.recommendedTyre, preferred, true, false);
       d.tyre = mounted.compound;
       d.pendingPitCompound = mounted.compound;
@@ -4639,11 +4769,33 @@ function runFastRace(remainder: boolean): string {
 
   const cars = fastSimCars(() => true);
   const lapsDone = remainder
-    ? drivers.map((_, i) => Math.max(0, carLaps[i] - (hasCrossedLaunchSf[i] ? 0 : 1)))
+    ? drivers.map((_, i) => (hasCrossedLaunchSf[i] ? Math.max(0, carLaps[i] - 1) : 0))
     : undefined;
-  const res = simulateRaceSession(fastSimRequest('RACE', raceMeta.id, cars, 0, totalLaps, lapsDone));
-  const baseGap = drivers.map((d) => (remainder ? Math.max(0, d.gapSeconds) : 0));
-  const timeOf = (e: FastSimEntry) => baseGap[e.carIdx] + e.totalTimeSec;
+  cars.forEach((c, i) => {
+    c.stock = tyreStock(i);
+    const plan = i < 2 ? getLivePlan(i as 0 | 1) : null;
+    if (plan) c.plan = plan.stints.slice(planStintIdx[i]);
+    if (!remainder) return;
+    // Each car goes on from exactly where it is, so the gaps carry over by themselves.
+    const frac = lapFracFromSf(sceneCtrl.getCarTrackT(i));
+    c.startDistM = (hasCrossedLaunchSf[i] ? frac : frac - 1) * activeCircuit.lengthM;
+    c.fuelKg = physics.getCar(i).fuelKg;
+    c.usedCompounds = drivers[i].usedCompounds;
+  });
+  const req = fastSimRequest('RACE', raceMeta.id, cars, 0, totalLaps, lapsDone);
+  const nowLap = remainder ? Math.min(totalLaps, Math.max(...carLaps)) : 1;
+  const ahead = buildWeatherProfileFromSystem(totalLaps - nowLap + 1, activeCircuit.refLapSec, (lap) =>
+    weather.getSnapshot(lap + nowLap - 1));
+  req.weatherByLap = [...Array.from({ length: nowLap - 1 }, () => ahead[0]), ...ahead];
+  const res = simulateRaceSession(req);
+  if (isSprintRace) {
+    // Sets used in the Sprint are gone for the Grand Prix.
+    for (const e of res.entries) for (const c of e.usedCompounds) {
+      if (!cars[e.carIdx].usedCompounds?.includes(c) && c !== cars[e.carIdx].tyre) mountPitSet(tyreAllocation, e.carIdx, c);
+    }
+    saveSlotTyreAllocation(tyreAllocation);
+  }
+  const timeOf = (e: FastSimEntry) => e.totalTimeSec;
   const sorted = [...res.entries].sort((a, b) => {
     if (a.dnf !== b.dnf) return a.dnf ? 1 : -1;
     return timeOf(a) - timeOf(b);
@@ -4665,40 +4817,15 @@ function runFastRace(remainder: boolean): string {
     d.gapSeconds = e.dnf ? 999 : Math.max(0, timeOf(e) - leaderTime);
     d.tyreLife = Math.max(5, e.tyreLife);
     d.tyre = e.finalCompound;
-    d.usedCompounds = e.usedCompounds;
+    d.usedCompounds = remainder ? [...new Set([...d.usedCompounds, ...e.usedCompounds])] : e.usedCompounds;
+    carLaps[e.carIdx] = 1 + (lapsDone?.[e.carIdx] ?? 0) + e.lapsRun;
     if (e.crashed) d.damage = crashDamageFor(e.carIdx);
   });
-  if (raceMeta.id !== 'SPRINT') {
-    for (const d of drivers) {
-      if (d.dnf || d.dsq) continue;
-      d.dsq = ACTIVE_REGULATIONS.tyres.dsqOnDryViolation && !rules.checkMandatoryTyres(d.usedCompounds);
-      if (d.dsq) d.gapSeconds = 999;
-    }
-  }
   fastestLapSec = res.fastestLapSec;
   fastestLapDriverId = res.fastestCarIdx;
-  const sortedEnd = [...drivers].sort((a, b) => a.position - b.position);
-  const damages = drivers.map((d) => ({ ...d.damage, dnf: d.dnf }));
-  if (raceMeta.id === 'SPRINT') {
-    weekend.markSprintComplete();
-    gameMenu?.recordSprintResult(sortedEnd, damages);
-    showToast('🔓 PARC FERMÉ RE-OPENED · UBAH SETUP SEBELUM GP QUALIFYING', 'info', 4200);
-  } else {
-    const lapsByCarId: Record<number, number> = {};
-    for (const e of res.entries) {
-      lapsByCarId[e.carIdx] = Math.max(0, (lapsDone?.[e.carIdx] ?? 0) + e.lapsRun);
-    }
-    recordStewardPoints();
-    gameMenu?.recordRaceResult(sortedEnd, fastestLapDriverId, damages, null, {
-      lapsByCarId,
-      scheduledLaps: totalLaps,
-    });
-  }
+  // One finish path for 3D, full simulation and simulation of the remaining laps.
   raceSessionStarted = true;
-  postRaceOpen = true;
-  commitTyreSessionEnd(raceMeta.id);
-  renderPostRaceModal();
-  syncUI();
+  rules.triggerFlag('CHEQUERED');
   const podium = sorted
     .filter((e) => !e.dnf && !drivers[e.carIdx]?.dsq)
     .slice(0, 3)
@@ -5043,6 +5170,7 @@ function renderSetupModal() {
     return;
   }
   modal.classList.remove('hidden');
+  const practice = getPracticeCar(setupDriverId);
   for (let i = 0; i < 2; i++) {
     const button = document.getElementById(`sm-drv-${i}`)!;
     button.classList.toggle('active', setupDriverId === i);
@@ -5057,6 +5185,13 @@ function renderSetupModal() {
   document.getElementById('sm-conf-val')!.textContent = `${Math.round(st.confidencePct)}%`;
   document.getElementById('sm-acc-val')!.textContent = `${Math.round(st.acclimatizationPct)}%`;
 
+  const advice = practice?.windows;
+  setText(document.getElementById('sm-feedback')!, practice
+    ? `${practice.progress}${practice.feedbackLevel ? ` · "${practice.feedback}"` : ''}${practice.lastChange ? ` · Diubah AUTO: ${practice.lastChange}` : ''}`
+    : '');
+  const applyBtn = document.getElementById('sm-apply-btn') as HTMLButtonElement;
+  applyBtn.disabled = !inGar || !practice?.notes.length;
+
   SETUP_KEYS.forEach((key, idx) => {
     const slider = document.getElementById(`sm-r-${key}`) as HTMLInputElement | null;
     if (slider) {
@@ -5067,12 +5202,9 @@ function renderSetupModal() {
     if (valEl) valEl.textContent = String(st.setup[key]);
     const fbEl = document.getElementById(`sm-fb-${idx}`);
     if (fbEl) {
-      fbEl.textContent = st.feedback[idx];
-      fbEl.className = st.feedback[idx].includes('OPTIMAL')
-        ? 'fb-opt'
-        : st.feedback[idx] === 'GREAT'
-          ? 'fb-great'
-          : '';
+      const a = advice?.[idx];
+      fbEl.textContent = `${practice?.isManual(key) ? 'MANUAL · ' : ''}${a?.hint ?? ''}`;
+      fbEl.className = a?.ok ? 'opt' : a?.known ? 'warn' : '';
     }
   });
 
@@ -5090,7 +5222,7 @@ function renderSetupModal() {
     sendBtn.disabled = !inGar;
     sendBtn.textContent = parcFermeWindow
       ? 'SETUP SAVED · LANJUT KE Q1 →'
-      : `SEND ${drivers[setupDriverId].code} OUT (2 LAPS) →`;
+      : `SEND ${drivers[setupDriverId].code} OUT (${practice?.runLaps ?? 2} LAPS) →`;
   }
 }
 
@@ -5108,6 +5240,19 @@ function renderSessionEndModal() {
     meta.eliminateBottom > 0
       ? `${meta.title} · Bottom ${meta.eliminateBottom} eliminated before next Qualifying stage`
       : `${meta.title} · Setup ${drivers[0].code} ${Math.round(weekend.getSetupState(0).confidencePct)}% · ${drivers[1].code} ${Math.round(weekend.getSetupState(1).confidencePct)}%`;
+
+  const feedbackEl = document.getElementById('se-feedback')!;
+  feedbackEl.classList.toggle('hidden', meta.kind !== 'PRACTICE');
+  if (meta.kind === 'PRACTICE') {
+    feedbackEl.innerHTML = ([0, 1] as const).map((i) => {
+      const car = getPracticeCar(i);
+      if (!car) return '';
+      const notes = car.notes.slice(0, 3);
+      return `<div><b style="color:${drivers[i].teamColor}">${drivers[i].code}</b> · ${car.laps} lap bersih · setup ${Math.round(weekend.getSetupState(i).confidencePct)}%
+        <span>${car.feedbackLevel ? notes.length ? notes.join(' ') : car.feedback : car.progress}</span>
+        ${car.lastChange ? `<em>Diubah dari feedback: ${car.lastChange}</em>` : ''}</div>`;
+    }).join('');
+  }
 
   const ranked = [...drivers].sort((a, b) => a.position - b.position);
   const p1Best = ranked
@@ -5262,6 +5407,11 @@ function renderPostRaceModal() {
   }
   modal.classList.remove('hidden');
 
+  const finished = rules.getFlag() === 'CHEQUERED';
+  const next = document.getElementById('pr-restart-btn') as HTMLButtonElement;
+  next.hidden = finished && weekend.isParcFermeReopened();
+  next.textContent = finished ? 'Ronde berikutnya →' : '↻ New Race';
+
   let pfBanner = document.getElementById('pr-parc-ferme-banner');
   if (weekend.isParcFermeReopened()) {
     if (!pfBanner) {
@@ -5339,6 +5489,7 @@ function renderPostRaceModal() {
         <td class="${isFl ? 'pr-purple-time' : ''}">${formatLapTime(carBestLap[d.id] < Infinity ? carBestLap[d.id] : carLapStartMs[d.id])}</td>
         <td>${d.totalPenaltySec > 0 ? `+${d.totalPenaltySec}s` : '—'}</td>
         <td>${gapTxt}</td>
+        <td><strong>${finished ? postRacePoints[d.id] ?? '—' : '—'}</strong></td>
       </tr>`;
     })
     .join('');
@@ -6377,13 +6528,10 @@ for (let i = 0; i < 2; i++) {
     pitDraft[i] = null;
     if (rules.getFlag() === 'RED' && ACTIVE_REGULATIONS.pitLane.freeRedFlagTyreChange) {
       const chosen = d.pendingPitCompound;
-      d.tyre = chosen;
-      d.tyreLife = 100;
-      d.tyreTemp = 88;
+      rfChoiceCompound[i] = chosen;
       d.pitRequested = false;
       sceneCtrl.cancelPitStop(i);
-      if (!d.usedCompounds.includes(chosen)) d.usedCompounds.push(chosen);
-      showToast(`RED FLAG TYRE CHANGE · ${d.code} -> ${chosen}`, 'info', 2200);
+      showToast(`RED FLAG TYRE SELECTED · ${d.code} -> ${chosen}`, 'info', 2200);
       syncUI();
       return;
     }
@@ -6446,6 +6594,7 @@ lbToggleBtn.addEventListener('click', () => {
   lastLbRenderMs = 0;
   renderLeaderboard(true);
   scrollLeaderboardToFocus();
+  reveal(lbListEl);
 });
 
 document.getElementById('lb-mode-prev')?.addEventListener('click', () => {
@@ -6612,10 +6761,11 @@ function setMinimapExpanded(open: boolean) {
   }
   if (minimapExpanded === open) return;
   minimapExpanded = open;
-  minimapCanvas.classList.toggle('expanded', open);
-  syncMinimapChrome();
-  // CSS already applied the new box; resize the backing store immediately so nothing stretches/blurs.
-  syncMinimapSize();
+  resizeMap(minimapCanvas, () => {
+    minimapCanvas.classList.toggle('expanded', open);
+    syncMinimapChrome();
+    syncMinimapSize();
+  });
 }
 
 minimapCanvas.addEventListener('click', () => {
@@ -6905,7 +7055,7 @@ const audioLoop = () => {
     f1Audio.silenceEngine();
     return;
   }
-  if (sceneCtrl.isVictoryCeremonyActive()) {
+  if (sceneCtrl.isVictoryCeremonyActive() || postRaceOpen || rules.getFlag() === 'CHEQUERED') {
     f1Audio.silenceEngine();
     return;
   }
@@ -7086,7 +7236,7 @@ document.getElementById('pad-close-btn')?.addEventListener('click', () => {
 
 // Quality toggle
 const qualityOrder: QualityPreset[] = ['ECO', 'MED', 'HIGH'];
-quality = sceneCtrl.getQuality();
+let quality = sceneCtrl.getQuality();
 if (qualityLabelEl) qualityLabelEl.textContent = quality;
 qualityBtn.addEventListener('click', () => {
   quality = qualityOrder[(qualityOrder.indexOf(quality) + 1) % qualityOrder.length];
@@ -7147,34 +7297,37 @@ function launchPostRaceCeremony(sortedDrivers: DriverState[]) {
         overlay?.classList.add('hidden');
       }
     },
-    () => {
-      overlay?.classList.add('hidden');
-      postRaceOpen = true;
-      renderPostRaceModal();
-      syncUI();
-    },
+    showPostRaceResults,
   );
+}
+
+function showPostRaceResults() {
+  document.getElementById('ceremony-overlay')?.classList.add('hidden');
+  postRaceTab = 'race';
+  postRaceOpen = true;
+  renderPostRaceModal();
+  syncUI();
 }
 
 document.getElementById('ceremony-skip-btn')?.addEventListener('click', () => {
   sceneCtrl.stopVictoryCeremony();
-  document.getElementById('ceremony-overlay')?.classList.add('hidden');
-  postRaceOpen = true;
-  renderPostRaceModal();
-  syncUI();
+  showPostRaceResults();
 });
 
-/** DEV QA: preview chequered-flag toast + 2-phase Parc Fermé & podium ceremony for the current standings. */
+/** Finish the remaining laps properly. The standalone QA podium is still a preview. */
 function triggerDevFinishPodium() {
-  const sortedNow = [...drivers].sort((a, b) => a.position - b.position);
-  showToast(`🏁 CHEQUERED FLAG · ${sortedNow[0]?.code ?? 'P1'} WINS ${activeCircuit.shortLabel}!`, 'purple', 2800);
-  launchPostRaceCeremony(sortedNow);
+  if (weekend.getMeta().kind !== 'RACE') {
+    showToast('Pilih Sprint atau Race untuk menyelesaikan balapan.', 'info', 2500);
+    return;
+  }
+  runFastRace(true);
 }
 
 document.getElementById('dev-finish-anim-btn')?.addEventListener('click', triggerDevFinishPodium);
 
 function triggerDevRaceStart() {
   syncActiveSessionLaps();
+  syncCarForm();
   const isSprintSession = weekend.getMeta().id === 'SPRINT';
   liveConfidence.length = 0;
   for (let i = 0; i < drivers.length; i++) {
@@ -7242,15 +7395,7 @@ function triggerDevRaceStart() {
     bestPersonalSectors[idx] = [Infinity, Infinity, Infinity];
     const preferredDry: TyreCompound = isSprintSession
       ? 'MEDIUM'
-      : idx >= 2
-        ? aiRacePlans[idx].startCompound
-      : gPos >= 17 || gPos === 7 || gPos === 11
-        ? gPos % 2 === 0
-          ? 'MEDIUM'
-          : 'HARD'
-        : gPos <= 5 || gPos === 10 || gPos === 14
-          ? 'SOFT'
-          : 'MEDIUM';
+      : aiRacePlans[idx].startCompound;
     const mountedSet = mountTyreForCar(
       idx,
       isSprintSession ? 'SPRINT' : 'RACE',
@@ -7297,6 +7442,37 @@ function triggerDevRaceStart() {
   syncUI();
 }
 
+const PRACTICE_GUIDE_KEY = 'f1m.practiceGuideSeen';
+
+/** Petunjuk singkat, sekali saja, di latihan pertama. Sesi dijeda selama petunjuk terbuka. */
+function openPracticeGuide() {
+  try {
+    if (localStorage.getItem(PRACTICE_GUIDE_KEY)) return;
+    localStorage.setItem(PRACTICE_GUIDE_KEY, '1');
+  } catch {
+    return;
+  }
+  const resumeSpeed = speedMultiplier || 1;
+  applySpeedMultiplier(0);
+  const dialog = document.createElement('dialog');
+  dialog.className = 'practice-guide';
+  dialog.innerHTML = `<h2>Latihan pertama</h2>
+    <p>Tujuannya mencari setup yang cocok sebelum kualifikasi.</p>
+    <ol>
+      <li>Ketuk <b>${drivers[0].code}</b> atau <b>${drivers[1].code}</b> di bar atas untuk mengirim mobil keluar garasi.</li>
+      <li>Setelah 6 lap bersih, pembalap memberi masukan. Saat mobil di garasi, buka <b>Setup</b> lalu ketuk <b>Terapkan saran</b>.</li>
+      <li>Waktu sesi tetap berjalan saat Setup terbuka. Ketuk <b>Ⅱ</b> untuk jeda, atau <b>Sim</b> untuk menyelesaikan sesi langsung.</li>
+    </ol>
+    <button class="rf-resume-btn" type="button">Mulai latihan</button>`;
+  dialog.querySelector('button')!.onclick = () => dialog.close();
+  dialog.onclose = () => {
+    dialog.remove();
+    applySpeedMultiplier(resumeSpeed);
+  };
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 function startWeekendSession(
   targetId?: WeekendSessionId,
   opts?: { openStrategyPlanner?: boolean },
@@ -7311,6 +7487,9 @@ function startWeekendSession(
   }
   syncActiveSessionLaps();
   const meta = weekend.getMeta();
+  if (raceSessionStarted && !gameMenu?.isVisible() && opts?.openStrategyPlanner !== false) {
+    showLoading(`Menyiapkan ${meta.id} · ${activeCircuit.shortLabel}…`);
+  }
   sessionEndModalOpen = false;
   sessionEndModalShown = false;
   setupModalOpen = false;
@@ -7343,6 +7522,9 @@ function startWeekendSession(
     return;
   }
 
+  if (meta.kind === 'PRACTICE' && raceSessionStarted && !gameMenu?.isVisible()) openPracticeGuide();
+  syncCarForm();
+  runPlanModes.fill(null);
   liveConfidence.length = 0;
   if (meta.id === 'FP1') {
     weekendIncidents.clear();
@@ -7438,9 +7620,6 @@ function startWeekendSession(
   for (let idx = 0; idx < drivers.length; idx++) {
     const active = !weekend.isEliminated(idx);
     sceneCtrl.setCarGarageVisible(idx, active);
-    if (active) {
-      weekend.startCarRun(idx, meta.kind === 'QUALIFYING' ? 1 : 2);
-    }
     prevTrackT[idx] = sceneCtrl.getCarTrackT(idx);
   }
   sceneCtrl.setStandingsOrder([...drivers].sort((a, b) => a.position - b.position).map((d) => d.id));
@@ -7450,6 +7629,29 @@ function startWeekendSession(
   sceneCtrl.setRaceFlag('GREEN');
   sceneCtrl.setStartLights(0);
   syncUI();
+}
+
+function sendTimedCar(carIdx: number, preferred: TyreCompound, flyingLaps: number, recommendedTyre: string) {
+  const d = drivers[carIdx];
+  if (d.dnf || weekend.isEliminated(carIdx) || !sceneCtrl.isCarInGarage(carIdx)) return;
+  const current = getMountedSet(tyreAllocation, carIdx);
+  if (d.isPlayer && current && carLaps[carIdx] === 0 && current.compound !== 'WET' && current.compound !== 'INTER') {
+    preferred = current.compound;
+  }
+  const set = mountTyreForCar(carIdx, weekend.getMeta().id, recommendedTyre, preferred, d.isPlayer);
+  d.tyre = set.compound;
+  d.tyreLife = current === set ? Math.min(d.tyreLife, set.lifePct) : set.lifePct;
+  d.tyreTemp = 82;
+  d.ersSoc = 100;
+  d.inPit = false;
+  d.pitRequested = false;
+  weekend.startCarRun(carIdx, flyingLaps);
+  // Practice fuel follows the run programme; a qualifying run is short and light for everyone.
+  if (weekend.getMeta().kind === 'QUALIFYING') physics.getCar(carIdx).fuelKg = TIMED_QUALI_FUEL_KG;
+  sceneCtrl.sendCarOut(carIdx, set.compound);
+  carLapCleanFull[carIdx] = false;
+  carLapElapsed[carIdx] = 0;
+  if (d.isPlayer) addEngineerLog(`${d.code} SENT OUT (${set.compound})`, 'info');
 }
 
 function sendOrRecallTimedCar(carIdx: 0 | 1) {
@@ -7467,18 +7669,7 @@ function sendOrRecallTimedCar(carIdx: 0 | 1) {
       selSet?.compound ||
       drivers[carIdx].pendingPitCompound ||
       (meta.kind === 'QUALIFYING' ? 'SOFT' : 'MEDIUM');
-    const mountedSet = mountTyreForCar(carIdx, meta.id, wx.recommendedTyre, cmpd, true);
-    drivers[carIdx].tyre = mountedSet.compound;
-    drivers[carIdx].tyreLife = mountedSet.lifePct;
-    drivers[carIdx].tyreTemp = 82;
-    drivers[carIdx].ersSoc = 100;
-    drivers[carIdx].inPit = false;
-    drivers[carIdx].pitRequested = false;
-    weekend.startCarRun(carIdx, meta.kind === 'QUALIFYING' ? 1 : 2);
-    sceneCtrl.sendCarOut(carIdx, mountedSet.compound);
-    carLapCleanFull[carIdx] = false;
-    carLapElapsed[carIdx] = 0;
-    addEngineerLog(`${drivers[carIdx].code} SENT OUT (${mountedSet.compound})`, 'info');
+    sendTimedCar(carIdx, cmpd, meta.kind === 'QUALIFYING' ? 1 : getPracticeCar(carIdx)?.runLaps ?? 2, wx.recommendedTyre);
   } else {
     const pit = sceneCtrl.getPitInfo(carIdx);
     if (!pit.requested && pit.phase === 'NONE') {
@@ -7547,12 +7738,23 @@ document.querySelectorAll<HTMLButtonElement>('#pr-tabs .pr-tab').forEach((btn) =
   });
 });
 
+function leaveRaceResults(advance = false) {
+  postRaceOpen = false;
+  renderPostRaceModal();
+  gameMenu?.show(advance || weekend.isParcFermeReopened() ? 'home' : 'standings');
+  sceneCtrl.setRenderPaused(true);
+  if (advance) gameMenu?.advanceCompletedRound();
+}
+
 document.getElementById('pr-close-btn')?.addEventListener('click', () => {
+  if (rules.getFlag() === 'CHEQUERED') return leaveRaceResults();
   postRaceOpen = false;
   renderPostRaceModal();
 });
 
 document.getElementById('pr-restart-btn')?.addEventListener('click', () => {
+  if (!postRaceOpen) return;
+  if (rules.getFlag() === 'CHEQUERED') return leaveRaceResults(true);
   postRaceOpen = false;
   renderPostRaceModal();
   resetTyreAllocationForWeekend();
@@ -7595,6 +7797,11 @@ document.querySelectorAll<HTMLInputElement>('#sm-sliders input[type="range"]').f
     renderTimedSessionBar();
   });
 });
+document.getElementById('sm-apply-btn')?.addEventListener('click', () => {
+  getPracticeCar(setupDriverId)?.applyFeedback();
+  renderSetupModal();
+  renderTimedSessionBar();
+});
 document.getElementById('sm-garage-note')?.addEventListener('click', () => {
   if (!sceneCtrl.isCarInGarage(setupDriverId)) {
     sendOrRecallTimedCar(setupDriverId);
@@ -7628,12 +7835,7 @@ document.getElementById('se-hub-btn')?.addEventListener('click', () => {
   sceneCtrl.setRenderPaused(true);
 });
 
-document.getElementById('pr-hub-btn')?.addEventListener('click', () => {
-  postRaceOpen = false;
-  renderPostRaceModal();
-  gameMenu?.show(weekend.isParcFermeReopened() ? 'home' : 'standings');
-  sceneCtrl.setRenderPaused(true);
-});
+document.getElementById('pr-hub-btn')?.addEventListener('click', () => leaveRaceResults());
 
 document.getElementById('open-hub-btn')?.addEventListener('click', () => {
   hudPanels.close();
@@ -7683,6 +7885,7 @@ function ensureTrackCamera() {
 
 function toggleAutoManage() {
   autoManagePlayer = !autoManagePlayer;
+  if (autoManagePlayer && redFlagServiceActive) preparePlayerRedService();
   const topAutoBtn = document.getElementById('auto-mgr-btn');
   topAutoBtn?.classList.toggle('auto-on', autoManagePlayer);
   if (topAutoBtn) {
@@ -7698,7 +7901,9 @@ function toggleAutoManage() {
   }
   showToast(
     autoManagePlayer
-      ? 'AUTO MANAGER ON · FOLLOWING YOUR RACE PLAN'
+      ? weekend.getMeta().kind === 'RACE'
+        ? 'AUTO MANAGER ON · FOLLOWING YOUR RACE PLAN'
+        : `AUTO ON · ${weekend.getMeta().id} RUNS MANAGED`
       : 'MANUAL PITWALL CONTROL RESTORED',
     'info',
     2200,
@@ -8341,6 +8546,7 @@ gameMenu = createGameMenu({
       }
       return returnToLiveSession();
     }
+    if (getCareerState().raceCompletedThisRound) return gameMenu?.advanceCompletedRound();
     gameMenu?.hide();
     sceneCtrl.setRenderPaused(false);
     if (!raceSessionStarted) {
@@ -8349,10 +8555,6 @@ gameMenu = createGameMenu({
       const fp1Res = processFp1RookieSession(st);
       if (fp1Res.ok) saveCareerState(st);
       startWeekendSession();
-    } else if (rules.getFlag() === 'CHEQUERED' && weekend.getMeta().id === 'RACE') {
-      resetTyreAllocationForWeekend();
-      weekend.resetWeekend();
-      startWeekendSession('FP1');
     } else {
       syncUI();
     }
@@ -8430,7 +8632,6 @@ setInterval(() => {
     hubAlertsCleared = false;
     gameMenu.updateSessionButton();
     updateHubIncidents();
-    if (postRaceOpen) return;
   } else {
     if (!hubAlertsCleared) {
       syncHubAlerts([]);
@@ -8438,9 +8639,10 @@ setInterval(() => {
     }
     if (gameMenu?.isVisible()) return;
   }
-  if (sessionEndModalOpen || strategyPlannerOpen) return;
+  if (sessionEndModalOpen || strategyPlannerOpen || postRaceOpen || sceneCtrl.isVictoryCeremonyActive()) return;
   const wkMeta = weekend.getMeta();
   const isRace = wkMeta.kind === 'RACE';
+  if (isRace && rules.getFlag() === 'CHEQUERED') return;
   // The scene caps frame time on slow devices. Fuel, wear and the session clock
   // must advance by the distance simulation's actual time, not a second clock.
   const simDt = speedMultiplier > 0 ? elapsedSimSeconds : 0;
@@ -8451,7 +8653,9 @@ setInterval(() => {
 
   const wreckSt = sceneCtrl.getWreckClearanceStatus();
   if (isRace) {
-    rules.tick(simDt, 0.1, leaderLap, wreckSt.hasWreck, wreckSt.maxRemainingSec);
+    if (wkMeta.id === 'SPRINT' && leaderLap > ACTIVE_SESSION_LAPS) rules.triggerFlag('CHEQUERED');
+    else rules.tick(simDt, speedMultiplier > 0 ? 0.1 : 0, leaderLap, wreckSt.hasWreck, wreckSt.maxRemainingSec);
+    if (rules.getFlag() === 'CHEQUERED') return;
   }
   const curLights = isRace ? rules.getStartLights() : 0;
   sceneCtrl.setStartLights(curLights);
@@ -8491,7 +8695,7 @@ setInterval(() => {
   const wx = weather.getSnapshot(Math.max(1, leaderLap));
   latestWaterDepthMm = wx.waterDepthMm;
   sceneCtrl.setWeatherVisual(wx.rainIntensity, wx.cloudCover, wx.waterDepthMm);
-  if (isRace && flag === 'RED' && autoManagePlayer && redFlagServiceActive) {
+  if (isRace && flag === 'RED' && autoManagePlayer && redFlagServiceActive && speedMultiplier > 0 && !rules.isRedTimerHeld()) {
     autoRedResumeTimer -= 0.1;
     if (autoRedResumeTimer <= 0) {
       completeRedFlagAndRestart();
@@ -8516,26 +8720,13 @@ setInterval(() => {
       drivers,
       wx,
       inGarageFlags,
-      (carIdx, cmpd, flyingLaps) => {
-        if (weekend.isEliminated(carIdx)) return;
-        const mountedSet = mountTyreForCar(carIdx, wkMeta.id, wx.recommendedTyre, cmpd, false);
-        drivers[carIdx].tyre = mountedSet.compound;
-        drivers[carIdx].tyreLife = mountedSet.lifePct;
-        drivers[carIdx].tyreTemp = 82;
-        drivers[carIdx].ersSoc = 100;
-        drivers[carIdx].inPit = false;
-        drivers[carIdx].pitRequested = false;
-        weekend.startCarRun(carIdx, flyingLaps);
-        sceneCtrl.sendCarOut(carIdx, mountedSet.compound);
-        carLapCleanFull[carIdx] = false;
-        carLapElapsed[carIdx] = 0;
-      },
+      (carIdx, cmpd, flyingLaps) => sendTimedCar(carIdx, cmpd, flyingLaps, wx.recommendedTyre),
       (carIdx) => {
         sceneCtrl.requestPitStop(carIdx, drivers[carIdx].tyre, 0, false);
       },
+      autoManagePlayer && !setupModalOpen && !document.querySelector('.hm-practice-dialog'),
     );
     if (weekend.isSessionFinished() && !sessionEndModalShown) {
-      weekend.simulateRemainingSession(drivers, wx);
       commitTyreSessionEnd(weekend.getMeta().id);
       for (let i = 0; i < drivers.length; i++) {
         const best = weekend.getBestLap(i);
@@ -8553,6 +8744,7 @@ setInterval(() => {
     }
   }
 
+  weekend.setLapEstimator(estimateTimedLap);
   // Step real F1 Physics Phenomena Engine (Weather, Damage, Slipstream, Dirty Air, Graining, Blistering, Marbles, LiCo)
   const careerNow = getCareerState();
   physics.step(
@@ -8581,6 +8773,7 @@ setInterval(() => {
         fuelMode: d.fuelMode,
         inPit: pit.phase !== 'NONE' || sceneCtrl.isCarInGarage(idx),
         inGarage: sceneCtrl.isCarInGarage(idx),
+        sceneTiming: true,
         flag,
         waterDepthMm: wx.waterDepthMm,
         trackTempC: wx.trackTempC,
@@ -8641,17 +8834,29 @@ setInterval(() => {
     d.pitTimerSec = pitInfo.timerSec;
 
     // Full 6-Axis Unique Team & Driver Strategy in Race, clean run-plan modes in Practice/Quali
-    if (!isRace && !d.dnf && (!d.isPlayer || autoManagePlayer)) {
+    const managed = mult > 0 && !d.dnf && (!d.isPlayer || autoManagePlayer);
+    if (!isRace && managed) {
       const rp = weekend.getRunPhase(idx);
       d.paceMode = rp === 'FLYING' ? 'PUSH' : 'CONSERVE';
       d.ersMode = rp === 'FLYING' && wkMeta.kind === 'QUALIFYING' ? 'ATTACK' : rp === 'FLYING' ? 'BALANCED' : 'HARVEST';
       d.fuelMode = 'BALANCED';
       d.aeroMode = 'AUTO';
       d.tactics = { overtake: 'LOW', defend: false, avoidKerbs: false, holdPosition: false };
-    } else if (isRace && (!d.isPlayer || autoManagePlayer) && !d.dnf) {
+      if (idx < 2) runPlanModes[idx] = null;
+    } else if (!isRace && idx < 2 && mult > 0 && !d.dnf) {
+      // Manual pitwall: the driver runs the normal programme until the player picks a mode.
+      const last = runPlanModes[idx] ??= { pace: d.paceMode, ers: d.ersMode, own: false };
+      last.own ||= last.pace !== d.paceMode || last.ers !== d.ersMode;
+      if (!last.own) {
+        const flying = weekend.getRunPhase(idx) === 'FLYING';
+        last.pace = d.paceMode = flying ? 'PUSH' : 'CONSERVE';
+        last.ers = d.ersMode = flying ? wkMeta.kind === 'QUALIFYING' ? 'ATTACK' : 'BALANCED' : 'HARVEST';
+      }
+    } else if (isRace && managed && flag !== 'PRE_START' && flag !== 'RED' && flag !== 'RED_RETURN' && flag !== 'CHEQUERED') {
       const isSprintSession = wkMeta.id === 'SPRINT';
       const stratCtx: StrategyContext = {
         lap: carLaps[idx],
+        leaderLap,
         totalLaps: ACTIVE_SESSION_LAPS,
         flag,
         overtakeEnabled,
@@ -8684,6 +8889,13 @@ setInterval(() => {
       d.aeroMode = strat.aeroMode;
       d.tactics = strat.tactics;
       if (strat.shouldPit) {
+        const available = autoPitCompound(d, strat.pitCompound, stratCtx.mustUseSecondDry);
+        const required = strat.repairWing || strat.weatherStop || stratCtx.mustUseSecondDry;
+        // An optional stop needs a set that is clearly better than the tyres already on the car.
+        if (available && (required || bestPitSetLife(tyreAllocation, idx, available) > d.tyreLife + 15)) strat.pitCompound = available;
+        else strat.shouldPit = strat.repairWing;
+      }
+      if (strat.shouldPit) {
         d.pitRequested = true;
         d.pendingPitCompound = strat.pitCompound;
         sceneCtrl.requestPitStop(idx, strat.pitCompound, d.unservedPenaltySec, strat.repairWing);
@@ -8711,12 +8923,14 @@ setInterval(() => {
       carLapElapsed[idx] += simDt;
       carSectorElapsed[idx] += simDt;
       if (pFrac < 1 / 3 && cFrac >= 1 / 3 && carCurSector[idx] === 0) {
-        recordSector(idx, 0, carSectorElapsed[idx]);
-        carSectorElapsed[idx] = 0;
+        const over = ((cFrac - 1 / 3) / (cFrac - pFrac)) * simDt;
+        recordSector(idx, 0, carSectorElapsed[idx] - over);
+        carSectorElapsed[idx] = over;
         carCurSector[idx] = 1;
       } else if (pFrac < 2 / 3 && cFrac >= 2 / 3 && carCurSector[idx] === 1) {
-        recordSector(idx, 1, carSectorElapsed[idx]);
-        carSectorElapsed[idx] = 0;
+        const over = ((cFrac - 2 / 3) / (cFrac - pFrac)) * simDt;
+        recordSector(idx, 1, carSectorElapsed[idx] - over);
+        carSectorElapsed[idx] = over;
         carCurSector[idx] = 2;
       }
       if (d.ersMode === 'HARVEST') d.ersSoc = Math.min(100, d.ersSoc + 0.55 * mult * 0.15);
@@ -8896,7 +9110,7 @@ setInterval(() => {
       const kerbPace = d.tactics.avoidKerbs ? 0.994 : 1.0;
       const rdBonus = d.isPlayer ? (gameMenu?.getRdPaceBonusFactor(idx) ?? 1) : 1;
       speedScale =
-        skillFactor * paceFactor * kerbPace * rdBonus * weekend.getSetupPaceBonusFactor(idx) * phys.speedMultiplier;
+        skillFactor * paceFactor * kerbPace * rdBonus * carForm[idx] * weekend.getSetupPaceBonusFactor(idx) * phys.speedMultiplier;
 
       if (frontAero && rearAero) straightBoostKmh += 7.5 * phys.speedMultiplier;
       else if (frontAero) straightBoostKmh += 3.5 * phys.speedMultiplier;
@@ -9098,10 +9312,9 @@ function handleSaveSlotMutated(
 }
 
 startGateCtrl.setSlotHandlers({
-  onEnter: ({ explicit }) => {
-    // Masuk lewat profil/tamu dengan slot kosong: pilih karier dulu di wizard, jangan diam-diam jadi MER.
-    if (explicit) claimCareerSlot();
-    else if (!getActiveSaveSlotMeta().occupied) gameMenu?.openNewCareerWizard();
+  onEnter: () => {
+    // Slot kosong: pilih tim dulu di wizard, jangan diam-diam jadi MER.
+    if (!getActiveSaveSlotMeta().occupied) gameMenu?.openNewCareerWizard();
     if (gameMenu?.isVisible()) gameMenu.render();
     startGateCtrl.refresh();
   },
@@ -9125,3 +9338,5 @@ try {
   /* ignore */
 }
 if (!startGateCtrl.isOpen() && !gameMenu.isNewCareerWizardOpen()) claimCareerSlot();
+installPressFeedback();
+showLoading('Menyiapkan paddock…');

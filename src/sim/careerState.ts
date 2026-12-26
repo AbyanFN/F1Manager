@@ -3377,6 +3377,9 @@ export function createDefaultRivalRatings(): Record<string, CarPerformanceProfil
   return createRivalRatingsForPlayerTeam(DEFAULT_PLAYER_TEAM_SHORT);
 }
 
+// Garage stock excludes the two units already fitted to the new cars.
+const SEASON_START_SPARES = 3;
+
 export function createBaselineBlueprints(): {
   blueprints: PartBlueprint[];
   stock: Record<string, number>;
@@ -3396,7 +3399,7 @@ export function createBaselineBlueprints(): {
       perfRating: 50,
       createdAtIso: '2026-01-15',
     });
-    stock[id] = 2;
+    stock[id] = SEASON_START_SPARES;
     fittedCar1[part] = id;
     fittedCar2[part] = id;
   }
@@ -4299,6 +4302,11 @@ function parseV2CareerRecord(parsed: Partial<CareerStateV2>): CareerStateV2 {
   restoreAiMidSeasonSwaps(merged);
   settleConcorde(merged);
   syncRosterContracts(merged);
+  // Older saves only simulated support races on "Next Round". Use actual GP
+  // results as evidence, not a calendar offset or a Sprint-only entry.
+  if (merged.raceCompletedThisRound && Object.values(merged.championshipBook.drivers).some(
+    d => d.rounds.some(r => r.round === merged.currentRound && r.finishPos > 0),
+  )) simulateFeederRound(merged);
   return merged;
 }
 
@@ -4952,6 +4960,9 @@ function prepareRaceReplacements(state: CareerStateV2) {
 }
 
 export function recordCareerGP(state: CareerStateV2, results: CommercialResult[]) {
+  // Publish junior results and XP alongside the GP. Round advancement also
+  // calls this for legacy callers, with one entry per calendar event.
+  simulateFeederRound(state);
   // A direct simulation may skip the calendar's race-weekend arrival.
   chargeRaceFreight(state);
   wearFacility(state, 'pitCrew', 4);
@@ -5025,7 +5036,7 @@ function launchNextSeasonCar(state: CareerStateV2) {
     state.partBlueprints.push({ id, partType, season, specVersion: 1, perfRating, createdAtIso: `${season}-01-01` });
     state.fittedSpecs.car1[partType] = id;
     state.fittedSpecs.car2[partType] = id;
-    state.warehouseStock[id] = 2;
+    state.warehouseStock[id] = SEASON_START_SPARES;
     research[partType] = retained;
   }
   state.nextSeasonResearchByPart = research;

@@ -18,10 +18,10 @@ import type {
   WeekendSessionId,
 } from '../types';
 import { computeSprintFuelKg, computeSprintLaps } from '../config/regulations';
-import { createF1Physics, type CarPhysicsInput } from './f1Physics';
+import { createF1Physics, tyreLifePenalty, type CarPhysicsInput } from './f1Physics';
 import { LiveConfidence, type ConfidenceRunner } from './driverConfidence';
 import { wearReferenceScale } from './f1Physics';
-import { getCircuitSurface, INTER_CROSSOVER_MM } from './weather';
+import { getCircuitSurface, INTER_CROSSOVER_MM, WET_CROSSOVER_MM } from './weather';
 import { computeCorrelationRiskPct, getCarPuWearPct, revealCorrelationAtFp1 } from './carDevelopment';
 import { getDaysUntilRace, type CareerStateV2 } from './careerState';
 import { getActivePreSeasonTestingStorageKey } from './saveSlots';
@@ -58,6 +58,9 @@ export type FastSimMode = 'SESSION' | 'QUALI_FULL' | 'RACE' | 'REMAINDER';
 import { DEFAULT_PLAYER_TEAM_SHORT } from '../data/teamsDatabase';
 import { getTeamProfile } from './teamStrategy';
 import type { AiRacePlan } from './aiRacePlan';
+import { getPracticeCar } from './carSetupAndPractice';
+import { bell } from './weekendForm';
+import { computeWetFactor, type LapWeatherPoint, type StrategyPacePlan } from './raceStrategyPlanner';
 
 export interface FastSimCar {
   consistency?: number;
@@ -69,15 +72,27 @@ export interface FastSimCar {
   code: string;
   /** Template pit AI (default: DNA tim saja), sama dengan `StrategyContext.racePlan` di 3D. */
   racePlan?: AiRacePlan | null;
-  /** personality.skill (0..1). */
+  /** Pace 0..1, the same value the 3D loop uses (driver progression, else personality.skill). */
   skill: number;
+  /** 0..100, default 80. */
+  wetSkill?: number;
+  /** Race start slot, 0 = pole. */
+  gridSlot?: number;
+  /** Remainder of a live race: metres into the current lap, fuel left and tyres already used. */
+  startDistM?: number;
+  fuelKg?: number;
+  usedCompounds?: TyreCompound[];
+  /** Sets left in the garage per compound. Omitted = unlimited. */
+  stock?: Partial<Record<TyreCompound, number>>;
+  /** The player's locked race plan. */
+  plan?: { endLap: number; compound: TyreCompound; pace: StrategyPacePlan }[] | null;
   paceMode: PaceMode;
   fuelMode: FuelMode;
   /** weekend.getSetupPaceBonusFactor(carIdx). */
   setupPaceBonusFactor: number;
   /** gameMenu.getRdPaceBonusFactor(carIdx). */
   rdPaceBonusFactor: number;
-  /** Multiplier tambahan (AI sandbagging pre-season, dsb). */
+  /** Multiplier tambahan (`weekendForm` untuk semua mobil, sandbagging pre-season AI). */
   paceScale?: number;
   carPerf?: CarPerformanceProfile;
   puWearPct: number;
@@ -118,6 +133,10 @@ export interface FastSimRequest {
   airTempC?: number;
   climateKey?: string;
   cars: FastSimCar[];
+  /** Water and temperature per race lap; without it the weather stays as it is now. */
+  weatherByLap?: LapWeatherPoint[];
+  /** Practice: the car is in the garage with new feedback. Returns its setup pace factor after the change. */
+  onPracticeStop?: (carIdx: number) => number;
   /** Race remainder: lap yang sudah ditempuh tiap mobil di 3D. */
   lapsDone?: number[];
 }
@@ -157,12 +176,25 @@ export interface FastSimResult {
 const DRY_COMPOUNDS: TyreCompound[] = ['SOFT', 'MEDIUM', 'HARD'];
 const isDryCompound = (c: TyreCompound) => DRY_COMPOUNDS.includes(c);
 
+/** Seconds a stop now saves over the rest of the race, before the time lost in the pit lane. Wear per lap in %. */
+function stopGainSec(life: number, wearPerLap: number, remLaps: number, lapSec: number): number {
+  let gain = 0;
+  for (let k = 1; k <= remLaps; k++) {
+    gain += tyreLifePenalty(Math.max(MIN_TYRE_LIFE, life - k * wearPerLap)) - tyreLifePenalty(Math.max(MIN_TYRE_LIFE, 100 - k * wearPerLap));
+  }
+  return gain * lapSec;
+}
+
 /** Compound kering berikutnya: utamakan compound yang belum dipakai (aturan 2 compound kering FIA). */
-function nextDryCompound(current: TyreCompound, used: TyreCompound[]): TyreCompound {
-  const order: TyreCompound[] = ['MEDIUM', 'HARD', 'SOFT'];
-  const fresh = order.find((c) => !used.includes(c) && c !== current);
-  if (fresh) return fresh;
-  return order.find((c) => c !== current) ?? current;
+function nextDryCompound(
+  current: TyreCompound,
+  used: TyreCompound[],
+  remLaps: number,
+  has: (c: TyreCompound) => boolean,
+): TyreCompound | null {
+  const order: TyreCompound[] = remLaps <= 12 ? ['SOFT', 'MEDIUM', 'HARD'] : ['MEDIUM', 'HARD', 'SOFT'];
+  const stocked = order.filter(has);
+  return stocked.find((c) => !used.includes(c) && c !== current) ?? stocked.find((c) => c !== current) ?? stocked[0] ?? null;
 }
 
 function baseWearPerSecFor(c: TyreCompound): number {
@@ -199,16 +231,27 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
   const isRace = req.kind === 'RACE';
   const isSprint = req.isSprint ?? req.sessionId === 'SPRINT';
   const requireTwoCompounds = !isSprint && req.requireTwoCompounds;
-  const isWet = req.waterDepthMm >= INTER_CROSSOVER_MM;
-  const sprintFuelKg = isSprint
+  const isPractice = req.kind === 'PRACTICE';
+  const isQuali = req.kind === 'QUALIFYING';
+  let isWet = req.waterDepthMm >= INTER_CROSSOVER_MM;  const sprintFuelKg = isSprint
     ? computeSprintFuelKg(trackLen, Math.max(1, Math.floor(req.raceLaps || computeSprintLaps(trackLen))))
     : null;
-  const initialFuelKg = sprintFuelKg ?? (n > 0 ? physics.getCar(0).fuelKg : 108);
+  const initialFuelKg = sprintFuelKg ?? (req.kind === 'QUALIFYING' ? 12 : isRace ? 108 : 54.6);
+  if (!isRace) {
+    for (let i = 0; i < n; i++) physics.getCar(i).fuelKg = initialFuelKg;
+  }
   if (sprintFuelKg !== null) {
     const burnRef = 1.78 * (trackLen / 5412);
     for (let i = 0; i < n; i++) {
       const done = req.lapsDone?.[i] ?? 0;
       physics.getCar(i).fuelKg = Math.max(3, sprintFuelKg - done * burnRef);
+    }
+  }
+
+  if (isRace) {
+    for (let i = 0; i < n; i++) {
+      const left = cars[i].fuelKg;
+      if (left !== undefined) physics.getCar(i).fuelKg = left;
     }
   }
 
@@ -235,17 +278,58 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
   const pitStops = new Int32Array(n);
   const wingRepaired = new Uint8Array(n);
   const tyreLife = new Float64Array(n);
+  const lapStartLife = Float64Array.from(cars, (c) => clamp(c.tyreLife, 0, 100));
   const compound: TyreCompound[] = [];
   const usedCompounds: TyreCompound[][] = [];
   const plans = cars.map(c => getTeamProfile(c.teamShort ?? DEFAULT_PLAYER_TEAM_SHORT));
   const liveConf: LiveConfidence[] = new Array(n);
   const runners: ConfidenceRunner[] = new Array(n);
   const progressBuf = new Float64Array(n);
+  const gapAheadM = new Float64Array(n).fill(Infinity);
+  const aheadOf = new Int32Array(n);
+  /** Speed relative to the circuit's own speed profile: this step and the last one. */
+  const paceStep = new Float64Array(n);
+  const paceRef = new Float64Array(n);
   const order: number[] = new Array(n);
   const compareOrder = (a: number, b: number) => progressBuf[b] - progressBuf[a];
   const inputs: CarPhysicsInput[] = new Array(n);
   let bestSessionLap = Infinity;
-  const water = clamp(req.waterDepthMm, 0, 5);
+  let water = clamp(req.waterDepthMm, 0, 5);
+  let trackTempC = req.trackTempC;
+  let airTempC = req.airTempC;
+  let weatherLap = 0;
+  const setupFactor = new Float64Array(n);
+  const lapPace = new Float64Array(n).fill(1);
+
+  const passMarginKmh = new Float64Array(n).fill(13);
+  const planIdx = new Int32Array(n);
+  const paceNow: PaceMode[] = cars.map((c) => c.paceMode);
+  const stock = cars.map((c) => (c.stock ? { ...c.stock } : null));
+  /** Laps since leaving the garage: 0 = out lap, 1 = flying lap (qualifying). */
+  const runLap = new Int32Array(n);
+  const qualiRunSec = refLap * 3 + 60;
+
+  /** Small, repeatable variation: nobody drives the same lap twice, and steady drivers vary least. */
+
+  const rollLap = (i: number) => {
+    const c = cars[i];
+    const loose = 1 - clamp(c.consistency ?? 0.85, 0, 1);
+    const key = `lap:${c.code}:${lapsRun[i]}`;
+    const mistake = seededUnit(`${req.seed}:${key}:m`) < (0.015 + loose * 0.12) * (1 + water * 0.4)
+      ? 0.004 + seededUnit(`${req.seed}:${key}:s`) * 0.011 : 0;
+    lapPace[i] = 1 + bell(`${req.seed}:${key}`) * (0.0035 + loose * 0.012) - mistake;
+    passMarginKmh[i] = 11 + seededUnit(`${req.seed}:${key}:p`) * 6;
+  };
+  const applyWater = (i: number) => {
+    const w = computeWetFactor(compound[i], water);
+    inputs[i].wetSpeedMult = w.speedMult;
+    inputs[i].wetWearMult = w.wearMult;
+    inputs[i].wetTempBias = w.tempBias;
+  };
+  const applyPlanPace = (i: number) => {
+    const stint = cars[i].plan?.[planIdx[i]];
+    if (stint) paceNow[i] = stint.pace === 'BALANCED' ? 'STANDARD' : stint.pace;
+  };
   let neutralUntil = 0;
   const neutralization: { flag: 'SC' | 'VSC' } = { flag: 'VSC' };
 
@@ -253,7 +337,11 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
     const c = cars[i];
     tyreLife[i] = clamp(c.tyreLife, 0, 100);
     compound.push(c.tyre);
-    usedCompounds.push([c.tyre]);
+    usedCompounds.push([...new Set([...(c.usedCompounds ?? []), c.tyre])]);
+    setupFactor[i] = c.setupPaceBonusFactor;
+
+    // Eight metres between grid slots, exactly as painted on the 3D grid.
+    if (isRace) lapDist[i] = c.startDistM ?? -(c.gridSlot ?? 0) * 8;
     const target = Math.max(0, Math.floor(req.raceLaps) - (req.lapsDone?.[i] ?? 0));
     lapLimit[i] = isRace ? target : 0;
     if (isRace && target <= 0) finished[i] = 1;
@@ -262,6 +350,8 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
     order[i] = i;
     inputs[i] = {
       confidenceScore: isRace ? liveConf[i].score : undefined,
+      cleanAir: !isRace,
+      sceneTiming: true,
       t: 0,
       lane: 0.5,
       idealLane: 0.5,
@@ -287,6 +377,13 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
       adaptability: c.adaptability,
       isPlayer: c.isPlayer,
     };
+    applyWater(i);
+    rollLap(i);
+    if (isRace) {
+      const done = req.lapsDone?.[i] ?? 0;
+      while (c.plan && planIdx[i] < c.plan.length - 1 && done >= c.plan[planIdx[i]].endLap) planIdx[i]++;
+      applyPlanPace(i);
+    }
   }
 
   const duration = isRace ? 0 : Math.max(30, req.durationSec);
@@ -298,7 +395,24 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
     lastLap[i] = lapTime;
     lapSum[i] += lapTime;
     lapCount[i]++;
-    if (lapTime < bestLap[i]) bestLap[i] = lapTime;
+    const timed = !isQuali || runLap[i] === 1;
+    if (timed && lapTime < bestLap[i]) bestLap[i] = lapTime;
+    runLap[i]++;
+    rollLap(i);
+    if (isQuali && runLap[i] === 3) {
+      runLap[i] = 0;
+      pitTimer[i] = Math.max(60, duration - clock - refLap * 2.15);
+      if (duration - clock < refLap * 2.1) finished[i] = 1;
+    }
+    if (isPractice) {
+      const garage = getPracticeCar(c.carIdx);
+      garage?.crossTimingLine(tyreLife[i], true);
+      if (req.onPracticeStop && garage?.takeReport()) {
+        garage.endRun();
+        setupFactor[i] = req.onPracticeStop(c.carIdx);
+        pitTimer[i] = 45;
+      }
+    }
     if (!isRace) return;
     if (lapTime < bestSessionLap) {
       bestSessionLap = lapTime;
@@ -324,6 +438,9 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
     // Too close to the flag, a change of tyre type no longer earns the stop back.
     const wrongWet = remLaps > 3 && (isWet ? isDryCompound(compound[i]) : !isDryCompound(compound[i]));
     const criticalDamage = !wingRepaired[i] && (c.damage.frontWing < 58 || c.damage.rearWing < 55);
+    const plan3d = !isWet && isDryCompound(compound[i]) ? c.plan : null;
+    const nextStint = plan3d?.[planIdx[i] + 1];
+    const raceLap = lapsRun[i] + (req.lapsDone?.[i] ?? 0);
     let shouldPit = false;
     if (isSprint) {
       const criticalTyre = tyreLife[i] < 10 && remLaps > 3;
@@ -331,31 +448,58 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
     } else {
       const mustUseSecondCompound =
         requireTwoCompounds &&
-        pitStops[i] === 0 &&
         !isWet &&
         isDryCompound(compound[i]) &&
         usedCompounds[i].length < 2 &&
-        lapsRun[i] >= Math.max(1, Math.floor(lapLimit[i] * (.61 - .12 * plan.undercutBias)));
+        raceLap >= Math.max(1, Math.floor(req.raceLaps * (.61 - .12 * plan.undercutBias)));
       const threshold = Math.max(8, pitThresholdFor(compound[i]) + plan.pitThreshold - 30 + (c.racePlan?.pitThresholdShift ?? 0));
-      const wornOut = tyreLife[i] <= (neutral ? Math.max(threshold, plan.scGambleThreshold + (c.racePlan?.scShift ?? 0)) : threshold);
-      shouldPit = wornOut || mustUseSecondCompound || wrongWet || criticalDamage;
+      // Team style moves the stop a little, but no pit wall leaves a car on dead tyres when a stop earns its
+      // time back, or stops for tyres that would have reached the flag. Same rule for every car.
+      const wearPerLap = Math.max(0.5, lapStartLife[i] - tyreLife[i]);
+      const gain = stopGainSec(tyreLife[i], wearPerLap, remLaps, refLap) - (req.pitLossSec ?? DEFAULT_PIT_LOSS_SEC) * (neutral ? .62 : 1);
+      const calm = clamp(31 + (threshold - 23) * .35, 26, 36);
+      const wornOut = neutral
+        ? tyreLife[i] <= Math.max(threshold, plan.scGambleThreshold + (c.racePlan?.scShift ?? 0)) && (gain > 0 || tyreLife[i] < 12)
+        : (tyreLife[i] <= calm && gain > 2) || (tyreLife[i] < 12 && remLaps > 3);
+      const planned = plan3d ? nextStint !== undefined && isDryCompound(nextStint.compound) &&
+        raceLap >= plan3d[planIdx[i]].endLap - (neutral ? 8 : 0) : false;
+      // Never flag down a dry race on one compound: the last chance is three laps from home.
+      const lastChance = requireTwoCompounds && !isWet && isDryCompound(compound[i]) && usedCompounds[i].length < 2 && remLaps <= 3;
+      // A plan replaces wear and compound triggers; a tyre past its cliff always comes in.
+      shouldPit = planned || lastChance || (plan3d ? tyreLife[i] < 10 && remLaps > 3 : wornOut || mustUseSecondCompound) || wrongWet || criticalDamage;
     }
-    if (pitStops[i] < MAX_PIT_STOPS && shouldPit && lapsRun[i] < lapLimit[i]) {
-      pitStops[i]++;
+    const has = (t: TyreCompound) => !stock[i] || (stock[i]![t] ?? 0) > 0;
+    const pickNext = (): TyreCompound | null => {
+      if (isWet) {
+        const first: TyreCompound = water >= WET_CROSSOVER_MM ? 'WET' : 'INTER';
+        const other: TyreCompound = first === 'WET' ? 'INTER' : 'WET';
+        return has(first) ? first : has(other) ? other : null;
+      }
+      const needSecond = requireTwoCompounds && usedCompounds[i].filter(isDryCompound).length < 2 && isDryCompound(compound[i]);
+      if (nextStint && isDryCompound(nextStint.compound) && has(nextStint.compound) &&
+        (!needSecond || !usedCompounds[i].includes(nextStint.compound) || plan3d!.slice(planIdx[i] + 2).some((s) => !usedCompounds[i].includes(s.compound)))) return nextStint.compound;
+      if (isSprint) {
+        const short: TyreCompound = remLaps <= 10 ? 'SOFT' : 'MEDIUM';
+        if (has(short)) return short;
+      }
+      return nextDryCompound(compound[i], isDryCompound(compound[i]) ? usedCompounds[i] : [], remLaps, has);
+    };
+    const next = shouldPit && lapsRun[i] < lapLimit[i] ? pickNext() : null;
+    lapStartLife[i] = tyreLife[i];
+    const maxStops = MAX_PIT_STOPS + (wrongWet ? 3 : 0);
+    if (pitStops[i] < maxStops && next && !(wrongWet && next === compound[i])) {      pitStops[i]++;
       if (criticalDamage) wingRepaired[i] = 1;
       const pitJitter = seededUnit(`${req.seed}:pit:${c.carIdx}:${lapsRun[i]}`) * 1.6;
       // Net loss already includes the nominal stationary time. Centre the variation on it.
       pitTimer[i] = (req.pitLossSec ?? DEFAULT_PIT_LOSS_SEC) * (neutral ? .62 : 1) + pitJitter - 0.8;
       if (pitJitter > 1.25) liveConf[i].event('SLOW_STOP');
-      const next: TyreCompound = isWet
-        ? (water >= 2.3 ? 'WET' : 'INTER')
-        : isSprint
-          ? (remLaps <= 10 ? 'SOFT' : 'MEDIUM')
-          : !isDryCompound(compound[i])
-            ? 'MEDIUM'
-            : nextDryCompound(compound[i], usedCompounds[i]);
+      if (stock[i]) stock[i]![next] = (stock[i]![next] ?? 1) - 1;
+      if (c.plan && planIdx[i] < c.plan.length - 1) planIdx[i]++;
+      applyPlanPace(i);
       compound[i] = next;
+      applyWater(i);
       tyreLife[i] = 100;
+      lapStartLife[i] = 100;
       if (!usedCompounds[i].includes(next)) usedCompounds[i].push(next);
       physics.onPitComplete(i, next);
     }
@@ -363,8 +507,25 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
   };
 
   let clock = 0;
-  while (clock < maxSimTime) {
-    const dt = Math.min(SIM_DT_SEC, maxSimTime - clock);
+  // Qualifying: a lap already started counts after the flag, and a session cut short still allows one lap.
+  if (isQuali && duration < qualiRunSec) runLap.fill(1);
+  const stillOut = () => isQuali && cars.some((c, i) => c.active && !c.dnf && !finished[i] && pitTimer[i] <= 0 &&
+    (runLap[i] === 1 || !Number.isFinite(bestLap[i])));
+  while (clock < maxSimTime || (clock < maxSimTime + refLap * 3 && stillOut())) {
+    const dt = clock < maxSimTime ? Math.min(SIM_DT_SEC, maxSimTime - clock) : SIM_DT_SEC;
+    if (isRace && req.weatherByLap?.length) {
+      const lead = order[0];
+      const lap = lapsRun[lead] + (req.lapsDone?.[lead] ?? 0) + 1;
+      if (lap !== weatherLap) {
+        weatherLap = lap;
+        const wx = req.weatherByLap[Math.min(req.weatherByLap.length, lap) - 1];
+        water = clamp(wx.waterDepthMm, 0, 5);
+        isWet = water >= INTER_CROSSOVER_MM;
+        trackTempC = wx.trackTempC;
+        airTempC = wx.airTempC;
+        for (let i = 0; i < n; i++) applyWater(i);
+      }
+    }
     const flag = clock < neutralUntil ? neutralization.flag : 'GREEN';
     for (let i = 0; i < n; i++) {
       const c = cars[i];
@@ -377,6 +538,12 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
       inp.speedKmh = running ? speedNow[i] : 0;
       inp.accelMs2 = running ? accelNow[i] : 0;
       inp.cornerW = clamp((285 - baseKmh) / 150, 0, 1);
+      // Out and in laps of a qualifying run are slow, as in 3D.
+      if (isQuali) paceNow[i] = runLap[i] === 1 ? c.paceMode : 'CONSERVE';
+      inp.paceMode = paceNow[i];
+      inp.waterDepthMm = water;
+      inp.trackTempC = trackTempC;
+      inp.airTempC = airTempC;
       inp.tyre = compound[i];
       inp.tyreLife = tyreLife[i];
       inp.inPit = pitTimer[i] > 0;
@@ -385,6 +552,7 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
       inp.adaptability = c.adaptability;
     }
     physics.step(dt, inputs);
+    paceRef.set(paceStep);
 
 
     for (let i = 0; i < n; i++) {
@@ -396,13 +564,23 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
       }
       const snap = physics.getCar(i);
       // Model kecepatan identik dengan loop 3D `src/main.ts` (tanpa aero/ERS boost garis lurus).
-      const skillFactor = 1 + (c.skill - 0.85) * 0.046;
-      const paceFactor = c.paceMode === 'PUSH' ? 1.014 : c.paceMode === 'CONSERVE' ? 0.986 : 1.0;
+      const skillFactor = 1 + (c.skill - 0.85) * 0.046 + (isWet ? ((c.wetSkill ?? 80) - 80) * 0.0004 : 0);
+      const paceFactor = paceNow[i] === 'PUSH' ? 1.014 : paceNow[i] === 'CONSERVE' ? 0.986 : 1.0;
       const speedScale =
-        skillFactor * paceFactor * (c.paceScale ?? 1) * c.rdPaceBonusFactor * c.setupPaceBonusFactor * snap.speedMultiplier;
+        skillFactor * paceFactor * (c.paceScale ?? 1) * c.rdPaceBonusFactor * setupFactor[i] * lapPace[i] * snap.speedMultiplier;
       const tFrac = (((lapDist[i] / trackLen) % 1) + 1) % 1;
-      const limit = flag === 'SC' ? 145 : flag === 'VSC' ? 200 : 342;
-      const kmh = pitTimer[i] > 0 ? 0 : Math.min(limit, baseKmhAt(tFrac) * speedScale + snap.slipstreamKmh);
+      // Behind the Safety Car the field closes up on the car ahead.
+      const gapM = isRace ? gapAheadM[i] : Infinity;
+      const limit = flag === 'SC' ? (gapM > 25 ? 210 : 145) : flag === 'VSC' ? 200 : 342;
+      let kmh = pitTimer[i] > 0 ? 0 : Math.min(limit, baseKmhAt(tFrac) * speedScale + snap.slipstreamKmh);
+      // Following closely: only a clear speed advantage gets a car past, otherwise it waits.
+      if (gapM < 16 && kmh > 0) {
+        // Both cars are compared with last step's numbers, so the processing order never matters.
+        const aheadPace = paceRef[aheadOf[i]];
+        const mine = kmh / baseKmhAt(tFrac);
+        if (aheadPace > 0 && mine > aheadPace && (mine - aheadPace) * refKmh < passMarginKmh[i]) kmh *= aheadPace / mine;
+      }
+      paceStep[i] = kmh / baseKmhAt(tFrac);
       accelNow[i] = (kmh - speedNow[i]) / 3.6 / Math.max(0.05, dt);
       speedNow[i] = kmh;
       if (kmh > topSpeed[i]) topSpeed[i] = kmh;
@@ -421,10 +599,12 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
           lapDist[i] = ds - remain;
           lapClock[i] = dt - tCross;
           onLapComplete(i, clockBefore + tCross);
+          // The race ends at the line, not at the end of the simulation step.
+          if (isRace && finished[i]) totalTime[i] -= dt - tCross;
         } else {
           lapDist[i] += ds;
           // Keausan ban: rumus identik dengan loop 3D `src/main.ts` (baseWearPerSec × circuitWearScale × pace × fizik).
-          const paceWear = c.paceMode === 'PUSH' ? 1.38 : c.paceMode === 'STANDARD' ? 1.0 : 0.7;
+          const paceWear = paceNow[i] === 'PUSH' ? 1.38 : paceNow[i] === 'STANDARD' ? 1.0 : 0.7;
           const circuitWearScale =
             wearReferenceScale(refLap, trackLen, isSprint) * (surface?.abrasionMult ?? 1) * (1 + (80 - (c.smoothness ?? 80)) * 0.002);
           tyreLife[i] = Math.max(
@@ -439,7 +619,7 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
       let allDone = true;
       for (let i = 0; i < n; i++) {
         const isOut = !cars[i].active || cars[i].dnf || Boolean(crashed[i]);
-        progressBuf[i] = isOut ? -1000000 : lapsRun[i] * trackLen + lapDist[i];
+        progressBuf[i] = isOut ? -1000000 : (lapsRun[i] + (req.lapsDone?.[i] ?? 0)) * trackLen + lapDist[i];
         if (!isOut && !finished[i]) {
           allDone = false;
         }
@@ -448,6 +628,10 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
       const leaderProg = progressBuf[order[0]];
       for (let rank = 0; rank < n; rank++) {
         const id = order[rank];
+        const ahead = order[rank - 1];
+        const free = rank === 0 || Boolean(finished[ahead]) || pitTimer[ahead] > 0;
+        gapAheadM[id] = free ? Infinity : progressBuf[ahead] - progressBuf[id];
+        if (!free) aheadOf[id] = ahead;
         const r = runners[id];
         const isOut = !cars[id].active || cars[id].dnf || Boolean(crashed[id]);
         r.position = rank + 1;

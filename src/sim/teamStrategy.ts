@@ -150,12 +150,15 @@ export interface StrategyDecision {
   styleName: string;
   /** The stop is a wet/dry tyre change rather than wear or tactics. */
   weatherStop?: boolean;
+  /** Preserve the pit box for a close teammate already called in. */
+  deferPlannedStop?: boolean;
 }
 
 export interface StrategyContext {
   fuelBurnPerLapRef?: number;
   lastPitLap?: (carId: number) => number | undefined;
   lap: number;
+  leaderLap?: number;
   totalLaps: number;
   flag: RaceFlag;
   overtakeEnabled: boolean;
@@ -286,6 +289,11 @@ function weatherStopCostSec(pitLossSec: number, tyreLife: number, flag: RaceFlag
   return pitLossSec * due * (flag === 'SC' || flag === 'VSC' ? NEUTRAL_STOP_TIME : 1);
 }
 
+function mandatoryStopDue(ctx: StrategyContext): boolean {
+  const remaining = ctx.totalLaps - Math.max(ctx.lap, ctx.leaderLap ?? ctx.lap);
+  return !ctx.isSprint && ctx.mustUseSecondDry && remaining >= 1 && remaining <= 3;
+}
+
 export function evaluateTeamStrategy(
   idx: number,
   drivers: DriverState[],
@@ -339,6 +347,9 @@ export function evaluateTeamStrategy(
       (gapAheadSec < 1.8 && ctx.inStraight) ||
       (prof.undercutBias > 0.72 && d.personality.aggression > 0.75))
   ) {
+    ersMode = 'ATTACK';
+  } else if (d.ersSoc > 90 && ctx.inStraight && ctx.flag === 'GREEN' && ctx.weather.waterDepthMm < 0.55) {
+    // A full battery harvests nothing, so spend the surplus on the straights, also in clean air.
     ersMode = 'ATTACK';
   }
 
@@ -538,6 +549,8 @@ export function evaluateTeamStrategy(
   const canBox =
     !ctx.isBusyInPit &&
     !d.dnf &&
+    ctx.lap < ctx.totalLaps &&
+    ctx.flag !== 'CHEQUERED' &&
     ctx.flag !== 'RED' &&
     ctx.flag !== 'RED_RETURN' &&
     ctx.flag !== 'PRE_START';
@@ -599,7 +612,11 @@ export function evaluateTeamStrategy(
       (wrongWetState && gapToMate >= TEAM_SPLIT_GAP_SEC) ||
       (criticalTyre && gapToMate >= 3.6) ||
       ((ctx.flag === 'SC' || ctx.flag === 'VSC') && gapToMate >= 5.0));
-  const shouldPit = canBox && staggerOk && (repairWing || wrongWetState || vscScStop || coverStop || plannedDryStop);
+  // A healthy tyre or a spent plan must never send a dry GP to the flag on just one compound.
+  const mandatoryStop = mandatoryStopDue(ctx) && !isWetTyre;
+  const finalChance = (ctx.leaderLap ?? ctx.lap) >= ctx.totalLaps - 1;
+  const shouldPit = canBox && (staggerOk || (mandatoryStop && finalChance)) &&
+    (mandatoryStop || repairWing || wrongWetState || vscScStop || coverStop || plannedDryStop);
 
   // Compound choice aligned with weather crossover forecast + trained stint windows + mandatory 2-dry rule
   const stopClass = weatherTarget ?? bestTyreClass(ctx.weather, remLaps, rejoinLaps, misread);
@@ -624,6 +641,7 @@ export function evaluateTeamStrategy(
     repairWing,
     styleName: prof.styleName,
     weatherStop: shouldPit && wrongWetState,
+    deferPlannedStop: teammateBusy && gapToMate < TEAM_SPLIT_GAP_SEC && !criticalTyre,
   };
 }
 
@@ -732,17 +750,22 @@ export function applyPlayerPlan(
 ): StrategyDecision {
   const wx = ctx.weather;
   const onWets = d.tyre === 'INTER' || d.tyre === 'WET';
-  if (decision.repairWing || decision.weatherStop || onWets || wx.waterDepthMm >= 0.45) return decision;
+  if (decision.repairWing || decision.weatherStop || onWets || wx.waterDepthMm >= 0.45 || mandatoryStopDue(ctx)) return decision;
+  if (decision.deferPlannedStop) {
+    decision.shouldPit = false;
+    return decision;
+  }
   const nextIsDry = next !== null && next.compound !== 'INTER' && next.compound !== 'WET';
   // A repeat compound (M -> M -> H) is fine while a later planned stint still satisfies the two-compound rule.
   const planCompoundLegal =
     nextIsDry &&
     (!ctx.mustUseSecondDry ||
       Boolean(ctx.isSprint) ||
+      !d.usedCompounds.includes(next.compound) ||
       plan.stints.some(
-        (s, i) => i > stintIdx && s.compound !== 'INTER' && s.compound !== 'WET' && !d.usedCompounds.includes(s.compound),
+        (s, i) => i > stintIdx + 1 && s.compound !== 'INTER' && s.compound !== 'WET' && !d.usedCompounds.includes(s.compound),
       ));
-  const canBox = !ctx.isBusyInPit && !d.dnf;
+  const canBox = !ctx.isBusyInPit && !d.dnf && ctx.lap < ctx.totalLaps;
 
   if (ctx.flag === 'SC' || ctx.flag === 'VSC') {
     const cheapPlannedStop =
@@ -755,7 +778,15 @@ export function applyPlayerPlan(
   if (ctx.flag !== 'GREEN') return decision;
 
   const stint = plan.stints[stintIdx];
-  if (stint) decision.paceMode = toPhysicsPaceMode(stint.pace);
+  if (stint) {
+    // Saving fuel, cooling the tyres or nursing the engine always comes before the plan. A BALANCED
+    // stint may push like any rival does, as long as the tyre still reaches the planned stop.
+    const lapsRun = ctx.lap - stint.startLap;
+    const lifePerLap = lapsRun > 1 ? (stint.startLifePct - d.tyreLife) / lapsRun : 3;
+    const spare = d.tyreLife - Math.max(0, stint.endLap - ctx.lap) * lifePerLap * 1.25;
+    const free = decision.paceMode === 'CONSERVE' || (decision.paceMode === 'PUSH' && stint.pace === 'BALANCED' && spare > 24);
+    if (!free) decision.paceMode = toPhysicsPaceMode(stint.pace);
+  }
   if (d.tyreLife < 14) {
     if (planCompoundLegal) decision.pitCompound = next.compound;
     return decision;
@@ -769,7 +800,7 @@ export function applyPlayerPlan(
   decision.shouldPit = false;
   if (canBox && nextIsDry && ctx.lap >= next.lap && !holdForRain) {
     decision.shouldPit = true;
-    decision.pitCompound = next.compound;
+    if (planCompoundLegal) decision.pitCompound = next.compound;
   }
   return decision;
 }

@@ -65,7 +65,7 @@ export function garage(v: GarageView): string {
       return `<button type="button" class="gr-tile${s.spares <= 1 ? ' low' : ''}" data-stock-pick="${esc(s.id)}" aria-pressed="${part === picked.part}">
         ${icon(part)}<strong>${PART_SHORT[part]}</strong>
         <span class="gr-bar"><i style="width:${s.rating}%"></i></span><b>${s.rating.toFixed(0)}%</b>
-        ${pips(s.spares, s.queued, v.cap)}
+        ${pips(s.spares, s.queued, v.cap)}<b aria-hidden="true">${s.spares}/${v.cap}</b>
       </button>`;
     })
     .join('');

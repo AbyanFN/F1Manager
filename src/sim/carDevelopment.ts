@@ -1269,6 +1269,13 @@ export function getLowSpareAlerts(state: CareerStateV2): LowSpareStockAlert[] {
   return alerts;
 }
 
+function findSpareFallback(state: CareerStateV2, partType: PartType, installedId: string) {
+  return state.partBlueprints
+    .filter(b => b.partType === partType && b.id !== installedId && getGarageSpares(state, b.id) > 0)
+    .sort((a, b) => Number(b.season === state.seasonYear) - Number(a.season === state.seasonYear)
+      || b.season - a.season || b.specVersion - a.specVersion)[0];
+}
+
 export interface SpareConsumptionResult {
   ok: boolean;
   /** true bila terpaksa memakai Spec lain (lebih lama) dari gudang. */
@@ -1338,15 +1345,7 @@ export function consumeSparePart(
   }
 
   // 2) Spare Spec terpasang habis → fallback ke Spec lain yang masih ada stok di gudang.
-  const fallbackCandidates = state.partBlueprints
-    .filter((b) => b.partType === partType && b.id !== installedId && getGarageSpares(state, b.id) >= 1)
-    .sort((a, b) => {
-      const aSame = a.season === state.seasonYear ? 1 : 0;
-      const bSame = b.season === state.seasonYear ? 1 : 0;
-      if (aSame !== bSame) return bSame - aSame;
-      return b.specVersion - a.specVersion;
-    });
-  const fallback = fallbackCandidates[0];
+  const fallback = findSpareFallback(state, partType, installedId);
   if (fallback) {
     state.warehouseStock[fallback.id] = getGarageSpares(state, fallback.id) - 1;
     state.fittedSpecs[carKey][partType] = fallback.id;
@@ -1546,19 +1545,12 @@ export function applyPostRaceCarDamage(
       const installedLabel = `${meta.label}${installedBp ? ` Spec v${installedBp.specVersion}` : ''}`;
       // TASK-07: 1 unit SPARE garasi untuk Spec terpasang otomatis terpakai saat part rusak/hancur.
       const stockBefore = getGarageSpares(state, installedId);
-      state.warehouseStock[installedId] = Math.max(0, stockBefore - 1);
       result.destroyed.push(`${carLabel} · ${installedLabel}`);
-      if (state.warehouseStock[installedId] > 0) continue;
-      // Spare stock exhausted: try another blueprint of the same part with stock >= 1 as fallback.
-      const candidates = state.partBlueprints
-        .filter((b) => b.partType === partType && b.id !== installedId && getGarageSpares(state, b.id) >= 1)
-        .sort((a, b) => {
-          const aOld = a.season === 2026 ? 1 : 0;
-          const bOld = b.season === 2026 ? 1 : 0;
-          if (aOld !== bOld) return bOld - aOld;
-          return b.specVersion - a.specVersion;
-        });
-      const fallback = candidates[0];
+      if (stockBefore > 0) {
+        state.warehouseStock[installedId] = stockBefore - 1;
+        continue;
+      }
+      const fallback = findSpareFallback(state, partType, installedId);
       if (fallback) {
         state.warehouseStock[fallback.id] = (state.warehouseStock[fallback.id] ?? 0) - 1;
         state.fittedSpecs[carKey][partType] = fallback.id;

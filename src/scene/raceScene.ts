@@ -218,7 +218,7 @@ export interface RaceSceneController {
   };
   dispose: () => void;
   /** Swaps the active 1:1 3D circuit (Bahrain <-> Austria <-> Melbourne <-> Shanghai) and rebuilds track-bound systems. */
-  setCircuit: (circuitId: CircuitId, pitGarageOrder?: readonly string[], onReady?: () => void) => void;
+  setCircuit: (circuitId: CircuitId, pitGarageOrder?: readonly string[], onReady?: () => void) => Promise<void>;
 }
 
 const QUALITY_DPR: Record<QualityPreset, number> = {
@@ -226,6 +226,22 @@ const QUALITY_DPR: Record<QualityPreset, number> = {
   MED: 1.25,
   HIGH: 1.75,
 };
+
+// Limit fill rate on tablets as well as phones. The floor is relative to the
+// device's actual target, so a slow frame can never increase the buffer size.
+const MOBILE_QUALITY = {
+  ECO:  { dpr: 1,   floor: 0.85, pixels: 900_000 },
+  MED:  { dpr: 1.8, floor: 1.25, pixels: 1_600_000 },
+  HIGH: { dpr: 2.5, floor: 1.6,  pixels: 2_800_000 },
+};
+
+function savedQuality(): QualityPreset {
+  try {
+    const saved = localStorage.getItem('f1m.graphicsQuality');
+    if (saved === 'ECO' || saved === 'MED' || saved === 'HIGH') return saved;
+  } catch { /* Storage may be disabled. */ }
+  return 'MED';
+}
 
 const DEFAULT_PERSONALITY: DriverPersonality = {
   skill: 0.5,
@@ -412,7 +428,8 @@ export function createRaceScene(
   minimapCanvas: HTMLCanvasElement | null,
   initialCars: CarSimInput[],
   onFpsUpdate: (fps: number) => void,
-  onLapCrossed?: (carIndex: number) => void,
+  /** `pendingSec` = waktu simulasi yang belum diambil `consumeSimSeconds()` saat mobil tepat di garis. */
+  onLapCrossed?: (carIndex: number, pendingSec: number) => void,
   onIncident?: (
     carA: number,
     carB: number,
@@ -446,20 +463,20 @@ export function createRaceScene(
   const isMobileCoarse =
     typeof window !== 'undefined' &&
     (window.matchMedia('(pointer: coarse)').matches || /Android/i.test(navigator.userAgent));
-  let currentQuality: QualityPreset = isMobileCoarse ? 'ECO' : 'MED';
-  let maxTargetDpr = Math.min(window.devicePixelRatio || 1, QUALITY_DPR[currentQuality]);
-  let activeDpr = maxTargetDpr;
+  let currentQuality = savedQuality();
+  let qualityChanged = false;
+  let maxTargetDpr = 1;
+  let minDpr = 1;
+  let activeDpr = 1;
   let lowFpsStreak = 0;
   let highFpsStreak = 0;
-  const MIN_ADAPTIVE_DPR = 0.65;
 
   const renderer = new THREE.WebGLRenderer({
     canvas,
-    antialias: !isMobileCoarse,
+    antialias: true,
     powerPreference: 'low-power',
     alpha: false,
   });
-  renderer.setPixelRatio(activeDpr);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.1;
   renderer.setClearColor(SKY_HORIZON, 1);
@@ -1056,16 +1073,24 @@ export function createRaceScene(
   window.addEventListener('pointercancel', onPointerUp);
   canvas.addEventListener('wheel', onWheel, { passive: false });
 
-  const resize = () => {
+  const resize = (resetQuality = false) => {
     const w = canvas.clientWidth || 360;
     const h = canvas.clientHeight || 240;
-    renderer.setSize(w, h, false);
+    const mobile = MOBILE_QUALITY[currentQuality];
+    const cap = isMobileCoarse ? Math.min(mobile.dpr, Math.sqrt(mobile.pixels / (w * h))) : QUALITY_DPR[currentQuality];
+    const target = Math.min(window.devicePixelRatio || 1, cap);
+    if (resetQuality || target !== maxTargetDpr) {
+      activeDpr = maxTargetDpr = target;
+      minDpr = Math.min(target, mobile.floor);
+      lowFpsStreak = highFpsStreak = 0;
+    }
+    renderer.setDrawingBufferSize(w, h, activeDpr);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
   };
-  const ro = new ResizeObserver(resize);
+  const ro = new ResizeObserver(() => resize());
   ro.observe(canvas);
-  resize();
+  resize(true);
 
   // ---- Minimap (bounds recomputed whenever the 1:1 circuit changes or the HUD size changes)
   // 07-minimap: the 2D backing store follows the CSS content box × DPR so the map stays crisp
@@ -2141,7 +2166,7 @@ export function createRaceScene(
           carCrossedLaunchSf[i] = true;
         } else {
           carLapsRun[i]++;
-          onLapCrossed?.(i);
+          onLapCrossed?.(i, elapsedSimSeconds - h * (1 - (0.06 - prevT) / (nextT - prevT)));
         }
       }
       carT[i] = nextT;
@@ -2403,6 +2428,41 @@ export function createRaceScene(
   const activeStops = new Map<string, ActivePitStopInfo>();
   let particleEmitTimer = 0;
 
+  // Resizing clears the WebGL buffer. Change resolution before drawing the
+  // current frame so a quality adjustment never presents a blank canvas.
+  const updateFrameRate = (now: number) => {
+    fpsFrames++;
+    if (now - fpsTime >= 500) {
+      const fps = Math.round((fpsFrames * 1000) / (now - fpsTime));
+      onFpsUpdate(fps);
+      fpsFrames = 0;
+      fpsTime = now;
+      // Adaptive DPR scaler for sustained mobile GPU pressure (keeps controls/sim crisp)
+      if (!renderPaused && !document.hidden && isMobileCoarse) {
+        if (fps < 28) {
+          lowFpsStreak++;
+          highFpsStreak = 0;
+          if (lowFpsStreak >= 4 && activeDpr > minDpr) {
+            activeDpr = Math.max(minDpr, activeDpr - 0.15);
+            resize();
+            lowFpsStreak = 0;
+          }
+        } else if (fps >= 48) {
+          highFpsStreak++;
+          lowFpsStreak = 0;
+          if (highFpsStreak >= 8 && activeDpr < maxTargetDpr) {
+            activeDpr = Math.min(maxTargetDpr, activeDpr + 0.1);
+            resize();
+            highFpsStreak = 0;
+          }
+        } else {
+          lowFpsStreak = 0;
+          highFpsStreak = 0;
+        }
+      }
+    }
+  };
+
   const animate = (now: number) => {
     rafId = requestAnimationFrame(animate);
     const dt = Math.min((now - prevTime) / 1000, 0.05);
@@ -2410,6 +2470,10 @@ export function createRaceScene(
     if (portrait.matches || document.hidden) {
       if (replayActive) stopIncidentReplay();
       return;
+    }
+    if (qualityChanged) {
+      resize(true);
+      qualityChanged = false;
     }
 
     if (currentFlag !== 'PRE_START' && currentFlag !== 'RED' && currentFlag !== 'RED_RETURN' && startCamTimer > 0) {
@@ -2469,12 +2533,17 @@ export function createRaceScene(
       return;
     }
 
+    // The ceremony uses real time above. A finished race stays frozen during
+    // the lazy import, after Skip, and after the podium until a new session.
+    if ((sessionKind === 'RACE' && currentFlag === 'CHEQUERED') || ceremonyPending) return;
     const simDt = dt * speedMultiplier;
     if (simDt > 0) {
-      elapsedSimSeconds += simDt;
       const n = Math.min(24, Math.ceil(simDt / SIM_STEP));
       const h = simDt / n;
-      for (let s = 0; s < n; s++) simulate(h);
+      for (let s = 0; s < n; s++) {
+        elapsedSimSeconds += h;
+        simulate(h);
+      }
     }
 
     // Update Pit Stop Crew animations (BOX > closest ENTRY > EXIT) & keep crew ready for Double-Stacks
@@ -2931,6 +3000,11 @@ export function createRaceScene(
     }
     const presetChanged = preset !== prevCamPreset;
     prevCamPreset = preset;
+    // Blend manual cuts without flying the camera through the track or dimming the HUD.
+    if ((presetChanged || camCarChanged) && camInitialised && !renderPaused &&
+        !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      canvas.animate([{ opacity: 0.55 }, { opacity: 1 }], { duration: 165, easing: 'ease-out' });
+    }
 
     const targetPull = speedMultiplier >= 15 ? 1.7 : speedMultiplier >= 4 ? 1.2 : 1.0;
     if (!camInitialised) {
@@ -3277,6 +3351,7 @@ export function createRaceScene(
     }
 
     sky.position.copy(camera.position);
+    updateFrameRate(now);
     if (!renderPaused) {
       renderer.render(scene, camera);
 
@@ -3361,38 +3436,6 @@ export function createRaceScene(
         minimapTimer = 0;
       }
     }
-    fpsFrames++;
-    if (now - fpsTime >= 500) {
-      const fps = Math.round((fpsFrames * 1000) / (now - fpsTime));
-      onFpsUpdate(fps);
-      fpsFrames = 0;
-      fpsTime = now;
-      // Adaptive DPR scaler for sustained mobile GPU pressure (keeps controls/sim crisp)
-      if (!renderPaused && !document.hidden && isMobileCoarse) {
-        if (fps < 28) {
-          lowFpsStreak++;
-          highFpsStreak = 0;
-          if (lowFpsStreak >= 4 && activeDpr > MIN_ADAPTIVE_DPR + 0.01) {
-            activeDpr = Math.max(MIN_ADAPTIVE_DPR, Number((activeDpr - 0.1).toFixed(2)));
-            renderer.setPixelRatio(activeDpr);
-            resize();
-            lowFpsStreak = 0;
-          }
-        } else if (fps >= 52) {
-          highFpsStreak++;
-          lowFpsStreak = 0;
-          if (highFpsStreak >= 8 && activeDpr < maxTargetDpr - 0.01) {
-            activeDpr = Math.min(maxTargetDpr, Number((activeDpr + 0.05).toFixed(2)));
-            renderer.setPixelRatio(activeDpr);
-            resize();
-            highFpsStreak = 0;
-          }
-        } else {
-          lowFpsStreak = 0;
-          highFpsStreak = 0;
-        }
-      }
-    }
   };
 
   rafId = requestAnimationFrame(animate);
@@ -3474,6 +3517,7 @@ export function createRaceScene(
   };
 
   let pendingOrder = garageOrder;
+  let circuitReady = Promise.resolve();
   let readyCallbacks: Array<() => void> = [];
   const requestCircuit = (circuitId: CircuitId, order = pendingOrder, onReady?: () => void) => {
     if (disposed) return;
@@ -3492,18 +3536,19 @@ export function createRaceScene(
       readyCallbacks = [];
       for (const cb of callbacks) if (!disposed && seq === circuitLoadSeq) cb();
     };
+    circuitReady = Promise.resolve();
     if (currentCircuitId === circuitId && key === garageOrder.join('|')) return finish();
     if (circuitId === 'bahrain') {
       applyLoadedTrack(circuitId, createCircuitTrack(circuitId), pendingOrder, finish);
       return;
     }
-    void loadCircuitTrack(circuitId).then((nextTrack) => {
+    circuitReady = loadCircuitTrack(circuitId).then((nextTrack) => {
       if (disposed || seq !== circuitLoadSeq) {
         disposeObjectTree(nextTrack.group);
         return;
       }
       applyLoadedTrack(circuitId, nextTrack, pendingOrder, finish);
-    }, (error) => {
+    }).catch((error) => {
       if (disposed || seq !== circuitLoadSeq) return;
       requestedCircuitId = currentCircuitId;
       pendingOrder = garageOrder;
@@ -3569,12 +3614,8 @@ export function createRaceScene(
     },
     setQuality(qp: QualityPreset) {
       currentQuality = qp;
-      maxTargetDpr = Math.min(window.devicePixelRatio || 1, QUALITY_DPR[qp]);
-      activeDpr = maxTargetDpr;
-      lowFpsStreak = 0;
-      highFpsStreak = 0;
-      renderer.setPixelRatio(activeDpr);
-      resize();
+      qualityChanged = true;
+      try { localStorage.setItem('f1m.graphicsQuality', qp); } catch { /* Session only. */ }
     },
     getQuality: () => currentQuality,
     consumeSimSeconds() {
@@ -3908,6 +3949,7 @@ export function createRaceScene(
     },
     setCircuit(circuitId: CircuitId, order = pendingOrder, onReady?: () => void) {
       requestCircuit(circuitId, order, onReady);
+      return circuitReady;
     },
     resetToGrid(gridPositions?: number[]) {
       elapsedSimSeconds = 0;
@@ -4184,10 +4226,12 @@ export function createRaceScene(
           victoryCeremony = createPodiumCeremony(scene, track, CIRCUITS[currentCircuitId].name);
           victoryCeremony.start(top3);
         })
-        .catch(() => {
+        .catch((error) => {
           if (reqSeq === ceremonyReqSeq) {
+            console.error('Podium unavailable', error);
             ceremonyPending = false;
             ceremonyOnPhase?.('IDLE');
+            ceremonyOnComplete?.();
           }
         });
     },
