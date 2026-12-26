@@ -16,3 +16,7 @@ npm-debug.log*
 .idea/
 .DS_Store
 Thumbs.db
+
+# Android APK outputs
+apk-output/
+*.apk
