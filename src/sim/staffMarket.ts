@@ -2,17 +2,21 @@ import { contractTerms, refusal, type ContractOffer } from './negotiationEngine'
 import {
   getCarEngineerById,
   getRaceEngineerById,
+  CAR_ENGINEERS_DATABASE,
   RACE_ENGINEERS_DATABASE,
   type CarEngineerDbEntry,
   type CarEngineerRole,
   type RaceEngineerDbEntry,
 } from '../data/engineersDatabase';
 import { getDriverDbById } from '../data/driversDatabase';
+import { syncDevelopment } from './driverDevelopment';
 import {
   addInboxEmail,
   affinityKey,
   clampNum,
   recordExpenditure,
+  staffMoraleMultiplier,
+  syncRosterContracts,
   type CareerStateV2,
   type GardeningLeaveEntry,
 } from './careerState';
@@ -44,7 +48,9 @@ const CAR_ROLES: CarEngineerRole[] = ['TECHNICAL_DIRECTOR', 'HEAD_OF_AERO', 'CHI
 export function raceEngineerEffects(state: CareerStateV2, seat: number) {
   const id = seat === 0 ? state.raceEngineers.car1EngineerId : state.raceEngineers.car2EngineerId;
   const ratings = getRaceEngineerById(id)?.ratings;
-  const sync = clampNum(((ratings?.pitSync ?? 55) - 75) / 20, -1, 1);
+  // V4-15: morale Race Engineer menggeser pitSync efektif (−5..10% / +3..5%).
+  const pitSync = (ratings?.pitSync ?? 55) * staffMoraleMultiplier(state, [id]);
+  const sync = clampNum((pitSync - 75) / 20, -1, 1);
   return {
     pitSeconds: -.12 * sync,
     fatigueFactor: 1 - .25 * sync,
@@ -56,6 +62,8 @@ function recordStaffHire(state: CareerStateV2, id: string, salaryM: number, prev
   const r = state.staffRecords[id] ??= { teams: [], titles: [] };
   for (const team of [previous, state.playerTeamId]) if (team && !r.teams.includes(team)) r.teams.push(team);
   r.salaryM = salaryM;
+  r.contractEndYear = state.contracts[id]?.endYear ?? state.seasonYear + 1;
+  if (state.contracts[id]) state.contracts[id].salaryM = salaryM;
   r.employer = state.playerTeamId;
   state.staffMorale[id] ??= 75;
 }
@@ -98,6 +106,7 @@ export function resolveStaffBid(state: CareerStateV2, mailId: string, counter: b
     if (carRole) state.carEngineers[carRole] = '';
     if (seat) state.raceEngineers[seat] = '';
     state.balanceUsd += buyoutUsd;
+    delete state.contracts[id];
     const r = state.staffRecords[id] ??= { teams: [], titles: [] };
     r.employer = team;
     r.salaryM = salaryM;
@@ -213,6 +222,79 @@ export function hireCarEngineer(
     message: `${eng.fullName} langsung aktif sebagai ${roleLabel(role)} (Cost Cap Exempt).`,
     gardeningLeaveDays: 0,
   };
+}
+
+export type InternalPromotionRole = 'HEAD_OF_AERO' | 'CHIEF_DESIGNER';
+
+/** Biaya transisi & gaji baru untuk promosi internal (jauh di bawah buyout eksternal). */
+export function internalPromotionQuote(state: CareerStateV2, fromRole: InternalPromotionRole) {
+  const id = state.carEngineers[fromRole];
+  const eng = getCarEngineerById(id);
+  if (!eng) return null;
+  const current = state.contracts[id]?.salaryM ?? state.staffRecords[id]?.salaryM ?? eng.salaryM;
+  const costUsd = Math.round(Math.max(0.25, current * 0.25) * 1_000_000);
+  const salaryM = Number((current * 1.15).toFixed(2));
+  const reason = state.staffRecords[id]?.promotedSeason != null ? 'Sudah pernah dipromosikan.'
+    : state.gardeningLeaveQueue.some((q) => q.targetSlot === 'TECHNICAL_DIRECTOR') ? 'Technical Director baru sedang gardening leave.'
+    : state.balanceUsd < costUsd ? 'Dana tidak cukup untuk biaya transisi.' : '';
+  return { id, eng, costUsd, salaryM, reason };
+}
+
+/**
+ * V4-15: promosi Head of Aero / Chief Designer menjadi Technical Director tanpa gardening leave.
+ * +15 morale dan +2 rating research & manufacturing (rating manajemen produksi di data engineer).
+ * TD lama dilepas; kursi lama diisi pelaksana dari staf bebas, atau kosong bila tidak ada.
+ */
+export function promoteInternalEngineer(
+  state: CareerStateV2,
+  fromRole: InternalPromotionRole,
+  toRole: 'TECHNICAL_DIRECTOR' = 'TECHNICAL_DIRECTOR',
+): HireEngineerResult {
+  const quote = internalPromotionQuote(state, fromRole);
+  if (!quote) return { ok: false, message: `Kursi ${roleLabel(fromRole)} kosong.`, gardeningLeaveDays: 0 };
+  const { id, eng, costUsd, salaryM, reason } = quote;
+  if (reason) return { ok: false, message: reason, gardeningLeaveDays: 0 };
+
+  recordExpenditure(state, costUsd, 'CAR_ENGINEER_SALARY', false);
+  const previousId = state.carEngineers[toRole];
+  state.carEngineers[toRole] = id;
+  const busy = new Set([...Object.values(state.carEngineers), previousId, ...state.gardeningLeaveQueue.map((q) => q.engineerId)]);
+  const interim = CAR_ENGINEERS_DATABASE
+    .filter((e) => e.role === fromRole && !e.currentTeamShort && !state.staffRecords[e.id]?.employer
+      && !busy.has(e.id) && !state.regen?.retired[e.id])
+    .sort((a, b) => a.ovr - b.ovr)[0];
+  state.carEngineers[fromRole] = interim?.id ?? '';
+
+  recordStaffHire(state, id, salaryM, null);
+  const record = state.staffRecords[id];
+  record.promotedSeason = state.seasonYear;
+  if (state.contracts[id]) {
+    state.contracts[id].endYear = Math.max(state.contracts[id].endYear, state.seasonYear + 1);
+    record.contractEndYear = state.contracts[id].endYear;
+  }
+  state.staffMorale[id] = Math.min(100, (state.staffMorale[id] ?? 70) + 15);
+  const plan = (state.workshops ??= {})[id] ??= { choice: 'AUTO', xp: 0, gains: {} };
+  for (const key of ['research', 'manufacturing']) plan.gains[key] = (plan.gains[key] ?? 0) + 2;
+  if (previousId) {
+    const old = state.staffRecords[previousId];
+    if (old) { delete old.employer; delete old.contractEndYear; }
+  }
+  if (interim) state.staffMorale[interim.id] ??= 70;
+  syncRosterContracts(state);
+  syncDevelopment(state);
+
+  const previous = getCarEngineerById(previousId);
+  const message = `${eng.fullName} kini ${roleLabel(toRole)} · 0 hari gardening leave · biaya $${(costUsd / 1e6).toFixed(2)}M.`;
+  addInboxEmail(state, {
+    from: 'HR · Technical Department',
+    role: 'Team Management',
+    subject: `Promosi Internal · ${eng.fullName} → ${roleLabel(toRole)}`,
+    body: `${message} Gaji $${salaryM.toFixed(2)}M/tahun, morale +15, research & manufacturing +2. ${
+      previous ? `${previous.fullName} meninggalkan tim. ` : ''
+    }${interim ? `${interim.fullName} menjadi pelaksana ${roleLabel(fromRole)}.` : `Kursi ${roleLabel(fromRole)} kosong, rekrut pengganti di bursa staf.`}`,
+    tag: 'CONTRACT',
+  });
+  return { ok: true, message, gardeningLeaveDays: 0 };
 }
 
 /** Race Engineer hire — salary counts toward the Cost Cap, buyout is non-Cap. */

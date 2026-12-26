@@ -1,5 +1,11 @@
 import * as THREE from 'three';
 import type { BahrainTrack } from './bahrainTrack';
+import {
+  createIridiumVisorMaterial,
+  createStylizedPitCrewGeos,
+  makeDriverHelmetTexture,
+  makeRaceSuitTexture,
+} from './characterModels';
 import { disposeObjectTree } from './disposeUtils';
 import type { PitPhase, TyreCompound } from '../types';
 
@@ -36,8 +42,10 @@ interface CrewMember {
   rightArm: THREE.Group;
   idleX: number;
   idleZ: number;
+  idleRotY: number;
   workX: number;
   workZ: number;
+  workRotY: number;
   gunDir: number; // +1 / -1 wheel side, 0 for jacks/carriers/lollipop
   isFrontJack?: boolean;
   isRearJack?: boolean;
@@ -59,75 +67,14 @@ interface TeamCrewRig {
 }
 
 /**
- * Viral F1 parody-style (YouTube / TikTok) expressive chibi pit-crew visor texture:
- * huge glossy dark helmet visor with energetic focused cartoon eyes & specular shine!
- */
-function makeCrewChibiVisorTexture() {
-  const c = document.createElement('canvas');
-  c.width = 128;
-  c.height = 64;
-  const ctx = c.getContext('2d')!;
-  const bg = ctx.createLinearGradient(0, 0, 0, 64);
-  bg.addColorStop(0, '#0a1426');
-  bg.addColorStop(0.55, '#173257');
-  bg.addColorStop(1, '#080e1a');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, 128, 64);
-
-  // Cute expressive wide-awake cartoon eyes inside the pit helmet visor
-  for (const ex of [42, 86]) {
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.ellipse(ex, 35, 11, 12, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#0f172a';
-    ctx.beginPath();
-    ctx.ellipse(ex, 36, 5.8, 7.2, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.arc(ex - 2.4, 32, 2.4, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // Glossy visor diagonal reflection
-  ctx.fillStyle = 'rgba(224, 242, 254, 0.28)';
-  ctx.beginPath();
-  ctx.moveTo(16, 0);
-  ctx.lineTo(38, 0);
-  ctx.lineTo(24, 64);
-  ctx.lineTo(2, 64);
-  ctx.closePath();
-  ctx.fill();
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-/**
- * Viral F1 parody-style Chibi 9-Mechanic Pit Crew per team garage (11 garages, shared lightweight geometries!).
- * Features oversized glossy round chibi helmets with cartoon eyes, stubby waddling legs, articulated arms,
- * pneumatic wheel guns, fresh Pirelli tyre carriers, front/rear jacks, and a STOP/GO Lollipop Release Boss!
+ * Stylized F1 Vinyl 9-Mechanic Pit Crew per team garage (11 garages, shared lightweight geometries!).
+ * Features slim athletic team overalls, HANS collar, sculpted F1 pit helmets with glossy smoked
+ * iridium visors, radio ear-cups, pneumatic wheel guns, fresh Pirelli tyre carriers, front/rear
+ * jacks, and a STOP/GO Lollipop Release Boss!
  */
 export function createPitCrewSystem(parent: THREE.Object3D, track: BahrainTrack): PitCrewSystem {
-  // Shared low-poly chibi geometries across all 99 mechanics (ultra-fast on mobile!)
-  const torsoGeo = new THREE.CylinderGeometry(0.18, 0.21, 0.44, 10);
-  const beltGeo = new THREE.CylinderGeometry(0.215, 0.215, 0.06, 10);
-  const chestStripeGeo = new THREE.BoxGeometry(0.1, 0.36, 0.38);
-  const legGeo = new THREE.CylinderGeometry(0.075, 0.085, 0.32, 8);
-  legGeo.translate(0, -0.16, 0);
-  const bootGeo = new THREE.BoxGeometry(0.13, 0.08, 0.19);
-  const armGeo = new THREE.CylinderGeometry(0.062, 0.056, 0.28, 8);
-  armGeo.translate(0, -0.14, 0);
-  const gloveGeo = new THREE.SphereGeometry(0.072, 8, 6);
-
-  // Oversized viral-parody chibi helmet head!
-  const helmetGeo = new THREE.SphereGeometry(0.275, 14, 12);
-  const helmetStripeGeo = new THREE.BoxGeometry(0.08, 0.045, 0.42);
-  const earCupGeo = new THREE.CylinderGeometry(0.07, 0.07, 0.05, 8);
-  earCupGeo.rotateZ(Math.PI / 2);
-  const visorArcGeo = new THREE.CylinderGeometry(0.284, 0.284, 0.16, 14, 1, true, -0.88, 1.76);
+  // Shared low-poly stylized geometries across all 99 mechanics (ultra-fast on mobile!)
+  const crewGeos = createStylizedPitCrewGeos();
 
   // Pit Tools
   const gunGeo = new THREE.BoxGeometry(0.38, 0.15, 0.14);
@@ -145,10 +92,11 @@ export function createPitCrewSystem(parent: THREE.Object3D, track: BahrainTrack)
 
   const legMat = new THREE.MeshLambertMaterial({ color: 0x171d28 });
   const bootMat = new THREE.MeshLambertMaterial({ color: 0x0b0e14 });
-  const beltMat = new THREE.MeshLambertMaterial({ color: 0x0f172a });
+  const hansMat = new THREE.MeshLambertMaterial({ color: 0x0f172a });
   const whiteTrimMat = new THREE.MeshLambertMaterial({ color: 0xf8fafc });
   const earMat = new THREE.MeshLambertMaterial({ color: 0x1e293b });
-  const visorMat = new THREE.MeshBasicMaterial({ map: makeCrewChibiVisorTexture(), side: THREE.DoubleSide });
+  const spoilerMat = new THREE.MeshPhongMaterial({ color: 0x111827, specular: 0x94a3b8, shininess: 80 });
+  const visorMat = createIridiumVisorMaterial('smoked-dark');
   const gunMat = new THREE.MeshPhongMaterial({ color: 0xe2e8f0, specular: 0xffffff, shininess: 60 });
   const gunAccentMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
   const tyreMat = new THREE.MeshLambertMaterial({ color: 0x181c22 });
@@ -161,7 +109,7 @@ export function createPitCrewSystem(parent: THREE.Object3D, track: BahrainTrack)
   const lookPos = new THREE.Vector3();
   const m4 = new THREE.Matrix4();
 
-  const makeChibiMechanic = (
+  const makeStylizedMechanic = (
     suitMat: THREE.Material,
     helmetMat: THREE.Material,
     carrierRingMat: THREE.MeshBasicMaterial,
@@ -169,58 +117,53 @@ export function createPitCrewSystem(parent: THREE.Object3D, track: BahrainTrack)
   ) => {
     const root = new THREE.Group();
 
-    // Stubby cute chibi legs with racing boots
-    const leftLeg = new THREE.Mesh(legGeo, legMat);
-    leftLeg.position.set(-0.095, 0.34, 0);
-    const lBoot = new THREE.Mesh(bootGeo, bootMat);
-    lBoot.position.set(0, -0.31, 0.03);
+    // Slim athletic legs with pointed racing boots planted at y ≈ 0
+    const leftLeg = new THREE.Mesh(crewGeos.leg, legMat);
+    leftLeg.position.set(-0.082, 0.39, 0);
+    const lBoot = new THREE.Mesh(crewGeos.boot, bootMat);
+    lBoot.position.set(0, -0.352, 0.015);
     leftLeg.add(lBoot);
 
-    const rightLeg = new THREE.Mesh(legGeo, legMat);
-    rightLeg.position.set(0.095, 0.34, 0);
-    const rBoot = new THREE.Mesh(bootGeo, bootMat);
-    rBoot.position.set(0, -0.31, 0.03);
+    const rightLeg = new THREE.Mesh(crewGeos.leg, legMat);
+    rightLeg.position.set(0.082, 0.39, 0);
+    const rBoot = new THREE.Mesh(crewGeos.boot, bootMat);
+    rBoot.position.set(0, -0.352, 0.015);
     rightLeg.add(rBoot);
 
-    // Compact rounded fireproof chibi racing suit torso
-    const torso = new THREE.Mesh(torsoGeo, suitMat);
-    torso.position.y = 0.56;
-    const belt = new THREE.Mesh(beltGeo, beltMat);
-    belt.position.y = 0.4;
-    const chestStripe = new THREE.Mesh(chestStripeGeo, whiteTrimMat);
-    chestStripe.position.y = 0.57;
+    // Slim tapered fireproof overall torso (piping/belt/chest patch baked in texture) + HANS collar
+    const torso = new THREE.Mesh(crewGeos.torso, suitMat);
+    torso.position.y = 0.6;
+    const hans = new THREE.Mesh(crewGeos.hans, hansMat);
+    hans.position.y = 0.825;
 
-    // Articulated stubby chibi arms + white gloves
+    // Articulated slim arms + racing gloves
     const leftArm = new THREE.Group();
-    leftArm.position.set(-0.23, 0.72, 0);
-    const lArmMesh = new THREE.Mesh(armGeo, suitMat);
-    const lGlove = new THREE.Mesh(gloveGeo, whiteTrimMat);
-    lGlove.position.set(0, -0.29, 0);
+    leftArm.position.set(-0.195, 0.76, 0);
+    const lArmMesh = new THREE.Mesh(crewGeos.arm, suitMat);
+    const lGlove = new THREE.Mesh(crewGeos.glove, whiteTrimMat);
+    lGlove.position.set(0, -0.285, 0);
     leftArm.add(lArmMesh, lGlove);
 
     const rightArm = new THREE.Group();
-    rightArm.position.set(0.23, 0.72, 0);
-    const rArmMesh = new THREE.Mesh(armGeo, suitMat);
-    const rGlove = new THREE.Mesh(gloveGeo, whiteTrimMat);
-    rGlove.position.set(0, -0.29, 0);
+    rightArm.position.set(0.195, 0.76, 0);
+    const rArmMesh = new THREE.Mesh(crewGeos.arm, suitMat);
+    const rGlove = new THREE.Mesh(crewGeos.glove, whiteTrimMat);
+    rGlove.position.set(0, -0.285, 0);
     rightArm.add(rArmMesh, rGlove);
 
-    // Oversized glossy round Chibi Helmet with cartoon eyes & radio headset
+    // Sculpted F1 pit helmet with glossy smoked iridium visor, rear aero spoiler & radio ear-cups
     const head = new THREE.Group();
-    head.position.set(0, 1.03, 0);
-    const dome = new THREE.Mesh(helmetGeo, helmetMat);
-    dome.scale.set(1.04, 0.96, 1.04);
-    const hStripe = new THREE.Mesh(helmetStripeGeo, whiteTrimMat);
-    hStripe.position.set(0, 0.255, 0);
-    const visor = new THREE.Mesh(visorArcGeo, visorMat);
-    visor.position.set(0, -0.01, 0.01);
-    const lEar = new THREE.Mesh(earCupGeo, earMat);
-    lEar.position.set(-0.28, -0.02, 0);
-    const rEar = new THREE.Mesh(earCupGeo, earMat);
-    rEar.position.set(0.28, -0.02, 0);
-    head.add(dome, hStripe, visor, lEar, rEar);
+    head.position.set(0, 1.07, 0);
+    const dome = new THREE.Mesh(crewGeos.helmet, helmetMat);
+    const spoiler = new THREE.Mesh(crewGeos.helmetSpoiler, spoilerMat);
+    const visor = new THREE.Mesh(crewGeos.visor, visorMat);
+    const lEar = new THREE.Mesh(crewGeos.earCup, earMat);
+    lEar.position.set(-0.252, -0.02, -0.01);
+    const rEar = new THREE.Mesh(crewGeos.earCup, earMat);
+    rEar.position.set(0.252, -0.02, -0.01);
+    head.add(dome, spoiler, visor, lEar, rEar);
 
-    root.add(leftLeg, rightLeg, torso, belt, chestStripe, leftArm, rightArm, head);
+    root.add(leftLeg, rightLeg, torso, hans, leftArm, rightArm, head);
 
     let jackArm: THREE.Mesh | undefined;
     let lollipopArm: THREE.Group | undefined;
@@ -275,6 +218,19 @@ export function createPitCrewSystem(parent: THREE.Object3D, track: BahrainTrack)
 
   const { teamBoxes, teamColors, boxLaneOffset, fastLaneOffset } = track.pitLaneInfo;
   const sideFlip = boxLaneOffset < fastLaneOffset ? -1 : 1;
+  // Garage interior in the team-group local frame (local +Z = pit-lane tangent, local +X = -side).
+  // `garageBayOffset` marks the bay plane just inside the facade. Two parked cars sit side-by-side
+  // at z = +-2.5 m (each ~2.0 m wide -> |z| in [1.5, 3.5]), so the idle crew never stands in the
+  // middle of the bay:
+  // two side clusters at the doorway along the left/right walls (|z| = 4.35 .. 6.59 m, 0.55 m behind the
+  // facade), well clear of both parked cars. On surveyed pit routes (`samplePitFrame`) `garageBayOffset` is the
+  // stall centre, 2.65 m deeper than on standard pits.
+  const garageBayLat = track.pitLaneInfo.garageBayOffset ?? boxLaneOffset + sideFlip * 5.2;
+  const garageLocalX = boxLaneOffset - garageBayLat;
+  const facadeLocalX = garageLocalX + sideFlip * 0.8;
+  const deeperSign = garageLocalX >= 0 ? 1 : -1;
+  const doorLocalX = facadeLocalX - deeperSign * (track.pitLaneInfo.samplePitFrame ? 2.65 : 0);
+  const idleBaseRotY = (-deeperSign * Math.PI) / 2; // face the garage door / pit lane while waiting
   const crewRoot = new THREE.Group();
   crewRoot.name = 'pit-crew-root';
   parent.add(crewRoot);
@@ -297,15 +253,28 @@ export function createPitCrewSystem(parent: THREE.Object3D, track: BahrainTrack)
     crewRoot.add(teamGroup);
 
     const teamHex = teamColors[team] ?? 0x00d2ff;
-    const suitMat = new THREE.MeshLambertMaterial({ color: teamHex });
-    const helmetMat = new THREE.MeshPhongMaterial({ color: teamHex, specular: 0xe2e8f0, shininess: 75 });
+    const teamCss = `#${teamHex.toString(16).padStart(6, '0')}`;
+    const { texture: suitTex } = makeRaceSuitTexture({
+      primary: teamCss,
+      secondary: '#f8fafc',
+      accent: teamCss,
+      teamShort: team,
+      isPitCrew: true,
+    });
+    const suitMat = new THREE.MeshLambertMaterial({ map: suitTex });
+    const { texture: helmetTex } = makeDriverHelmetTexture({
+      seed: `pitcrew|${team}`,
+      primary: teamCss,
+      secondary: '#f8fafc',
+      accent: '#1e293b',
+      code: team.slice(0, 3),
+    });
+    const helmetMat = new THREE.MeshPhongMaterial({ map: helmetTex, specular: 0xffffff, shininess: 115 });
     const carrierRingMat = new THREE.MeshBasicMaterial({ color: PIT_TYRE_COLORS.MEDIUM });
     const members: CrewMember[] = [];
 
     const specs: {
       role: 'gun' | 'jack' | 'carrier' | 'lollipop';
-      ix: number;
-      iz: number;
       wx: number;
       wz: number;
       rotY: number;
@@ -317,24 +286,39 @@ export function createPitCrewSystem(parent: THREE.Object3D, track: BahrainTrack)
       isLollipop?: boolean;
     }[] = [
       // 4 Chibi Wheel-Gunners facing directly toward each wheel hub (+Z is forward)
-      { role: 'gun', ix: 3.1, iz: 2.0, wx: 1.42, wz: 1.56, rotY: -Math.PI / 2, gunDir: -1, isFrontGun: true },
-      { role: 'gun', ix: 3.1, iz: 1.1, wx: -1.42, wz: 1.56, rotY: Math.PI / 2, gunDir: 1, isFrontGun: true },
-      { role: 'gun', ix: 3.1, iz: -1.1, wx: 1.42, wz: -1.44, rotY: -Math.PI / 2, gunDir: -1 },
-      { role: 'gun', ix: 3.1, iz: -2.0, wx: -1.42, wz: -1.44, rotY: Math.PI / 2, gunDir: 1 },
+      { role: 'gun', wx: 1.42, wz: 1.56, rotY: -Math.PI / 2, gunDir: -1, isFrontGun: true },
+      { role: 'gun', wx: -1.42, wz: 1.56, rotY: Math.PI / 2, gunDir: 1, isFrontGun: true },
+      { role: 'gun', wx: 1.42, wz: -1.44, rotY: -Math.PI / 2, gunDir: -1 },
+      { role: 'gun', wx: -1.42, wz: -1.44, rotY: Math.PI / 2, gunDir: 1 },
       // Front & Rear Chibi Jacks
-      { role: 'jack', ix: 3.1, iz: 2.9, wx: 0, wz: 2.55, rotY: Math.PI, gunDir: 0, isFrontJack: true },
-      { role: 'jack', ix: 3.1, iz: -2.9, wx: 0, wz: -2.45, rotY: 0, gunDir: 0, isRearJack: true },
+      { role: 'jack', wx: 0, wz: 2.55, rotY: Math.PI, gunDir: 0, isFrontJack: true },
+      { role: 'jack', wx: 0, wz: -2.45, rotY: 0, gunDir: 0, isRearJack: true },
       // 2 Chibi Fresh Tyre Carriers standing ready behind garage-side gunners
-      { role: 'carrier', ix: 3.65, iz: 2.5, wx: 2.1, wz: 1.56, rotY: -Math.PI / 2, gunDir: -1, isCarrier: true },
-      { role: 'carrier', ix: 3.65, iz: -2.5, wx: 2.1, wz: -1.44, rotY: -Math.PI / 2, gunDir: -1, isCarrier: true },
+      { role: 'carrier', wx: 2.1, wz: 1.56, rotY: -Math.PI / 2, gunDir: -1, isCarrier: true },
+      { role: 'carrier', wx: 2.1, wz: -1.44, rotY: -Math.PI / 2, gunDir: -1, isCarrier: true },
       // 1 Chibi Lollipop Release Boss front-right of car
-      { role: 'lollipop', ix: 3.2, iz: 3.55, wx: 1.55, wz: 2.85, rotY: -Math.PI * 0.72, gunDir: 0, isLollipop: true },
+      { role: 'lollipop', wx: 1.55, wz: 2.85, rotY: -Math.PI * 0.72, gunDir: 0, isLollipop: true },
     ];
+    // Idle ranks ordered by work Z (front of car first) so nobody has to cross a teammate on the
+    // way out. Sides alternate per rank into two wall clusters at the doorway
+    // (+Z: 4.35, 4.91, 5.47, 6.03, 6.59; -Z: -4.35, -4.91, -5.47, -6.03).
+    const idleRankBySpec: number[] = new Array(specs.length).fill(0);
+    specs
+      .map((sp, idx) => ({ idx, wz: sp.wz }))
+      .sort((a, b) => b.wz - a.wz)
+      .forEach((entry, rank) => {
+        idleRankBySpec[entry.idx] = rank;
+      });
 
     specs.forEach((sp, idx) => {
-      const mObj = makeChibiMechanic(suitMat, helmetMat, carrierRingMat, sp.role);
-      mObj.root.position.set(sp.ix * sideFlip, 0, sp.iz);
-      mObj.root.rotation.y = sp.rotY * sideFlip;
+      const mObj = makeStylizedMechanic(suitMat, helmetMat, carrierRingMat, sp.role);
+      const rank = idleRankBySpec[idx];
+      const sideSign = rank % 2 === 0 ? 1 : -1;
+      const idleZ = sideSign * (4.35 + Math.floor(rank / 2) * 0.56);
+      const idleX = doorLocalX + deeperSign * 0.55;
+      const workRotY = sp.rotY * sideFlip;
+      mObj.root.position.set(idleX, 0, idleZ);
+      mObj.root.rotation.y = idleBaseRotY;
       teamGroup.add(mObj.root);
       members.push({
         group: mObj.root,
@@ -343,10 +327,12 @@ export function createPitCrewSystem(parent: THREE.Object3D, track: BahrainTrack)
         rightLeg: mObj.rightLeg,
         leftArm: mObj.leftArm,
         rightArm: mObj.rightArm,
-        idleX: sp.ix * sideFlip,
-        idleZ: sp.iz,
+        idleX,
+        idleZ,
+        idleRotY: idleBaseRotY,
         workX: sp.wx * sideFlip,
         workZ: sp.wz,
+        workRotY,
         gunDir: sp.gunDir * sideFlip,
         isFrontJack: sp.isFrontJack,
         isRearJack: sp.isRearJack,
@@ -406,6 +392,9 @@ export function createPitCrewSystem(parent: THREE.Object3D, track: BahrainTrack)
         const swapStep = isBox && progress > 0.24 && progress < 0.72 ? 1 : 0;
         const wingStep = isBox && stop?.repairWing && progress > 0.35 && progress < 0.85 ? 1 : 0;
         const moveRate = 1 - Math.exp(-dt * 12);
+        // Jogging out of / back into the garage is deliberately slower than a BOX service snap.
+        const travelRate = 1 - Math.exp(-dt * (isBox ? 12 : 6.5));
+        const turnRate = 1 - Math.exp(-dt * (isBox ? 16 : 9));
 
         for (let i = 0; i < rig.members.length; i++) {
           const m = rig.members[i];
@@ -420,8 +409,9 @@ export function createPitCrewSystem(parent: THREE.Object3D, track: BahrainTrack)
             if (m.isFrontGun) targetX *= 0.82;
           }
 
-          // Front jack hops safely aside to the garage side on EXIT!
-          if (m.isFrontJack && isExit) {
+          // Front jack hops safely aside only while the car is still clearing the box; once the
+          // car is >14 m down the pit lane he walks back inside the garage with the rest of the crew.
+          if (m.isFrontJack && isExit && stop && stop.distToBox > track.length - 14) {
             targetX = 2.05;
           }
 
@@ -488,8 +478,22 @@ export function createPitCrewSystem(parent: THREE.Object3D, track: BahrainTrack)
             m.leftArm.rotation.z = releaseGo ? -0.85 : Math.sin(rig.workPhase) * 0.12;
           }
 
-          m.group.position.x = THREE.MathUtils.lerp(m.group.position.x, targetX, moveRate);
-          m.group.position.z = THREE.MathUtils.lerp(m.group.position.z, targetZ, moveRate);
+          // Face the garage door while waiting inside, then turn toward the car while deploying
+          // (and keep watching the car until almost back inside when withdrawing).
+          const workDelta = Math.atan2(
+            Math.sin(m.workRotY - m.idleRotY),
+            Math.cos(m.workRotY - m.idleRotY),
+          );
+          const faceD = d * (2 - d);
+          const yawTarget = m.idleRotY + workDelta * faceD;
+          const yawDelta = Math.atan2(
+            Math.sin(yawTarget - m.group.rotation.y),
+            Math.cos(yawTarget - m.group.rotation.y),
+          );
+          m.group.rotation.y += yawDelta * turnRate;
+
+          m.group.position.x = THREE.MathUtils.lerp(m.group.position.x, targetX, travelRate);
+          m.group.position.z = THREE.MathUtils.lerp(m.group.position.z, targetZ, travelRate);
           m.group.position.y = THREE.MathUtils.lerp(m.group.position.y, crouchY, moveRate);
         }
       }

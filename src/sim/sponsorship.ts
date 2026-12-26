@@ -12,6 +12,7 @@ import {
   addDaysIso,
   addInboxEmail,
   adjustTeamReputation,
+  syncCashflow,
   type CareerStateV2,
   type PendingObligation,
 } from './careerState';
@@ -110,6 +111,28 @@ export function buildSponsorConfig(state: CareerStateV2): SponsorConfig {
 }
 
 /** Signs a sponsor into its tier slot: pays upfront fee (non-Cap income) and schedules the next PR obligation. */
+export function sponsorDuration(tier: SponsorTier) {
+  return tier === 'TITLE' ? 3 : tier === 'ASSOCIATE' ? 1 : 2;
+}
+
+function removeDeal(state: CareerStateV2, id: string) {
+  state.activeSponsors = state.activeSponsors.filter(a => a.sponsorId !== id);
+  state.pendingObligations = state.pendingObligations.filter(o => o.sponsorId !== id || o.resolved !== 'PENDING');
+}
+
+export function expireSponsorDeals(state: CareerStateV2) {
+  state.sponsorRenewals = [];
+  for (const deal of [...state.activeSponsors]) {
+    if ((deal.endSeason ?? state.seasonYear - 1) >= state.seasonYear) continue;
+    removeDeal(state, deal.sponsorId);
+    const offer = getAvailableSponsorOffers(state, deal.tier).find(s => s.id === deal.sponsorId);
+    if (offer) state.sponsorRenewals.push(offer.id);
+    addInboxEmail(state, {from:'Commercial', role:'Sponsorship', tag:'SPONSOR',
+      subject: `${deal.tier} · ${offer ? 'Renewal' : 'Kontrak berakhir'}`,
+      body: offer ? `${offer.name} · $${(offer.upfrontUsd / 1e6).toFixed(2)}M · Finances → Sponsorships` : 'Reputasi belum memenuhi syarat perpanjangan.'});
+  }
+}
+
 export function signSponsorDeal(state: CareerStateV2, sponsorId: string): SignSponsorResult {
   const base = getSponsorById(sponsorId);
   if (!base) {
@@ -133,8 +156,10 @@ export function signSponsorDeal(state: CareerStateV2, sponsorId: string): SignSp
 
   // Upfront fee is commercial income (non-Cap) — never routed through recordExpenditure.
   state.balanceUsd += sponsor.upfrontUsd;
-  state.activeSponsors = state.activeSponsors.filter((a) => a.tier !== sponsor.tier);
+  if (previous) removeDeal(state, previous.sponsorId);
+  state.sponsorRenewals = state.sponsorRenewals.filter(id => getSponsorById(id)?.tier !== sponsor.tier);
   state.activeSponsors.push({
+    endSeason: state.seasonYear + sponsorDuration(sponsor.tier) - 1,
     fameBonusPct,
     tier: sponsor.tier,
     sponsorId: sponsor.id,
@@ -147,7 +172,7 @@ export function signSponsorDeal(state: CareerStateV2, sponsorId: string): SignSp
   // Schedule the next PR obligation (due 3..7 days before the upcoming race).
   const targetRound = state.raceCompletedThisRound ? Math.min(24, state.currentRound + 1) : state.currentRound;
   try {
-    const raceStart = getRound(targetRound).startDate;
+    const raceStart = state.seasonYear + getRound(targetRound).startDate.slice(4);
     const offset = 3 + (hashStr(`${sponsor.id}:${targetRound}`) % 5);
     const dueIso = addDaysIso(raceStart, -offset);
     const alreadyScheduled = state.pendingObligations.some(
@@ -227,6 +252,7 @@ export function evaluateWeekendSponsors(
   qualResults: SponsorQualResult[],
   raceResults: SponsorRaceResult[],
   fastestPitTeam: string | null,
+  greyDsq = false,
 ): SponsorWeekendEvaluation {
   const playerRace = raceResults.filter((r) => r.carId === 0 || r.carId === 1);
   const finishedPositions = playerRace
@@ -258,7 +284,7 @@ export function evaluateWeekendSponsors(
     const g1 = qualPosFor(1);
     if (g0 !== null && g1 !== null) q3Both = g0 <= 10 && g1 <= 10;
   }
-  const fastestPit = fastestPitTeam === 'APX';
+  const fastestPit = fastestPitTeam === state.playerTeamId;
 
   const entries: SponsorEvaluationEntry[] = [];
   let metCount = 0;
@@ -301,6 +327,7 @@ export function evaluateWeekendSponsors(
       metCount++;
     } else {
       penaltyUsd = sponsor.missPenaltyUsd;
+      syncCashflow(state);
       state.balanceUsd -= penaltyUsd;
       trustAfter = Math.max(0, trustBefore - 8);
       adjustTeamReputation(state, -1);
@@ -310,6 +337,17 @@ export function evaluateWeekendSponsors(
     netUsd += entryNet;
 
     active.trustPct = trustAfter;
+    const round = state.seasonYear * 24 + state.currentRound;
+    const terminate = greyDsq || (trustAfter <= 15 && active.lowTrustRound === round - 1);
+    if (trustAfter <= 15) active.lowTrustRound = round;
+    else delete active.lowTrustRound;
+    if (terminate) {
+      removeDeal(state, active.sponsorId);
+      adjustTeamReputation(state, -3);
+      addInboxEmail(state, { from: sponsor.name, role: 'Commercial', tag: 'SPONSOR',
+        subject: `Kontrak diputus · ${sponsor.name}`,
+        body: `${greyDsq ? 'DSQ Grey Area' : 'Trust ≤15% dua GP beruntun'} · Reputasi −3` });
+    }
     active.weekendsEvaluated = (active.weekendsEvaluated ?? 0) + 1;
 
     entries.push({

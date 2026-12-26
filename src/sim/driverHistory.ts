@@ -343,25 +343,189 @@ export function createDefaultChampionshipBook(seasonYear = 2026): ChampionshipBo
   };
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+function finiteOr(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function sanitizeFinishCounts(raw: unknown): Record<number, number> {
+  const out: Record<number, number> = {};
+  if (!isRecord(raw)) return out;
+  for (const [key, value] of Object.entries(raw)) {
+    const pos = Number(key);
+    if (Number.isInteger(pos) && pos >= 1 && typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+      out[pos] = value;
+    }
+  }
+  return out;
+}
+
+function sanitizeDriverRound(raw: unknown): DriverRoundResult | null {
+  if (!isRecord(raw)) return null;
+  const round = finiteOr(raw.round, NaN);
+  const gridPos = finiteOr(raw.gridPos, NaN);
+  const finishPos = finiteOr(raw.finishPos, NaN);
+  if (!Number.isFinite(round) || !Number.isFinite(gridPos) || !Number.isFinite(finishPos)) return null;
+  const clean: DriverRoundResult = {
+    round,
+    teamShort: typeof raw.teamShort === 'string' ? raw.teamShort : '',
+    gridPos,
+    finishPos,
+    classified: raw.classified === true,
+    dnf: raw.dnf === true,
+    dsq: raw.dsq === true,
+    fastestLap: raw.fastestLap === true,
+    points: finiteOr(raw.points, 0),
+  };
+  const sprintPos = finiteOr(raw.sprintPos, NaN);
+  const sprintPoints = finiteOr(raw.sprintPoints, NaN);
+  if (Number.isFinite(sprintPos)) clean.sprintPos = sprintPos;
+  if (Number.isFinite(sprintPoints)) clean.sprintPoints = sprintPoints;
+  return clean;
+}
+
+function sanitizeDriverSeasonRecord(driverId: string, raw: unknown): DriverSeasonRecord | null {
+  if (!isRecord(raw)) return null;
+  const teamShort = typeof raw.teamShort === 'string' ? raw.teamShort : '';
+  const teams = Array.isArray(raw.teams)
+    ? raw.teams.filter((t): t is string => typeof t === 'string')
+    : (teamShort ? [teamShort] : []);
+  if (teamShort && !teams.includes(teamShort)) teams.push(teamShort);
+  return {
+    driverId: typeof raw.driverId === 'string' && raw.driverId ? raw.driverId : driverId,
+    teamShort,
+    teams,
+    points: finiteOr(raw.points, 0),
+    wins: finiteOr(raw.wins, 0),
+    podiums: finiteOr(raw.podiums, 0),
+    poles: finiteOr(raw.poles, 0),
+    fastestLaps: finiteOr(raw.fastestLaps, 0),
+    dnfs: finiteOr(raw.dnfs, 0),
+    starts: finiteOr(raw.starts, 0),
+    bestFinish: finiteOr(raw.bestFinish, 99),
+    finishCounts: sanitizeFinishCounts(raw.finishCounts),
+    rounds: Array.isArray(raw.rounds)
+      ? raw.rounds.map(sanitizeDriverRound).filter((r): r is DriverRoundResult => r !== null)
+      : [],
+  };
+}
+
+function sanitizeTeamSeasonRecord(teamShort: string, raw: unknown): TeamSeasonRecord | null {
+  if (!isRecord(raw)) return null;
+  return {
+    teamShort: typeof raw.teamShort === 'string' && raw.teamShort ? raw.teamShort : teamShort,
+    points: finiteOr(raw.points, 0),
+    wins: finiteOr(raw.wins, 0),
+    podiums: finiteOr(raw.podiums, 0),
+    poles: finiteOr(raw.poles, 0),
+    fastestLaps: finiteOr(raw.fastestLaps, 0),
+    fastestPitStops: finiteOr(raw.fastestPitStops, 0),
+    pitStopPoints: finiteOr(raw.pitStopPoints, 0),
+    finishCounts: sanitizeFinishCounts(raw.finishCounts),
+  };
+}
+
+function sanitizeH2H(raw: unknown, key: string): TeammateH2H | null {
+  if (!isRecord(raw)) return null;
+  if (typeof raw.idA !== 'string' || !raw.idA || typeof raw.idB !== 'string' || !raw.idB) return null;
+  const keyTeam = key.split(':')[0] ?? '';
+  return {
+    idA: raw.idA,
+    idB: raw.idB,
+    teamShort: typeof raw.teamShort === 'string' ? raw.teamShort : keyTeam,
+    qualiA: finiteOr(raw.qualiA, 0),
+    qualiB: finiteOr(raw.qualiB, 0),
+    raceA: finiteOr(raw.raceA, 0),
+    raceB: finiteOr(raw.raceB, 0),
+  };
+}
+
+function sanitizeCareerSeasonEntry(raw: unknown): DriverCareerSeasonEntry | null {
+  if (!isRecord(raw)) return null;
+  const seriesRaw = raw.series;
+  const series: DriverCareerSeasonEntry['series'] =
+    seriesRaw === 'F1' || seriesRaw === 'F2' || seriesRaw === 'F3' || seriesRaw === 'F4' || seriesRaw === 'F1_ACADEMY'
+      ? seriesRaw
+      : 'F1';
+  const entry: DriverCareerSeasonEntry = {
+    season: finiteOr(raw.season, 0),
+    series,
+    team: typeof raw.team === 'string' ? raw.team : '',
+    position: finiteOr(raw.position, 0),
+    points: finiteOr(raw.points, 0),
+    wins: finiteOr(raw.wins, 0),
+    podiums: finiteOr(raw.podiums, 0),
+    poles: finiteOr(raw.poles, 0),
+  };
+  if (typeof raw.champion === 'boolean') entry.champion = raw.champion;
+  else if ('champion' in raw) entry.champion = undefined;
+  return entry;
+}
+
+function sanitizeAllTimeStats(driverId: string, raw: unknown): DriverAllTimeStats {
+  const base = createDefaultAllTimeStats(driverId);
+  if (!isRecord(raw)) return base;
+  return {
+    starts: finiteOr(raw.starts, base.starts),
+    wins: finiteOr(raw.wins, base.wins),
+    podiums: finiteOr(raw.podiums, base.podiums),
+    poles: finiteOr(raw.poles, base.poles),
+    fastestLaps: finiteOr(raw.fastestLaps, base.fastestLaps),
+    points: finiteOr(raw.points, base.points),
+    dnfs: finiteOr(raw.dnfs, base.dnfs),
+    bestFinish: finiteOr(raw.bestFinish, base.bestFinish),
+    wdcTitles: finiteOr(raw.wdcTitles, base.wdcTitles),
+    trophies: Array.isArray(raw.trophies)
+      ? raw.trophies.filter((t): t is string => typeof t === 'string')
+      : base.trophies,
+    seasons: Array.isArray(raw.seasons)
+      ? raw.seasons.map(sanitizeCareerSeasonEntry).filter((s): s is DriverCareerSeasonEntry => s !== null)
+      : base.seasons,
+  };
+}
+
 export function normalizeChampionshipBook(
   raw: Partial<ChampionshipBookState> | undefined | null,
   seasonYear = 2026,
 ): ChampionshipBookState {
-  if (!raw || typeof raw !== 'object') return createDefaultChampionshipBook(seasonYear);
-  return {
-    seasonYear: typeof raw.seasonYear === 'number' ? raw.seasonYear : seasonYear,
-    drivers: raw.drivers && typeof raw.drivers === 'object' ? raw.drivers : {},
-    teams: raw.teams && typeof raw.teams === 'object' ? raw.teams : {},
-    h2h: raw.h2h && typeof raw.h2h === 'object' ? raw.h2h : {},
-    career: raw.career && typeof raw.career === 'object' ? raw.career : {},
-  };
+  if (!isRecord(raw)) return createDefaultChampionshipBook(seasonYear);
+  const book = createDefaultChampionshipBook(
+    typeof raw.seasonYear === 'number' && Number.isFinite(raw.seasonYear) ? raw.seasonYear : seasonYear,
+  );
+  if (isRecord(raw.drivers)) {
+    for (const [id, rec] of Object.entries(raw.drivers)) {
+      const clean = sanitizeDriverSeasonRecord(id, rec);
+      if (clean) book.drivers[id] = clean;
+    }
+  }
+  if (isRecord(raw.teams)) {
+    for (const [id, rec] of Object.entries(raw.teams)) {
+      const clean = sanitizeTeamSeasonRecord(id, rec);
+      if (clean) book.teams[id] = clean;
+    }
+  }
+  if (isRecord(raw.h2h)) {
+    for (const [key, rec] of Object.entries(raw.h2h)) {
+      const clean = sanitizeH2H(rec, key);
+      if (clean) book.h2h[key] = clean;
+    }
+  }
+  if (isRecord(raw.career)) {
+    for (const [id, rec] of Object.entries(raw.career)) {
+      if (!isRecord(rec)) continue;
+      book.career[id] = sanitizeAllTimeStats(id, rec);
+    }
+  }
+  return book;
 }
 
 export function getDriverAllTimeStats(book: ChampionshipBookState, driverId: string): DriverAllTimeStats {
-  if (!book.career[driverId]) {
-    book.career[driverId] = createDefaultAllTimeStats(driverId);
-  }
-  return book.career[driverId];
+  if (!isRecord(book.career)) book.career = {};
+  const clean = sanitizeAllTimeStats(driverId, book.career[driverId]);
+  book.career[driverId] = clean;
+  return clean;
 }
 
 export function ensureDriverSeasonRecord(
@@ -369,7 +533,8 @@ export function ensureDriverSeasonRecord(
   driverId: string,
   teamShort: string,
 ): DriverSeasonRecord {
-  let rec = book.drivers[driverId];
+  if (!isRecord(book.drivers)) book.drivers = {};
+  let rec = sanitizeDriverSeasonRecord(driverId, book.drivers[driverId]);
   if (!rec) {
     rec = {
       driverId,
@@ -386,30 +551,28 @@ export function ensureDriverSeasonRecord(
       finishCounts: {},
       rounds: [],
     };
-    book.drivers[driverId] = rec;
   } else if (teamShort) {
     rec.teamShort = teamShort;
     if (!rec.teams.includes(teamShort)) rec.teams.push(teamShort);
   }
+  book.drivers[driverId] = rec;
   return rec;
 }
 
 export function ensureTeamSeasonRecord(book: ChampionshipBookState, teamShort: string): TeamSeasonRecord {
-  let rec = book.teams[teamShort];
-  if (!rec) {
-    rec = {
-      teamShort,
-      points: 0,
-      wins: 0,
-      podiums: 0,
-      poles: 0,
-      fastestLaps: 0,
-      fastestPitStops: 0,
-      pitStopPoints: 0,
-      finishCounts: {},
-    };
-    book.teams[teamShort] = rec;
-  }
+  if (!isRecord(book.teams)) book.teams = {};
+  const rec = sanitizeTeamSeasonRecord(teamShort, book.teams[teamShort]) ?? {
+    teamShort,
+    points: 0,
+    wins: 0,
+    podiums: 0,
+    poles: 0,
+    fastestLaps: 0,
+    fastestPitStops: 0,
+    pitStopPoints: 0,
+    finishCounts: {},
+  };
+  book.teams[teamShort] = rec;
   return rec;
 }
 
@@ -551,6 +714,7 @@ export function recordGpToChampionshipBook(
   }
 
   // Teammate Head-to-Head (Quali & Race)
+  if (!isRecord(book.h2h)) book.h2h = {};
   const byTeamEntries = new Map<string, RaceEntryInput[]>();
   for (const e of entries) {
     if (!e.driverId) continue;
@@ -562,7 +726,8 @@ export function recordGpToChampionshipBook(
     if (pair.length < 2) continue;
     const [first, second] = pair[0].driverId < pair[1].driverId ? [pair[0], pair[1]] : [pair[1], pair[0]];
     const key = `${teamShort}:${first.driverId}::${second.driverId}`;
-    const h = book.h2h[key] ?? {
+    const stored = book.h2h[key];
+    const h: TeammateH2H = sanitizeH2H(stored, key) ?? {
       idA: first.driverId,
       idB: second.driverId,
       teamShort,
@@ -650,11 +815,11 @@ export function recordSprintToChampionshipBook(
 
 /** Applies a Championship Book points deduction (e.g. Grey Area DSQ or Cost Cap penalty) cleanly. */
 export function deductDriverPointsInBook(book: ChampionshipBookState, driverId: string, pts: number): void {
-  if (!driverId || pts <= 0) return;
-  const rec = book.drivers[driverId];
-  if (rec) rec.points = Math.max(0, rec.points - pts);
-  const all = book.career[driverId];
-  if (all) all.points = Math.max(0, all.points - pts);
+  if (!driverId || !Number.isFinite(pts) || pts <= 0) return;
+  const rec = isRecord(book.drivers?.[driverId]) ? book.drivers[driverId] : null;
+  if (rec) rec.points = Math.max(0, finiteOr(rec.points, 0) - pts);
+  const all = isRecord(book.career?.[driverId]) ? book.career[driverId] : null;
+  if (all) all.points = Math.max(0, finiteOr(all.points, 0) - pts);
 }
 
 /** Archives all F1 season records into each driver's permanent Career Timeline at Season Rollover. */
@@ -663,6 +828,10 @@ export function archiveSeasonInChampionshipBook(
   closingSeason: number,
   nextSeason: number,
 ): { wdcDriverId: string | null } {
+  Object.assign(
+    book,
+    normalizeChampionshipBook(book, Number.isFinite(book.seasonYear) ? book.seasonYear : closingSeason),
+  );
   const rankedDrivers = Object.values(book.drivers).sort((a, b) =>
     compareFiaCountback(a.points, a.finishCounts, b.points, b.finishCounts) || a.driverId.localeCompare(b.driverId),
   );
@@ -707,23 +876,25 @@ export function getDriverTeammateH2H(
   book: ChampionshipBookState,
   driverId: string,
 ): { opponentId: string; qualiFor: number; qualiAgainst: number; raceFor: number; raceAgainst: number } | null {
-  for (const h of Object.values(book.h2h)) {
-    if (h.idA === driverId) {
+  const entries = isRecord(book.h2h) ? Object.values(book.h2h) : [];
+  for (const raw of entries) {
+    if (!isRecord(raw)) continue;
+    if (raw.idA === driverId && typeof raw.idB === 'string') {
       return {
-        opponentId: h.idB,
-        qualiFor: h.qualiA,
-        qualiAgainst: h.qualiB,
-        raceFor: h.raceA,
-        raceAgainst: h.raceB,
+        opponentId: raw.idB,
+        qualiFor: finiteOr(raw.qualiA, 0),
+        qualiAgainst: finiteOr(raw.qualiB, 0),
+        raceFor: finiteOr(raw.raceA, 0),
+        raceAgainst: finiteOr(raw.raceB, 0),
       };
     }
-    if (h.idB === driverId) {
+    if (raw.idB === driverId && typeof raw.idA === 'string') {
       return {
-        opponentId: h.idA,
-        qualiFor: h.qualiB,
-        qualiAgainst: h.qualiA,
-        raceFor: h.raceB,
-        raceAgainst: h.raceA,
+        opponentId: raw.idA,
+        qualiFor: finiteOr(raw.qualiB, 0),
+        qualiAgainst: finiteOr(raw.qualiA, 0),
+        raceFor: finiteOr(raw.raceB, 0),
+        raceAgainst: finiteOr(raw.raceA, 0),
       };
     }
   }
@@ -733,8 +904,10 @@ export function getDriverTeammateH2H(
 /** Returns all drivers that should appear in the active WDC standings (active grid + any subbed/swapped drivers who scored or started). */
 export function getWdcDriverIds(book: ChampionshipBookState, activeGridDriverIds: string[]): string[] {
   const set = new Set<string>();
-  for (const id of activeGridDriverIds) if (id) set.add(id);
-  for (const id of Object.keys(book.drivers)) if (id && getDriverDbById(id)) set.add(id);
+  for (const id of Array.isArray(activeGridDriverIds) ? activeGridDriverIds : []) if (id) set.add(id);
+  if (isRecord(book.drivers)) {
+    for (const id of Object.keys(book.drivers)) if (id && getDriverDbById(id)) set.add(id);
+  }
   // Fallback if grid IDs were empty
   if (set.size === 0) {
     for (const d of DRIVERS_DATABASE) if (d.tier === 'F1') set.add(d.id);

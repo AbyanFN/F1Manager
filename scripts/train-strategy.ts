@@ -1,28 +1,66 @@
-import { ACTIVE_REGULATIONS, computeRaceLaps } from '../src/config/regulations';
+import { cpus, constants as osConstants, setPriority } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { Worker, isMainThread, parentPort } from 'node:worker_threads';
+import {
+  ACTIVE_REGULATIONS,
+  computeRaceLaps,
+  computeSprintFuelKg,
+  computeSprintLaps,
+} from '../src/config/regulations';
+import { createAiRacePlan, findAiRaceEngineer, type AiRacePlan } from '../src/sim/aiRacePlan';
+import { buildAustriaTrackProfile } from '../src/sim/austriaGeometry';
 import { buildBahrainTrackProfile } from '../src/sim/bahrainGeometry';
-import { createF1Physics } from '../src/sim/f1Physics';
+import { buildMelbourneTrackProfile } from '../src/sim/melbourneGeometry';
+import { buildShanghaiTrackProfile } from '../src/sim/shanghaiGeometry';
+import { buildSilverstoneTrackProfile } from '../src/sim/silverstoneGeometry';
+import { createF1Physics, type CarPhysicsInput } from '../src/sim/f1Physics';
 import { createRaceRules } from '../src/sim/raceRules';
-import { createWeatherSystem } from '../src/sim/weather';
-import { chooseRedFlagTyre, evaluateTeamStrategy } from '../src/sim/teamStrategy';
+import {
+  buildWeatherProfileFromSystem,
+  generateStrategyPresets,
+  type ActiveRaceStrategyPlan,
+} from '../src/sim/raceStrategyPlanner';
 import {
   DEFAULT_STRATEGY_POLICY,
   STRATEGY_POLICY_BOUNDS,
+  TRAINED_STRATEGY_POLICY,
   type StrategyPolicyGenome,
 } from '../src/sim/strategyPolicy';
-import type { DriverCharacter, DriverPersonality, DriverState, RaceFlag, TyreCompound } from '../src/types';
+import {
+  applyPlayerPlan,
+  evaluateTeamStrategy,
+  getNextPlannedStop,
+  stopFulfilsPlan,
+  type PlannedStop,
+  type StrategyContext,
+} from '../src/sim/teamStrategy';
+import { createWeatherSystem, getCircuitSurface } from '../src/sim/weather';
+import type { DriverCharacter, DriverPersonality, DriverState, RaceFlag } from '../src/types';
 
 /**
- * Headless Multi-Condition Auto-Manager & 11-Team Strategy Evolutionary Trainer (CMA-ES).
+ * Headless strategy trainer (diagonal CMA-ES) for the 11 AI pitwalls and the player's AUTO mode.
  *
- * Trains StrategyPolicyGenome across 3 full 57-lap 22-car Bahrain GPs:
- *  1. Full 57-Lap Dry GP (optimizes undercut timing, dirty-air tyre saving, end-sprint, pit count)
- *  2. Full 57-Lap Dry -> Rain -> Storm -> Dry Crossover GP (optimizes wet crossovers & anti-double-stack)
- *  3. Full 57-Lap Dry + Mid-Race Safety Car GP (optimizes SC cheap-stop opportunism vs track position)
+ * Six races per seed: Bahrain dry (high deg), Austria dry (low deg, short lap), Melbourne/Silverstone with
+ * gradual rain and drying, Bahrain with a late Safety Car, Austria with a late VSC, and a dry ~100 km Sprint.
+ * Half of the teams run the candidate against the default policy, which makes undercuts, covers and split
+ * stops count. The two APX cars always run the candidate in AUTO: VER with an active race plan, NOR without.
+ *
+ * Fitness is in seconds of race time (scaled to a 90 s lap) minus penalties for illegal races, empty tanks,
+ * Sprint stops, double stacks, PUSH/CONSERVE flip-flopping and drifting away from the race plan.
+ *
+ * Flags: --eval-only, --finetune (start from the trained policy), --workers=N (default 4), --gens=N, --seed=N
  */
 
-const track = buildBahrainTrackProfile();
-const TOTAL_LAPS = computeRaceLaps(5412, ACTIVE_REGULATIONS);
 const KEYS = Object.keys(STRATEGY_POLICY_BOUNDS) as (keyof StrategyPolicyGenome)[];
+const EVAL_SEEDS = [8001, 8002, 8003, 8004, 8005, 8006];
+const SF_T = 0.06;
+const PIT_ENTRY_T = 0.985;
+const PIT_EXIT_T = 0.088;
+const PIT_LOSS_SEC = 22.5;
+/** Changing the pace mode again within this time of the last change is flip-flopping, not a decision. */
+const FLIP_WINDOW_SEC = 10;
+const PLAYER_TEAM = 'MER';
+
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 
 function mulberry32(seed: number) {
@@ -42,174 +80,328 @@ function randn(rng: () => number): number {
   return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
 }
 
+interface CircuitDef {
+  refLapSec: number;
+  /** Seconds behind a car within which a pace edge of up to `passEdgeKmh` is not enough to get by. */
+  passEdgeKmh: number;
+  build: () => ReturnType<typeof buildBahrainTrackProfile>;
+}
+const CIRCUITS: Record<string, CircuitDef> = {
+  bahrain: { refLapSec: 97.5, passEdgeKmh: 2, build: buildBahrainTrackProfile },
+  austria: { refLapSec: 66.8, passEdgeKmh: 2, build: buildAustriaTrackProfile },
+  melbourne: { refLapSec: 79.8, passEdgeKmh: 3.5, build: buildMelbourneTrackProfile },
+  silverstone: { refLapSec: 93.5, passEdgeKmh: 3, build: buildSilverstoneTrackProfile },
+  shanghai: { refLapSec: 99.5, passEdgeKmh: 2.5, build: buildShanghaiTrackProfile },
+};
+const trackCache = new Map<string, ReturnType<typeof buildBahrainTrackProfile>>();
+function getTrack(id: string) {
+  let t = trackCache.get(id);
+  if (!t) {
+    t = CIRCUITS[id].build();
+    trackCache.set(id, t);
+  }
+  return t;
+}
+
+type ScenarioId = 'HIGH_DEG' | 'LOW_DEG' | 'RAIN' | 'LATE_SC' | 'LATE_VSC' | 'SPRINT';
+const SCENARIOS: ScenarioId[] = ['HIGH_DEG', 'LOW_DEG', 'RAIN', 'LATE_SC', 'LATE_VSC', 'SPRINT'];
+const circuitFor = (sc: ScenarioId, seed: number) =>
+  sc === 'RAIN'
+    ? seed % 2 ? 'melbourne' : 'silverstone'
+    : sc === 'SPRINT'
+      ? seed % 2 ? 'shanghai' : 'austria'
+      : sc === 'LOW_DEG' || sc === 'LATE_VSC'
+        ? 'austria'
+        : 'bahrain';
+
 const p = (sk: number, con: number, agg: number, def: number, tu: number, lc: number, ax: number): DriverPersonality => ({
   skill: sk, consistency: con, aggression: agg, defending: def, trackUse: tu, lineCuriosity: lc, apexStyle: ax,
 });
 const ch = (isStar: boolean, ego: number, commSkill: number, temperament: DriverCharacter['temperament']): DriverCharacter => ({
-  isStar, ego, commSkill, temperament, titles: isStar ? 2 : 0, demand: '', demandSatisfaction: 70,
+  isStar, ego, commSkill, temperament,
 });
-const fullDamage = () => ({ frontWing: 100, rearWing: 100, floor: 100, sidepods: 100, suspension: 100, powerUnit: 100 });
-const dummyLivery = { primary: '#111', secondary: '#e10600', accent: '#00d2ff' };
 
-function makeGrid(): DriverState[] {
-  const defs: [string, string, number, TyreCompound, DriverPersonality, DriverCharacter][] = [
-    ['VER', 'APX', 1, 'SOFT', p(0.95, 0.94, 0.88, 0.86, 0.96, 0.55, 0.55), ch(true, 0.92, 0.72, 'FIERY')],
-    ['NOR', 'APX', 4, 'MEDIUM', p(0.91, 0.91, 0.72, 0.78, 0.9, 0.7, 0.25), ch(false, 0.66, 0.88, 'ANALYTICAL')],
-    ['LEC', 'FER', 16, 'SOFT', p(0.93, 0.87, 0.84, 0.82, 0.94, 0.82, 0.7), ch(true, 0.84, 0.8, 'FIERY')],
-    ['HAM', 'FER', 44, 'MEDIUM', p(0.9, 0.92, 0.72, 0.82, 0.85, 0.8, 0.45), ch(true, 0.86, 0.86, 'ANALYTICAL')],
-    ['PIA', 'MCL', 81, 'SOFT', p(0.87, 0.89, 0.66, 0.75, 0.8, 0.68, -0.05), ch(false, 0.62, 0.9, 'ICE_COLD')],
-    ['BOR', 'MCL', 5, 'MEDIUM', p(0.79, 0.84, 0.7, 0.7, 0.76, 0.66, 0.1), ch(false, 0.44, 0.82, 'TEAM_PLAYER')],
-    ['RUS', 'MER', 63, 'HARD', p(0.86, 0.88, 0.74, 0.74, 0.82, 0.72, -0.15), ch(false, 0.78, 0.84, 'ANALYTICAL')],
-    ['ANT', 'MER', 12, 'MEDIUM', p(0.82, 0.8, 0.82, 0.72, 0.84, 0.7, 0.2), ch(false, 0.56, 0.76, 'FIERY')],
-    ['TSU', 'RBR', 22, 'MEDIUM', p(0.82, 0.81, 0.86, 0.72, 0.88, 0.65, -0.2), ch(false, 0.68, 0.52, 'FIERY')],
-    ['LAW', 'RBR', 30, 'SOFT', p(0.79, 0.8, 0.84, 0.76, 0.82, 0.62, -0.1), ch(false, 0.64, 0.72, 'FIERY')],
-    ['ALO', 'AST', 14, 'HARD', p(0.86, 0.93, 0.76, 0.95, 0.88, 0.92, 0.5), ch(true, 0.9, 0.92, 'ANALYTICAL')],
-    ['STR', 'AST', 18, 'MEDIUM', p(0.72, 0.75, 0.7, 0.64, 0.76, 0.5, -0.3), ch(false, 0.52, 0.6, 'ICE_COLD')],
-    ['SAI', 'WIL', 55, 'MEDIUM', p(0.84, 0.88, 0.68, 0.82, 0.78, 0.78, 0.1), ch(false, 0.72, 0.92, 'ANALYTICAL')],
-    ['ALB', 'WIL', 23, 'SOFT', p(0.81, 0.86, 0.66, 0.78, 0.76, 0.74, 0.05), ch(false, 0.54, 0.88, 'TEAM_PLAYER')],
-    ['GAS', 'ALP', 10, 'MEDIUM', p(0.8, 0.84, 0.74, 0.75, 0.78, 0.7, -0.15), ch(false, 0.68, 0.76, 'FIERY')],
-    ['DOO', 'ALP', 7, 'MEDIUM', p(0.73, 0.78, 0.72, 0.66, 0.72, 0.6, -0.2), ch(false, 0.45, 0.78, 'TEAM_PLAYER')],
-    ['OCO', 'HAA', 31, 'HARD', p(0.79, 0.84, 0.78, 0.84, 0.76, 0.68, 0), ch(false, 0.74, 0.7, 'FIERY')],
-    ['BEA', 'HAA', 87, 'MEDIUM', p(0.77, 0.79, 0.8, 0.68, 0.78, 0.64, 0.15), ch(false, 0.5, 0.8, 'TEAM_PLAYER')],
-    ['HUL', 'AUD', 27, 'HARD', p(0.81, 0.87, 0.68, 0.78, 0.8, 0.76, 0.25), ch(false, 0.6, 0.86, 'ICE_COLD')],
-    ['BOT', 'AUD', 77, 'MEDIUM', p(0.78, 0.89, 0.58, 0.72, 0.76, 0.72, 0.1), ch(false, 0.48, 0.84, 'ICE_COLD')],
-    ['PER', 'CAD', 11, 'HARD', p(0.8, 0.84, 0.7, 0.86, 0.78, 0.78, 0.3), ch(false, 0.62, 0.82, 'TEAM_PLAYER')],
-    ['HAD', 'CAD', 6, 'SOFT', p(0.75, 0.77, 0.8, 0.68, 0.76, 0.62, -0.1), ch(false, 0.58, 0.66, 'FIERY')],
-  ];
-  return defs.map(([code, teamShort, number, tyre, personality, character], i) => ({
-    id: i, code, name: code, teamShort, teamColor: '#fff', number, isPlayer: i < 2,
-    position: i + 1, gridPosition: i + 1, gapSeconds: i * 0.2,
-    tyre, pendingPitCompound: 'MEDIUM', tyreLife: 100, tyreTemp: 88, ersSoc: 100,
-    ersMode: 'BALANCED', paceMode: 'STANDARD', fuelMode: 'BALANCED', aeroMode: 'AUTO',
+const GRID: [string, string, number, DriverPersonality, DriverCharacter][] = [
+  ['VER', 'RBR', 3, p(0.95, 0.94, 0.88, 0.86, 0.96, 0.55, 0.55), ch(true, 0.92, 0.72, 'FIERY')],
+  ['NOR', 'MCL', 1, p(0.91, 0.91, 0.72, 0.78, 0.9, 0.7, 0.25), ch(false, 0.66, 0.88, 'CALCULATED')],
+  ['LEC', 'FER', 16, p(0.93, 0.87, 0.84, 0.82, 0.94, 0.82, 0.7), ch(true, 0.84, 0.8, 'FIERY')],
+  ['HAM', 'FER', 44, p(0.9, 0.92, 0.72, 0.82, 0.85, 0.8, 0.45), ch(true, 0.86, 0.86, 'CALCULATED')],
+  ['PIA', 'MCL', 81, p(0.87, 0.89, 0.66, 0.75, 0.8, 0.68, -0.05), ch(false, 0.62, 0.9, 'ICEMAN')],
+  ['BOR', 'AUD', 5, p(0.79, 0.84, 0.7, 0.7, 0.76, 0.66, 0.1), ch(false, 0.44, 0.82, 'TEAM_PLAYER')],
+  ['RUS', 'MER', 63, p(0.91, 0.91, 0.76, 0.78, 0.84, 0.76, -0.15), ch(true, 0.78, 0.84, 'CALCULATED')],
+  ['ANT', 'MER', 12, p(0.93, 0.88, 0.82, 0.78, 0.88, 0.76, 0.2), ch(true, 0.72, 0.8, 'FIERY')],
+  ['HAD', 'RBR', 6, p(0.82, 0.81, 0.82, 0.72, 0.8, 0.66, -0.05), ch(false, 0.62, 0.7, 'FIERY')],
+  ['LAW', 'RBS', 30, p(0.81, 0.82, 0.84, 0.76, 0.82, 0.62, -0.1), ch(false, 0.64, 0.72, 'FIERY')],
+  ['ALO', 'AST', 14, p(0.86, 0.93, 0.76, 0.95, 0.88, 0.92, 0.5), ch(true, 0.9, 0.92, 'CALCULATED')],
+  ['STR', 'AST', 18, p(0.72, 0.75, 0.7, 0.64, 0.76, 0.5, -0.3), ch(false, 0.52, 0.6, 'ICEMAN')],
+  ['SAI', 'WIL', 55, p(0.84, 0.88, 0.68, 0.82, 0.78, 0.78, 0.1), ch(false, 0.72, 0.92, 'CALCULATED')],
+  ['ALB', 'WIL', 23, p(0.81, 0.86, 0.66, 0.78, 0.76, 0.74, 0.05), ch(false, 0.54, 0.88, 'TEAM_PLAYER')],
+  ['GAS', 'ALP', 10, p(0.8, 0.84, 0.74, 0.75, 0.78, 0.7, -0.15), ch(false, 0.68, 0.76, 'FIERY')],
+  ['COL', 'ALP', 43, p(0.78, 0.79, 0.76, 0.7, 0.76, 0.64, -0.1), ch(false, 0.5, 0.78, 'TEAM_PLAYER')],
+  ['OCO', 'HAA', 31, p(0.79, 0.84, 0.78, 0.84, 0.76, 0.68, 0), ch(false, 0.74, 0.7, 'FIERY')],
+  ['BEA', 'HAA', 87, p(0.77, 0.79, 0.8, 0.68, 0.78, 0.64, 0.15), ch(false, 0.5, 0.8, 'TEAM_PLAYER')],
+  ['HUL', 'AUD', 27, p(0.81, 0.87, 0.68, 0.78, 0.8, 0.76, 0.25), ch(false, 0.6, 0.86, 'ICEMAN')],
+  ['BOT', 'CAD', 77, p(0.78, 0.89, 0.58, 0.72, 0.76, 0.72, 0.1), ch(false, 0.48, 0.84, 'ICEMAN')],
+  ['PER', 'CAD', 11, p(0.8, 0.84, 0.7, 0.86, 0.78, 0.78, 0.3), ch(false, 0.62, 0.82, 'TEAM_PLAYER')],
+  ['LIN', 'RBS', 41, p(0.79, 0.79, 0.8, 0.7, 0.82, 0.68, 0.15), ch(false, 0.52, 0.76, 'FIERY')],
+];
+
+/** New driver objects for every race: the team-split and cover state in teamStrategy is keyed on them. */
+function makeGrid(rng: () => number): DriverState[] {
+  const slots = GRID.map((_, i) => ({ i, k: i + (rng() - 0.5) * 8 })).sort((a, b) => a.k - b.k);
+  const slotOf = new Array<number>(GRID.length);
+  slots.forEach((s, pos) => (slotOf[s.i] = pos + 1));
+  return GRID.map(([code, teamShort, number, personality, character], i) => ({
+    id: i,
+    code,
+    teamShort,
+    teamColor: '#fff',
+    number,
+    isPlayer: teamShort === PLAYER_TEAM,
+    position: slotOf[i],
+    gridPosition: slotOf[i],
+    gapSeconds: slotOf[i] * 0.2,
+    tyre: 'MEDIUM',
+    pendingPitCompound: 'MEDIUM',
+    tyreLife: 100,
+    tyreTemp: 88,
+    ersSoc: 100,
+    ersMode: 'BALANCED',
+    paceMode: 'STANDARD',
+    fuelMode: 'BALANCED',
+    aeroMode: 'AUTO',
     tactics: { overtake: 'MED', defend: true, avoidKerbs: false, holdPosition: false },
-    overtakeEligible: false, inPit: false, pitRequested: false, pitTimerSec: 0,
-    unservedPenaltySec: 0, totalPenaltySec: 0, usedCompounds: [tyre], dsq: false, dnf: false,
-    repairRequested: false, damage: fullDamage(), livery: dummyLivery, personality, character,
+    overtakeEligible: false,
+    inPit: false,
+    pitRequested: false,
+    pitTimerSec: 0,
+    unservedPenaltySec: 0,
+    totalPenaltySec: 0,
+    usedCompounds: [],
+    dsq: false,
+    dnf: false,
+    repairRequested: false,
+    damage: { frontWing: 100, rearWing: 100, floor: 100, sidepods: 100, suspension: 100, powerUnit: 100 },
+    livery: { primary: '#111', secondary: '#e10600', accent: '#00d2ff' },
+    personality: { ...personality, skill: clamp(personality.skill + (rng() - 0.5) * 0.05, 0.65, 0.98) },
+    character,
     emotion: { stability: 76, mood: 'FOCUSED' },
   }));
 }
 
-interface StratEval {
-  raceSec: number;
-  apxPosAvg: number;
-  top4Accuracy: number;
-  avgPits: number;
+interface RaceMetrics {
+  fitness: number;
+  /** Mean time of the candidate cars over `laps * refLap`, scaled to a 90 s lap. */
+  lossSec: number;
+  /** Same for the two AUTO cars. */
+  autoLossSec: number;
+  pits: number;
+  dsq: number;
   minFuelKg: number;
-  dryDsq: number;
-  doubleStacks: number;
+  /** Highest fuel left in an AUTO car; a lot of it means pace was left on the table. */
+  autoFuelKg: number;
+  stacks: number;
   wrongTyreLaps: number;
-  avgTyreEnd: number;
+  autoWrongTyreLaps: number;
+  /** Pace and fuel mode changes per lap in the AUTO cars. */
+  autoSwitches: number;
+  /** Pace-mode changes within 10 s of the previous one, per lap, in the AUTO cars. */
+  autoFlips: number;
+  planDevLaps: number;
+  /** Planned green-flag stops actually made by the car on a race plan. */
+  planStops: number;
+  /** Stops by candidate cars while the SC/VSC was out, per car. */
+  neutralStops: number;
 }
 
-/**
- * Fast high-fidelity 57-lap strategic race evaluator (0.5s strategic step — evaluates full 57 laps in ~18ms!).
- * Uses the EXACT live evaluateTeamStrategy, createF1Physics, createWeatherSystem & createRaceRules!
- */
-function simStrategicRace(
-  policy: StrategyPolicyGenome,
-  mode: 'DRY' | 'MIXED' | 'SC_DRY',
-  apxUsesCandidateOnly = false,
-): StratEval {
-  const drivers = makeGrid();
-  const n = drivers.length;
-  const weather = createWeatherSystem('bahrain');
-  weather.setForcedCondition('CLEAR', 1);
-  const physics = createF1Physics(n);
+const DT = 0.5;
 
-  let flag: RaceFlag = 'GREEN';
+function runRace(policy: StrategyPolicyGenome, scenario: ScenarioId, seed: number): RaceMetrics {
+  const circuit = circuitFor(scenario, seed);
+  const def = CIRCUITS[circuit];
+  const track = getTrack(circuit);
+  const surface = getCircuitSurface(circuit);
+  const refLap = def.refLapSec;
+  const isSprint = scenario === 'SPRINT';
+  const totalLaps = isSprint
+    ? computeSprintLaps(track.length, ACTIVE_REGULATIONS)
+    : computeRaceLaps(track.length, ACTIVE_REGULATIONS);
+  const rng = mulberry32(seed * 104729 + scenario.length * 31 + scenario.charCodeAt(0));
+  const drivers = makeGrid(rng);
+  const n = drivers.length;
+  // Every other team runs the candidate; the player's team always does.
+  const teams = [...new Set(GRID.map((g) => g[1]))];
+  const isCandidate = drivers.map(
+    (d) => d.teamShort === PLAYER_TEAM || teams.indexOf(d.teamShort) % 2 === seed % 2,
+  );
+
+  const weather = createWeatherSystem(circuit, refLap);
+  for (let lp = 0; lp <= totalLaps; lp += 15) weather.setForcedCondition('CLEAR', lp);
+  weather.setForcedCondition('CLEAR', 1);
+  if (scenario === 'RAIN') {
+    const at = (f: number) => Math.round(totalLaps * (f + (rng() - 0.5) * 0.08));
+    weather.setForcedCondition('LIGHT_RAIN', at(0.28), true);
+    weather.setForcedCondition('HEAVY_RAIN', at(0.42), true);
+    weather.setForcedCondition('CLOUDY', at(0.6), true);
+    weather.setForcedCondition('CLEAR', at(0.74), true);
+  }
+  const neutralLap = Math.round(totalLaps * (0.62 + rng() * 0.18));
+
+  const physics = createF1Physics(n, track.length);
+  physics.setCircuitParams({
+    trackLengthM: track.length,
+    refLapSec: refLap,
+    gripMult: surface.gripMult,
+    cornerBias: surface.cornerBias,
+    altitudeHeatBiasC: surface.altitudeHeatBiasC,
+  });
+  if (isSprint) {
+    const kg = computeSprintFuelKg(track.length, totalLaps);
+    for (let i = 0; i < n; i++) physics.getCar(i).fuelKg = kg;
+  }
+
+  let flag = 'GREEN' as RaceFlag;
   let scBoost = 0;
   const rules = createRaceRules(
     {
       onFlagChange(f) {
-        const prev = flag;
+        if (f === 'GREEN' && flag !== 'GREEN' && flag !== 'PRE_START') scBoost = 12;
         flag = f;
-        if (f === 'GREEN' && (prev === 'SC' || prev === 'SC_IN' || prev === 'VSC')) scBoost = 12;
-        if (f === 'RED') rules.triggerFlag('GREEN');
       },
     },
     ACTIVE_REGULATIONS,
-    5412,
+    track.length,
   );
   rules.triggerFlag('GREEN');
 
+  // AI pitwalls follow their engineer's template; VER runs a locked race plan, NOR plain AUTO.
+  const racePlans: (AiRacePlan | null)[] = [];
+  for (const d of drivers) {
+    const mate = drivers.find((o) => o.id < d.id && o.teamShort === d.teamShort);
+    const plan = createAiRacePlan(
+      d,
+      d.gridPosition,
+      findAiRaceEngineer(d.code, d.teamShort)?.ratings.strategyCalls,
+      `${circuit}:${seed}`,
+      isSprint,
+      mate ? racePlans[mate.id]?.template : undefined,
+    );
+    racePlans.push(d.teamShort === PLAYER_TEAM ? null : plan);
+    d.tyre = plan.startCompound;
+  }
+  const presets = generateStrategyPresets({
+    carIdx: 0,
+    sessionId: isSprint ? 'SPRINT' : 'RACE',
+    isSprint,
+    totalLaps,
+    trackLengthM: track.length,
+    refLapSec: refLap,
+    pitLossSec: PIT_LOSS_SEC,
+    climateKey: circuit,
+    weatherByLap: buildWeatherProfileFromSystem(totalLaps, refLap, (lap) => weather.getSnapshot(lap)),
+  });
+  const playerPlan: ActiveRaceStrategyPlan | undefined = presets[0]?.plan;
+  if (playerPlan) drivers[0].tyre = playerPlan.stints[0].compound;
+  for (const d of drivers) d.usedCompounds = [d.tyre];
+  let stintIdx = 0;
+  const plannedStop: PlannedStop = { lap: 0, windowStart: 0, windowEnd: 0, compound: 'MEDIUM' };
+  let planDev = 0;
+  let planStops = 0;
+
   const carT = new Float64Array(n);
-  const carLaps = new Int32Array(n).fill(1);
-  const carSpeed = new Float64Array(n).fill(180);
+  const laps = new Int32Array(n).fill(1);
+  const launched = new Uint8Array(n);
+  const speed = new Float64Array(n).fill(120);
   const pitCd = new Float64Array(n);
-  const pitCount = new Int32Array(n);
-  for (let i = 0; i < n; i++) carT[i] = (1 + 0.06 - (14 + i * 8) / track.length) % 1;
+  const pitAt = new Float64Array(n).fill(-999);
+  const pits = new Int32Array(n);
+  const lastPit = new Array<number | undefined>(n).fill(undefined);
+  const wrongSec = new Float64Array(n);
+  const cap = new Float64Array(n).fill(Infinity);
+  const lastChange = new Float64Array(2).fill(-999);
+  let switches = 0;
+  let flips = 0;
+  let stacks = 0;
+  let neutralStops = 0;
+  let neutralFired = false;
+  const wearScale = (97.5 / refLap) * surface.abrasionMult;
+  for (let i = 0; i < n; i++) carT[i] = (1 + SF_T - (14 + drivers[i].gridPosition * 8) / track.length) % 1;
 
-  const dt = 0.5;
+  const inputs: CarPhysicsInput[] = drivers.map((d) => ({
+    t: 0,
+    lane: 0,
+    idealLane: 0,
+    speedKmh: 0,
+    accelMs2: 0,
+    cornerW: 0,
+    tyre: d.tyre,
+    tyreLife: 100,
+    paceMode: 'STANDARD',
+    fuelMode: 'BALANCED',
+    inPit: false,
+    flag: 'GREEN',
+    waterDepthMm: 0,
+    trackTempC: 38,
+    wetSpeedMult: 1,
+    wetWearMult: 1,
+    wetTempBias: 0,
+    damage: d.damage,
+    dnf: false,
+    confidenceScore: 70,
+    adaptability: d.personality.consistency * 100,
+    isPlayer: d.isPlayer,
+  }));
+  const ranked = drivers.map((d) => ({ d, prog: 0 }));
+  const lastPitLap = (id: number) => lastPit[id];
+  const maxSec = totalLaps * refLap * 2;
   let tSec = 0;
-  let phase = 0;
-  let scFired = false;
-  let doubleStacks = 0;
-  let wrongTyreSec = 0;
+  let leaderLap = 1;
 
-  while (Math.max(...carLaps) <= TOTAL_LAPS && tSec < 6800) {
-    tSec += dt;
-    const ldrLap = Math.max(...carLaps);
-
-    if (mode === 'MIXED') {
-      if (ldrLap >= 17 && phase === 0) { weather.setForcedCondition('LIGHT_RAIN', ldrLap); phase = 1; }
-      else if (ldrLap >= 26 && phase === 1) { weather.setForcedCondition('HEAVY_RAIN', ldrLap); phase = 2; }
-      else if (ldrLap >= 37 && phase === 2) { weather.setForcedCondition('CLOUDY', ldrLap); phase = 3; }
-      else if (ldrLap >= 43 && phase === 3) { weather.setForcedCondition('CLEAR', ldrLap); phase = 4; }
-    } else if (mode === 'SC_DRY' && !scFired && ldrLap >= 24) {
-      scFired = true;
-      rules.triggerFlag('SC');
-      rules.notifyScPickedUp();
+  while (leaderLap <= totalLaps && tSec < maxSec) {
+    tSec += DT;
+    if ((scenario === 'LATE_SC' || scenario === 'LATE_VSC') && !neutralFired && leaderLap >= neutralLap) {
+      neutralFired = true;
+      rules.triggerFlag(scenario === 'LATE_SC' ? 'SC' : 'VSC');
+      if (scenario === 'LATE_SC') rules.notifyScPickedUp();
     }
-
-    if (scBoost > 0) scBoost = Math.max(0, scBoost - dt);
-    rules.tick(dt, dt, ldrLap, false, 0);
-    weather.step(dt, ldrLap);
-    const wx = weather.getSnapshot(ldrLap);
+    if (scBoost > 0) scBoost = Math.max(0, scBoost - DT);
+    rules.tick(DT, DT, leaderLap, false, 0);
+    weather.step(DT, leaderLap);
+    const wx = weather.getSnapshot(leaderLap);
     rules.setGrip(wx.waterDepthMm >= 0.55 ? 'LOW_GRIP' : 'NORMAL');
 
-    physics.step(
-      dt,
-      drivers.map((d, i) => {
-        const baseKmh = track.getTargetSpeedKmh(carT[i]);
-        const cornerW = clamp((285 - baseKmh) / 150, 0, 1);
-        const wf = weather.getWetTyreFactor(d.tyre);
-        return {
-          t: carT[i],
-          lane: 0,
-          idealLane: 0,
-          speedKmh: carSpeed[i],
-          accelMs2: 0,
-          cornerW,
-          tyre: d.tyre,
-          tyreLife: d.tyreLife,
-          paceMode: d.paceMode,
-          fuelMode: d.fuelMode,
-          inPit: d.inPit,
-          flag,
-          waterDepthMm: wx.waterDepthMm,
-          trackTempC: wx.trackTempC,
-          wetSpeedMult: wf.speedMult,
-          wetWearMult: wf.wearMult,
-          wetTempBias: wf.tempBias,
-          damage: d.damage,
-          dnf: d.dnf,
-        };
-      }),
-    );
+    for (let i = 0; i < n; i++) {
+      const d = drivers[i];
+      const inp = inputs[i];
+      const wf = weather.getWetTyreFactor(d.tyre);
+      inp.t = carT[i];
+      inp.speedKmh = speed[i];
+      inp.cornerW = clamp((285 - track.getTargetSpeedKmh(carT[i])) / 150, 0, 1);
+      inp.tyre = d.tyre;
+      inp.tyreLife = d.tyreLife;
+      inp.paceMode = d.paceMode;
+      inp.fuelMode = d.fuelMode;
+      inp.inPit = d.inPit;
+      inp.flag = flag;
+      inp.waterDepthMm = wx.waterDepthMm;
+      inp.trackTempC = wx.trackTempC;
+      inp.wetSpeedMult = wf.speedMult;
+      inp.wetWearMult = wf.wearMult;
+      inp.wetTempBias = wf.tempBias;
+    }
+    physics.step(DT, inputs);
 
     const allowedAero = rules.getAllowedAero();
-    const overtakeEnabled = rules.isOvertakeEnabled(ldrLap);
+    const overtakeEnabled = rules.isOvertakeEnabled(leaderLap);
+    const isSc = flag === 'SC' || flag === 'SC_IN';
+    const flagCap = isSc ? 0.62 : flag === 'VSC' || flag === 'VSC_ENDING' ? 0.64 : 1;
 
     for (let i = 0; i < n; i++) {
       const d = drivers[i];
       const phys = physics.getCar(i);
-      const inStraight = track.isStraightAt(carT[i]);
-      const isWetT = d.tyre === 'INTER' || d.tyre === 'WET';
-      if ((!isWetT && wx.waterDepthMm >= 1.2) || (isWetT && wx.waterDepthMm < 0.2)) wrongTyreSec += dt;
-
       if (d.inPit) {
-        pitCd[i] -= dt;
-        carSpeed[i] = 80;
+        pitCd[i] -= DT;
+        speed[i] = 80;
         if (pitCd[i] <= 0) {
           d.inPit = false;
           d.pitRequested = false;
@@ -218,32 +410,48 @@ function simStrategicRace(
           d.tyreTemp = 76;
           if (!d.usedCompounds.includes(d.tyre)) d.usedCompounds.push(d.tyre);
           physics.onPitComplete(i, d.tyre);
-          pitCount[i]++;
+          pits[i]++;
         }
         continue;
       }
+      const inStraight = track.isStraightAt(carT[i]);
+      const onWets = d.tyre === 'INTER' || d.tyre === 'WET';
+      if ((!onWets && wx.waterDepthMm >= 1) || (onWets && wx.waterDepthMm < 0.2)) wrongSec[i] += DT;
 
-      const activePolicy = apxUsesCandidateOnly ? (i < 2 ? policy : DEFAULT_STRATEGY_POLICY) : policy;
-      const strat = evaluateTeamStrategy(
-        i,
-        drivers,
-        {
-          lap: carLaps[i],
-          totalLaps: TOTAL_LAPS,
-          flag,
-          overtakeEnabled,
-          inStraight,
-          slipstreamKmh: phys.slipstreamKmh,
-          carcassTemp: phys.carcassTemp,
-          blistering: phys.blistering,
-          fuelKg: phys.fuelKg,
-          weather: wx,
-          mustUseSecondDry: !rules.checkMandatoryTyres(d.usedCompounds),
-          isBusyInPit: d.inPit || d.pitRequested,
-          scRestartBoost: scBoost > 0,
-        },
-        activePolicy,
-      );
+      const ctx: StrategyContext = {
+        fuelBurnPerLapRef: phys.fuelBurnPerLap,
+        lastPitLap,
+        lap: laps[i],
+        totalLaps,
+        flag,
+        overtakeEnabled,
+        inStraight,
+        slipstreamKmh: phys.slipstreamKmh,
+        carcassTemp: phys.carcassTemp,
+        blistering: phys.blistering,
+        fuelKg: phys.fuelKg,
+        weather: wx,
+        mustUseSecondDry: !isSprint && !rules.checkMandatoryTyres(d.usedCompounds),
+        isBusyInPit: d.pitRequested,
+        scRestartBoost: scBoost > 0,
+        isSprint,
+        racePlan: racePlans[i],
+        lapsToPitEntry: (((0.98 - carT[i]) % 1) + 1) % 1,
+        lapSec: refLap,
+        pitLossSec: PIT_LOSS_SEC,
+      };
+      let strat = evaluateTeamStrategy(i, drivers, ctx, isCandidate[i] ? policy : DEFAULT_STRATEGY_POLICY);
+      let nextStop: PlannedStop | null = null;
+      if (i === 0 && playerPlan) {
+        nextStop = getNextPlannedStop(playerPlan, stintIdx, lastPit[0], plannedStop);
+        strat = applyPlayerPlan(strat, d, ctx, playerPlan, stintIdx, nextStop);
+      }
+      if (i < 2 && strat.fuelMode !== d.fuelMode) switches++;
+      if (i < 2 && strat.paceMode !== d.paceMode) {
+        switches++;
+        if (tSec - lastChange[i] < FLIP_WINDOW_SEC) flips++;
+        lastChange[i] = tSec;
+      }
       d.ersMode = strat.ersMode;
       d.paceMode = strat.paceMode;
       d.fuelMode = strat.fuelMode;
@@ -254,117 +462,228 @@ function simStrategicRace(
         d.pendingPitCompound = strat.pitCompound;
       }
 
-      if (d.pitRequested && carT[i] >= 0.955) {
-        const mateStacked = drivers.some(
-          (m) => m.id !== i && m.teamShort === d.teamShort && m.inPit && pitCd[m.id] > 17.0,
+      if (d.pitRequested && carT[i] >= PIT_ENTRY_T) {
+        const queued = drivers.some(
+          (m) => m.id !== i && m.teamShort === d.teamShort && m.inPit && tSec - pitAt[m.id] < 3.5,
         );
-        if (mateStacked) doubleStacks++;
+        if (queued && isCandidate[i]) stacks++;
+        if (isCandidate[i] && flagCap < 1) neutralStops++;
+        if (i === 0 && playerPlan) {
+          if (nextStop && flag === 'GREEN' && scenario !== 'RAIN') {
+            planDev += Math.abs(laps[0] - nextStop.lap);
+            planStops++;
+          }
+          if (stopFulfilsPlan(playerPlan, stintIdx, laps[0], d.pendingPitCompound)) stintIdx++;
+        }
         d.inPit = true;
-        const scDiscount = flag === 'SC' || flag === 'VSC' ? 9.5 : 0;
-        pitCd[i] = 22.5 - scDiscount + (mateStacked ? 4.0 : 0);
-        carT[i] = 0.088;
-        carLaps[i]++;
+        pitAt[i] = tSec;
+        lastPit[i] = laps[i];
+        // The stop skips the track between entry and exit, so add what that stretch takes to drive; behind
+        // a neutralised field the rest of the stop costs about half.
+        const skippedSec = ((1 - PIT_ENTRY_T + PIT_EXIT_T) * refLap) / flagCap;
+        pitCd[i] = skippedSec + PIT_LOSS_SEC * (isSc ? 0.48 : flagCap < 1 ? 0.38 : 1) + (queued ? 3.5 : 0);
+        carT[i] = PIT_EXIT_T;
+        laps[i]++;
+        launched[i] = 1;
         continue;
       }
 
-      // ERS & Tyre wear (matching live main.ts 1:1)
-      if (d.ersMode === 'HARVEST') d.ersSoc = Math.min(100, d.ersSoc + 0.55 * 0.15 * (dt / 0.1));
-      else if (d.ersMode === 'BALANCED')
-        d.ersSoc = Math.max(0, Math.min(100, d.ersSoc + (inStraight ? -0.15 : 0.2) * 0.15 * (dt / 0.1)));
-      else if (d.ersMode === 'ATTACK') d.ersSoc = Math.max(0, d.ersSoc - 0.45 * 0.15 * (dt / 0.1));
-      else if (d.ersMode === 'MOM') d.ersSoc = Math.max(0, d.ersSoc - 0.85 * 0.15 * (dt / 0.1));
+      // ERS, wear and speed: same equations as scripts/full-race-audit.ts
+      const ersStep = 0.15 * (DT / 0.1);
+      if (d.ersMode === 'HARVEST') d.ersSoc = Math.min(100, d.ersSoc + 0.55 * ersStep);
+      else if (d.ersMode === 'BALANCED') d.ersSoc = clamp(d.ersSoc + (inStraight ? -0.15 : 0.2) * ersStep, 0, 100);
+      else d.ersSoc = Math.max(0, d.ersSoc - (d.ersMode === 'MOM' ? 0.85 : 0.45) * ersStep);
 
       const baseWear =
         d.tyre === 'SOFT' ? 0.049 : d.tyre === 'MEDIUM' ? 0.034 : d.tyre === 'HARD' ? 0.024 : d.tyre === 'INTER' ? 0.028 : 0.022;
-      const paceWear = d.paceMode === 'PUSH' ? 1.38 : d.paceMode === 'STANDARD' ? 1.0 : 0.7;
-      const kerbWear = d.tactics.avoidKerbs ? 0.88 : 1.0;
-      d.tyreLife = Math.max(5, d.tyreLife - baseWear * paceWear * kerbWear * phys.wearMultiplier * dt);
+      const paceWear = d.paceMode === 'PUSH' ? 1.38 : d.paceMode === 'STANDARD' ? 1 : 0.7;
+      const kerbWear = d.tactics.avoidKerbs ? 0.88 : 1;
+      d.tyreLife = Math.max(5, d.tyreLife - baseWear * wearScale * paceWear * kerbWear * phys.wearMultiplier * DT);
+      d.tyreTemp = phys.carcassTemp;
 
-      const skillFactor = 1 + (d.personality.skill - 0.85) * 0.046;
-      const paceFactor = d.paceMode === 'PUSH' ? 1.014 : d.paceMode === 'CONSERVE' ? 0.986 : 1.0;
-      const kerbPace = d.tactics.avoidKerbs ? 0.994 : 1.0;
-      const speedScale = skillFactor * paceFactor * kerbPace * phys.speedMultiplier;
-      let straightBoost = 0;
-      if (allowedAero === 'FULL') straightBoost += 7.5 * phys.speedMultiplier;
-      else if (allowedAero === 'PARTIAL') straightBoost += 3.5 * phys.speedMultiplier;
-      if (d.ersMode === 'MOM' && overtakeEnabled && d.overtakeEligible && d.ersSoc > 2) {
-        straightBoost += 11.0 * phys.speedMultiplier;
-      } else if ((d.ersMode === 'ATTACK' || d.ersMode === 'MOM') && d.ersSoc > 2) {
-        straightBoost += 4.0 * phys.speedMultiplier;
+      const speedScale =
+        (1 + (d.personality.skill - 0.85) * 0.046) *
+        (d.paceMode === 'PUSH' ? 1.014 : d.paceMode === 'CONSERVE' ? 0.986 : 1) *
+        (d.tactics.avoidKerbs ? 0.994 : 1) *
+        phys.speedMultiplier;
+      let boost = allowedAero === 'FULL' ? 7.5 : allowedAero === 'PARTIAL' ? 3.5 : 0;
+      if (d.ersSoc > 2) {
+        if (d.ersMode === 'MOM' && overtakeEnabled && d.overtakeEligible) boost += 11;
+        else if (d.ersMode === 'ATTACK' || d.ersMode === 'MOM') boost += 4;
       }
-
-      const flagCap = flag === 'SC' || flag === 'SC_IN' ? 0.66 : flag === 'VSC' ? 0.62 : 1.0;
-      // Average Bahrain track speed with real aerodynamic/tyre/fuel multipliers
-      const targetSpd = Math.min(
+      let target = Math.min(
         342,
-        (track.getTargetSpeedKmh(carT[i]) * speedScale + (inStraight ? straightBoost : 0) + phys.slipstreamKmh) * flagCap,
+        track.getTargetSpeedKmh(carT[i]) * speedScale + (inStraight ? boost * phys.speedMultiplier : 0) + phys.slipstreamKmh,
       );
-      carSpeed[i] = carSpeed[i] * 0.35 + targetSpd * 0.65;
+      if (phys.fuelKg <= 0.05) target *= 0.6; // dry tank: crawling home
+      // Behind the Safety Car the field closes up on the leader's queue
+      if (isSc && d.position > 1) target *= d.gapSeconds > d.position * 0.9 ? 0.85 : flagCap;
+      else target *= flagCap;
+      if (flagCap === 1 && target < cap[i] + def.passEdgeKmh) target = Math.min(target, cap[i]);
+      speed[i] = speed[i] * 0.35 + target * 0.65;
 
       const prevT = carT[i];
-      const nextT = (prevT + ((carSpeed[i] / 3.6) * dt) / track.length) % 1;
-      if (prevT < 0.06 && nextT >= 0.06) carLaps[i]++;
+      const nextT = (prevT + ((speed[i] / 3.6) * DT) / track.length) % 1;
+      if (prevT < SF_T && nextT >= SF_T) {
+        if (launched[i]) laps[i]++;
+        launched[i] = 1;
+      }
       carT[i] = nextT;
     }
 
-    // Update live standings & MOM eligibility
-    const ranked = drivers
-      .map((d, i) => ({ d, prog: carLaps[i] + (((carT[i] - 0.06) % 1) + 1) % 1 }))
-      .sort((a, b) => b.prog - a.prog);
-    const ldrProg = ranked[0].prog;
-    ranked.forEach((r, idx) => {
-      r.d.position = idx + 1;
-      r.d.gapSeconds = Math.max(0, (ldrProg - r.prog) * 96.8);
-      const ahead = idx > 0 ? ranked[idx - 1].d : null;
-      r.d.overtakeEligible = Boolean(overtakeEnabled && ahead && r.d.gapSeconds - ahead.gapSeconds < 1.0);
-    });
+    for (const r of ranked) {
+      const i = r.d.id;
+      r.prog = laps[i] - (launched[i] ? 0 : 1) + ((((carT[i] - SF_T) % 1) + 1) % 1);
+    }
+    ranked.sort((a, b) => b.prog - a.prog);
+    const lead = ranked[0].prog;
+    leaderLap = laps[ranked[0].d.id];
+    for (let k = 0; k < n; k++) {
+      const d = ranked[k].d;
+      d.position = k + 1;
+      d.gapSeconds = (lead - ranked[k].prog) * refLap;
+      cap[d.id] = Infinity;
+      if (k === 0) {
+        d.overtakeEligible = false;
+        continue;
+      }
+      const ahead = ranked[k - 1].d;
+      const gap = d.gapSeconds - ahead.gapSeconds;
+      d.overtakeEligible = overtakeEnabled && gap < 1;
+      if (gap < 0.45 && !ahead.inPit && !d.inPit) cap[d.id] = speed[ahead.id];
+    }
   }
 
-  let dryDsq = 0;
+  const scale = 90 / refLap;
+  let loss = 0;
+  let candidates = 0;
+  let pitSum = 0;
+  let dsq = 0;
   let minFuelKg = Infinity;
-  let endTyreSum = 0;
+  let wrong = 0;
   for (let i = 0; i < n; i++) {
-    const f = physics.getCar(i).fuelKg;
-    if (f < minFuelKg) minFuelKg = f;
-    if (!rules.checkMandatoryTyres(drivers[i].usedCompounds)) dryDsq++;
-    endTyreSum += drivers[i].tyreLife;
+    if (!isCandidate[i]) continue;
+    candidates++;
+    loss += (tSec + drivers[i].gapSeconds - totalLaps * refLap) * scale;
+    pitSum += pits[i];
+    wrong += wrongSec[i] / refLap;
+    minFuelKg = Math.min(minFuelKg, physics.getCar(i).fuelKg);
+    if (!isSprint && !rules.checkMandatoryTyres(drivers[i].usedCompounds)) dsq++;
   }
-  const top4Ids = new Set([0, 1, 2, 3]); // VER, NOR, LEC, HAM
-  const top4InTop6 = drivers.filter((d) => top4Ids.has(d.id) && d.position <= 6).length;
-  return {
-    raceSec: tSec,
-    apxPosAvg: (drivers[0].position + drivers[1].position) / 2,
-    top4Accuracy: top4InTop6 / 4,
-    avgPits: Array.from(pitCount).reduce((a, b) => a + b, 0) / n,
+  loss /= candidates;
+  const autoLoss = (tSec + (drivers[0].gapSeconds + drivers[1].gapSeconds) / 2 - totalLaps * refLap) * scale;
+  const perAutoLap = 1 / (2 * totalLaps);
+  const m: RaceMetrics = {
+    fitness: 0,
+    lossSec: loss,
+    autoLossSec: autoLoss,
+    pits: pitSum / candidates,
+    dsq,
     minFuelKg,
-    dryDsq,
-    doubleStacks,
-    wrongTyreLaps: wrongTyreSec / n / 98,
-    avgTyreEnd: endTyreSum / n,
+    autoFuelKg: Math.max(physics.getCar(0).fuelKg, physics.getCar(1).fuelKg),
+    stacks,
+    wrongTyreLaps: wrong / candidates,
+    autoWrongTyreLaps: (wrongSec[0] + wrongSec[1]) / 2 / refLap,
+    autoSwitches: switches * perAutoLap,
+    autoFlips: flips * perAutoLap,
+    planDevLaps: planStops ? planDev / planStops : 0,
+    planStops,
+    neutralStops: neutralStops / candidates,
   };
+  m.fitness =
+    -loss -
+    autoLoss * 0.5 -
+    dsq * 60 -
+    Math.max(0, 1 - minFuelKg) * 80 -
+    stacks * 3 -
+    m.autoWrongTyreLaps * 6 -
+    m.autoFlips * 30 -
+    Math.max(0, m.autoSwitches - 2) * 4 -
+    m.planDevLaps * 3 -
+    (isSprint ? m.pits * 60 : Math.max(0, m.pits - (scenario === 'RAIN' ? 4 : 2.6)) * 25);
+  return m;
 }
 
-function evaluateStrategyGenome(g: StrategyPolicyGenome) {
-  // Competitive head-to-head (APEX Auto-Manager uses candidate vs baseline grid) + full-grid balance!
-  const dryH2H = simStrategicRace(g, 'DRY', true);
-  const dryAll = simStrategicRace(g, 'DRY', false);
-  const mixAll = simStrategicRace(g, 'MIXED', false);
-  const scH2H = simStrategicRace(g, 'SC_DRY', true);
+interface Task {
+  id: number;
+  policy: StrategyPolicyGenome;
+  scenario: ScenarioId;
+  seed: number;
+}
 
-  const dsqPen = (dryH2H.dryDsq + dryAll.dryDsq + mixAll.dryDsq + scH2H.dryDsq) * 300;
-  const minFuel = Math.min(dryH2H.minFuelKg, dryAll.minFuelKg, mixAll.minFuelKg, scH2H.minFuelKg);
-  const fuelPen = minFuel < 1.8 ? (1.8 - minFuel) * 140 : 0;
-  const stackPen = (dryAll.doubleStacks + mixAll.doubleStacks + scH2H.doubleStacks) * 10;
-  const wrongPen = mixAll.wrongTyreLaps * 28;
-  // Sweet spot dry pit avg ~1.5..2.1 stops/car
-  const pitReg = Math.abs(dryAll.avgPits - 1.75) * 18;
-  // Reward faster race completion, APEX Auto-Manager beating baseline rivals, and realistic top-4 contention!
-  const speedScore = (5700 - dryAll.raceSec) * 0.45 + (5700 - scH2H.raceSec) * 0.25;
-  const rankScore = (12 - dryH2H.apxPosAvg) * 18 + (12 - scH2H.apxPosAvg) * 14 + (12 - mixAll.apxPosAvg) * 10;
-  const realismScore = (dryAll.top4Accuracy + mixAll.top4Accuracy) * 25 + Math.min(35, dryAll.avgTyreEnd) * 0.4;
+/** Runs races on a few low-priority threads; results come back in task order. */
+class Pool {
+  private readonly workers: Worker[] = [];
+  constructor(size: number) {
+    for (let i = 0; i < size; i++) this.workers.push(new Worker(fileURLToPath(import.meta.url)));
+  }
+  run(tasks: Omit<Task, 'id'>[]): Promise<RaceMetrics[]> {
+    return new Promise((resolve, reject) => {
+      const out = new Array<RaceMetrics>(tasks.length);
+      let next = 0;
+      let done = 0;
+      const feed = (w: Worker) => {
+        if (next >= tasks.length) return;
+        const id = next++;
+        w.postMessage({ id, ...tasks[id] });
+      };
+      for (const w of this.workers) {
+        w.removeAllListeners('message');
+        w.removeAllListeners('error');
+        w.on('error', reject);
+        w.on('message', (msg: { id: number; metrics: RaceMetrics }) => {
+          out[msg.id] = msg.metrics;
+          if (++done === tasks.length) resolve(out);
+          else feed(w);
+        });
+        feed(w);
+      }
+    });
+  }
+  close() {
+    for (const w of this.workers) void w.terminate();
+  }
+}
 
-  const fitness = speedScore + rankScore + realismScore - dsqPen - fuelPen - stackPen - wrongPen - pitReg;
-  return { fitness, dryH2H, dryAll, mixAll, scH2H, minFuel };
+interface PolicyScore {
+  fitness: number;
+  perScenario: Record<ScenarioId, RaceMetrics>;
+}
+
+async function scorePolicies(pool: Pool, policies: StrategyPolicyGenome[], seeds: number[]): Promise<PolicyScore[]> {
+  const tasks: Omit<Task, 'id'>[] = [];
+  for (const policy of policies) {
+    for (const scenario of SCENARIOS) for (const seed of seeds) tasks.push({ policy, scenario, seed });
+  }
+  const res = await pool.run(tasks);
+  let k = 0;
+  return policies.map(() => {
+    const perScenario = {} as Record<ScenarioId, RaceMetrics>;
+    let fitness = 0;
+    for (const scenario of SCENARIOS) {
+      const runs = seeds.map(() => res[k++]);
+      const avg = {} as RaceMetrics;
+      for (const key of Object.keys(runs[0]) as (keyof RaceMetrics)[]) {
+        avg[key] = runs.reduce((a, r) => a + r[key], 0) / runs.length;
+      }
+      // The emptiest tank and any illegal race matter, not their average
+      avg.minFuelKg = Math.min(...runs.map((r) => r.minFuelKg));
+      avg.dsq = runs.reduce((a, r) => a + r.dsq, 0);
+      perScenario[scenario] = avg;
+      fitness += avg.fitness / SCENARIOS.length;
+    }
+    return { fitness, perScenario };
+  });
+}
+
+function printScore(label: string, s: PolicyScore) {
+  console.log(`[${label}] fitness=${s.fitness.toFixed(1)} (seconds, higher is better)`);
+  for (const sc of SCENARIOS) {
+    const m = s.perScenario[sc];
+    console.log(
+      `   ${sc.padEnd(8)} fit=${m.fitness.toFixed(1).padStart(7)} | loss=${m.lossSec.toFixed(1)}s auto=${m.autoLossSec.toFixed(1)}s | pits=${m.pits.toFixed(2)} neutral=${m.neutralStops.toFixed(2)} dsq=${m.dsq} stack=${m.stacks.toFixed(1)} wrongTyre=${m.wrongTyreLaps.toFixed(2)}L | minFuel=${m.minFuelKg.toFixed(1)}kg | AUTO switch=${m.autoSwitches.toFixed(2)}/lap flip=${m.autoFlips.toFixed(3)}/lap plan=${m.planStops.toFixed(1)} stops off by ${m.planDevLaps.toFixed(1)}L wrong=${m.autoWrongTyreLaps.toFixed(2)}L fuel<=${m.autoFuelKg.toFixed(1)}kg`,
+    );
+  }
 }
 
 function clampGenome(g: StrategyPolicyGenome): StrategyPolicyGenome {
@@ -373,66 +692,87 @@ function clampGenome(g: StrategyPolicyGenome): StrategyPolicyGenome {
   return out;
 }
 
-function main() {
-  const rng = mulberry32(20261215);
-  console.log('=== BAHRAIN 2026 AUTO-MANAGER & 11-TEAM STRATEGY — CMA-ES TRAINING ===\n');
-  const base = evaluateStrategyGenome(DEFAULT_STRATEGY_POLICY);
-  console.log(
-    `[BASELINE] fit=${base.fitness.toFixed(1)} | dryTime=${(base.dryAll.raceSec / 60).toFixed(2)}m pits=${base.dryAll.avgPits.toFixed(2)} | apxDry=P${base.dryH2H.apxPosAvg.toFixed(1)} apxSC=P${base.scH2H.apxPosAvg.toFixed(1)} apxMix=P${base.mixAll.apxPosAvg.toFixed(1)} | minFuel=${base.minFuel.toFixed(1)}kg dsq=${base.dryAll.dryDsq} stack=${base.mixAll.doubleStacks}`,
-  );
+const numArg = (name: string, fallback: number) => {
+  const v = Number(process.argv.find((a) => a.startsWith(`--${name}=`))?.split('=')[1]);
+  return Number.isFinite(v) && v > 0 ? v : fallback;
+};
 
-  const GENS = 14;
-  const POP = 12;
-  const ELITES = 4;
-  let mean = { ...DEFAULT_STRATEGY_POLICY };
-  const sigma: Record<keyof StrategyPolicyGenome, number> = {} as Record<keyof StrategyPolicyGenome, number>;
-  for (const k of KEYS) sigma[k] = (STRATEGY_POLICY_BOUNDS[k].max - STRATEGY_POLICY_BOUNDS[k].min) * 0.22;
+async function main() {
+  setPriority(0, osConstants.priority.PRIORITY_BELOW_NORMAL);
+  const pool = new Pool(Math.min(numArg('workers', 4), Math.max(1, cpus().length - 2)));
+  if (process.argv.includes('--eval-only')) {
+    const [d, t] = await scorePolicies(pool, [DEFAULT_STRATEGY_POLICY, TRAINED_STRATEGY_POLICY], EVAL_SEEDS);
+    printScore('DEFAULT', d);
+    printScore('TRAINED', t);
+    pool.close();
+    return;
+  }
 
-  let bestG = { ...mean };
-  let bestE = base;
+  console.log('=== 2026 AUTO MODE & 11-TEAM STRATEGY - CMA-ES TRAINING ===');
+  const finetune = process.argv.includes('--finetune');
+  const GENERATIONS = numArg('gens', 12);
+  const POP_SIZE = 12;
+  const WEIGHTS = [0.46, 0.28, 0.16, 0.1];
+  const rng = mulberry32(numArg('seed', 20261225));
+  let mean: StrategyPolicyGenome = { ...(finetune ? TRAINED_STRATEGY_POLICY : DEFAULT_STRATEGY_POLICY) };
+  const sigma = {} as Record<keyof StrategyPolicyGenome, number>;
+  for (const k of KEYS) sigma[k] = (STRATEGY_POLICY_BOUNDS[k].max - STRATEGY_POLICY_BOUNDS[k].min) * (finetune ? 0.14 : 0.22);
+  const finalists: StrategyPolicyGenome[] = [];
 
-  for (let gen = 1; gen <= GENS; gen++) {
-    const cands: { g: StrategyPolicyGenome; e: ReturnType<typeof evaluateStrategyGenome> }[] = [
-      { g: { ...mean }, e: evaluateStrategyGenome(mean) },
-    ];
-    for (let c = 1; c < POP; c++) {
+  for (let gen = 1; gen <= GENERATIONS; gen++) {
+    const pop: StrategyPolicyGenome[] = [{ ...mean }];
+    while (pop.length < POP_SIZE) {
       const sample = { ...mean };
       for (const k of KEYS) sample[k] = mean[k] + randn(rng) * sigma[k];
-      const cl = clampGenome(sample);
-      cands.push({ g: cl, e: evaluateStrategyGenome(cl) });
+      pop.push(clampGenome(sample));
     }
-    cands.sort((a, b) => b.e.fitness - a.e.fitness);
-    if (cands[0].e.fitness > bestE.fitness) {
-      bestE = cands[0].e;
-      bestG = { ...cands[0].g };
-    }
-
-    const w = [0.46, 0.28, 0.16, 0.1];
+    const scores = await scorePolicies(pool, pop, [100 + gen * 2, 101 + gen * 2]);
+    const ranked = pop
+      .map((genome, i) => ({ genome, score: scores[i] }))
+      .sort((a, b) => b.score.fitness - a.score.fitness);
     const nextMean = { ...mean };
     for (const k of KEYS) {
-      let s = 0;
-      for (let e = 0; e < ELITES; e++) s += cands[e].g[k] * w[e];
-      nextMean[k] = s;
+      let m = 0;
       let v = 0;
-      for (let e = 0; e < ELITES; e++) v += w[e] * (cands[e].g[k] - mean[k]) ** 2;
+      for (let e = 0; e < WEIGHTS.length; e++) {
+        m += ranked[e].genome[k] * WEIGHTS[e];
+        v += WEIGHTS[e] * (ranked[e].genome[k] - mean[k]) ** 2;
+      }
+      nextMean[k] = m;
       const span = STRATEGY_POLICY_BOUNDS[k].max - STRATEGY_POLICY_BOUNDS[k].min;
-      sigma[k] = clamp(sigma[k] * 0.78 + Math.sqrt(v) * 0.34, span * 0.025, span * 0.28);
+      sigma[k] = clamp(sigma[k] * 0.72 + Math.sqrt(v) * 0.32, span * 0.02, span * 0.28);
     }
     mean = clampGenome(nextMean);
-    const b = cands[0].e;
+    if (gen > GENERATIONS / 2) finalists.push(ranked[0].genome, mean);
     console.log(
-      `[GEN ${String(gen).padStart(2, '0')}/${GENS}] fit=${b.fitness.toFixed(1)} (best=${bestE.fitness.toFixed(1)}) | dry=${(b.dryAll.raceSec / 60).toFixed(2)}m pits=${b.dryAll.avgPits.toFixed(2)} | apxDry=P${b.dryH2H.apxPosAvg.toFixed(1)} apxSC=P${b.scH2H.apxPosAvg.toFixed(1)} apxMix=P${b.mixAll.apxPosAvg.toFixed(1)} | fuel=${b.minFuel.toFixed(1)}kg dsq=${b.dryAll.dryDsq} stack=${b.mixAll.doubleStacks}`,
+      `[GEN ${String(gen).padStart(2, '0')}/${GENERATIONS}] best=${ranked[0].score.fitness.toFixed(1)} mean-genome=${scores[0].fitness.toFixed(1)} | ${SCENARIOS.map((sc) => `${sc}=${ranked[0].score.perScenario[sc].fitness.toFixed(0)}`).join(' ')}`,
     );
   }
 
-  console.log('\n=== STRATEGY TRAINING COMPLETE ===');
+  // Selection on unseen seeds, with the current policies in the race: a lucky generation cannot win
+  const contenders = [TRAINED_STRATEGY_POLICY, DEFAULT_STRATEGY_POLICY, ...finalists];
+  const val = await scorePolicies(pool, contenders, [501, 502, 503, 504]);
+  let bestIdx = 0;
+  val.forEach((s, i) => {
+    if (s.fitness > val[bestIdx].fitness) bestIdx = i;
+  });
+  const winner = {} as StrategyPolicyGenome;
+  for (const k of KEYS) winner[k] = Number(contenders[bestIdx][k].toFixed(3));
   console.log(
-    `[FINAL]    fit=${bestE.fitness.toFixed(1)} (+${(bestE.fitness - base.fitness).toFixed(1)}) | dry=${(bestE.dryAll.raceSec / 60).toFixed(2)}m pits=${bestE.dryAll.avgPits.toFixed(2)} | apxDry=P${bestE.dryH2H.apxPosAvg.toFixed(1)} apxSC=P${bestE.scH2H.apxPosAvg.toFixed(1)} apxMix=P${bestE.mixAll.apxPosAvg.toFixed(1)} | fuel=${bestE.minFuel.toFixed(1)}kg dsq=${bestE.dryAll.dryDsq} stack=${bestE.mixAll.doubleStacks}`,
+    `\n=== VALIDATION: winner=#${bestIdx} fitness=${val[bestIdx].fitness.toFixed(1)} (trained=${val[0].fitness.toFixed(1)} default=${val[1].fitness.toFixed(1)}) ===`,
   );
-  const rounded: Record<string, number> = {};
-  for (const k of KEYS) rounded[k] = Number(bestG[k].toFixed(3));
+  const [before, after] = await scorePolicies(pool, [TRAINED_STRATEGY_POLICY, winner], EVAL_SEEDS);
+  printScore('BEFORE', before);
+  printScore('AFTER', after);
+  pool.close();
   console.log('\nTRAINED_STRATEGY_POLICY_JSON:');
-  console.log(JSON.stringify(rounded, null, 2));
+  console.log(JSON.stringify(winner, null, 2));
 }
 
-main();
+if (isMainThread) {
+  void main();
+} else {
+  parentPort!.on('message', (t: Task) => {
+    parentPort!.postMessage({ id: t.id, metrics: runRace(t.policy, t.scenario, t.seed) });
+  });
+}

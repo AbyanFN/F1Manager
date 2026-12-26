@@ -7,6 +7,10 @@ import type {
 } from '../types';
 import type { WeatherSnapshot } from './weather';
 import { bindPracticeWeekend } from './carSetupAndPractice';
+import {
+  getRequiredCompoundForSession,
+  isWetTrackFromRecommended,
+} from './tyreAllocation';
 
 export type CarRunPhase = 'GARAGE' | 'OUTLAP' | 'FLYING' | 'INLAP';
 
@@ -29,11 +33,11 @@ export interface WeekendSessionMeta {
 }
 
 /**
- * 2026 FIA F1 Bahrain Grand Prix Weekend Structure (11 Teams / 22 Drivers):
+ * 2026 FIA F1 Grand Prix Weekend Structure (11 Teams / 22 Drivers):
  * Standard Format (no Sprint at Bahrain 2026: FP1 -> FP2 -> FP3 -> Q1 -> Q2 -> Q3 -> RACE).
  * FIA 2026 22-Car Knockout Format: Q1 (22 -> 16, 6 out), Q2 (16 -> 10, 6 out), Q3 (Top 10 Pole).
  */
-function buildSchedules(carCount: number): {
+function buildSchedules(carCount: number, sprintLaps = 19): {
   standard: WeekendSessionMeta[];
   sprint: WeekendSessionMeta[];
 } {
@@ -50,14 +54,14 @@ function buildSchedules(carCount: number): {
       { id: 'Q1', kind: 'QUALIFYING', title: 'QUALIFYING 1', durationSec: 1080, maxCars: carCount, eliminateBottom: q1Elim },
       { id: 'Q2', kind: 'QUALIFYING', title: 'QUALIFYING 2', durationSec: 900, maxCars: q2Cars, eliminateBottom: q2Elim },
       { id: 'Q3', kind: 'QUALIFYING', title: 'QUALIFYING 3 · POLE', durationSec: 720, maxCars: q3Cars, eliminateBottom: 0 },
-      { id: 'RACE', kind: 'RACE', title: 'BAHRAIN GRAND PRIX', durationSec: 0, maxCars: carCount, eliminateBottom: 0 },
+      { id: 'RACE', kind: 'RACE', title: 'GRAND PRIX', durationSec: 0, maxCars: carCount, eliminateBottom: 0 },
     ],
     sprint: [
       { id: 'FP1', kind: 'PRACTICE', title: 'FREE PRACTICE 1', durationSec: 1800, maxCars: carCount, eliminateBottom: 0 },
       { id: 'SQ1', kind: 'QUALIFYING', title: 'SPRINT QUALI 1', durationSec: 720, maxCars: carCount, eliminateBottom: q1Elim },
       { id: 'SQ2', kind: 'QUALIFYING', title: 'SPRINT QUALI 2', durationSec: 600, maxCars: q2Cars, eliminateBottom: q2Elim },
       { id: 'SQ3', kind: 'QUALIFYING', title: 'SPRINT QUALI 3', durationSec: 480, maxCars: q3Cars, eliminateBottom: 0 },
-      { id: 'SPRINT', kind: 'RACE', title: 'SPRINT RACE (19 LAPS)', durationSec: 0, maxCars: carCount, eliminateBottom: 0 },
+      { id: 'SPRINT', kind: 'RACE', title: `SPRINT RACE (${Math.max(1, Math.round(sprintLaps))} LAPS)`, durationSec: 0, maxCars: carCount, eliminateBottom: 0 },
       { id: 'Q1', kind: 'QUALIFYING', title: 'QUALIFYING 1', durationSec: 1080, maxCars: carCount, eliminateBottom: q1Elim },
       { id: 'Q2', kind: 'QUALIFYING', title: 'QUALIFYING 2', durationSec: 900, maxCars: q2Cars, eliminateBottom: q2Elim },
       { id: 'Q3', kind: 'QUALIFYING', title: 'QUALIFYING 3 · POLE', durationSec: 720, maxCars: q3Cars, eliminateBottom: 0 },
@@ -68,8 +72,8 @@ function buildSchedules(carCount: number): {
 
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 
-export function createWeekendController(carCount: number, hasSprint = false, refLapSec = 95.4) {
-  const { standard, sprint } = buildSchedules(carCount);
+export function createWeekendController(carCount: number, hasSprint = false, refLapSec = 95.4, sprintLaps = 19) {
+  const { standard, sprint } = buildSchedules(carCount, sprintLaps);
   const schedule = hasSprint ? sprint : standard;
   let stageIdx = 0; // starts at FP1
   let clockSec = schedule[0].durationSec;
@@ -335,20 +339,21 @@ export function createWeekendController(carCount: number, hasSprint = false, ref
             ? qualiBestLap[i] === Infinity || clockSec < 220
             : setupStates[i].acclimatizationPct < 88;
         if (aiCooldownSec[i] <= 0 && needMoreRuns && clockSec > 135) {
-          // FIA Sprint Qualifying tyre rules: SQ1/SQ2 mandatory MEDIUM, SQ3 mandatory SOFT.
-          const isSprintQualiMedium = meta.id === 'SQ1' || meta.id === 'SQ2';
+          // FIA Sprint Qualifying tyre rules: SQ1/SQ2 mandatory MEDIUM, SQ3 mandatory SOFT (lifted when wet).
+          const isWet = isWetTrackFromRecommended(wx.recommendedTyre);
+          const reqDry = getRequiredCompoundForSession(meta.id, isWet);
           const cmpd: TyreCompound =
             wx.recommendedTyre === 'WET'
               ? 'WET'
               : wx.recommendedTyre === 'INTER'
                 ? 'INTER'
-                : meta.kind === 'QUALIFYING'
-                  ? isSprintQualiMedium
-                    ? 'MEDIUM'
-                    : 'SOFT'
-                  : i % 2 === 0
-                    ? 'MEDIUM'
-                    : 'SOFT';
+                : reqDry
+                  ? reqDry
+                  : meta.kind === 'QUALIFYING'
+                    ? 'SOFT'
+                    : i % 2 === 0
+                      ? 'MEDIUM'
+                      : 'SOFT';
           const flyLaps = meta.kind === 'QUALIFYING' ? 1 : 2;
           runPhase[i] = 'OUTLAP';
           runTargetFlyingLaps[i] = flyLaps;
@@ -381,6 +386,10 @@ export function createWeekendController(carCount: number, hasSprint = false, ref
       const meta = schedule[stageIdx];
       if (meta.kind === 'PRACTICE') return true;
       return hasSprint && meta.id === 'SPRINT' && sprintSetupWindowOpen;
+    },
+    /** True strictly during the re-opened Parc Fermé window after SPRINT and before Q1. */
+    isParcFermeReopened() {
+      return hasSprint && schedule[stageIdx].id === 'SPRINT' && sprintSetupWindowOpen;
     },
     /** Called once the Sprint race finishes -> Parc Fermé re-opens for setup tuning. */
     markSprintComplete() {
@@ -458,11 +467,22 @@ export function createWeekendController(carCount: number, hasSprint = false, ref
       if (raceIdx >= 0) initSessionStage(raceIdx);
       return schedule[stageIdx];
     },
+    setSprintLaps(laps: number) {
+      const clean = Math.max(1, Math.round(laps));
+      const sprintMeta = schedule.find((s) => s.id === 'SPRINT');
+      if (sprintMeta) sprintMeta.title = `SPRINT RACE (${clean} LAPS)`;
+    },
     getStartingGridOrder(): number[] {
-      const base = [...(schedule[stageIdx].id === 'SPRINT' ? sprintGridOrder : finalGridOrder)];
+      const isSprint = schedule[stageIdx].id === 'SPRINT';
+      const qualified = isSprint ? sprintGridOrder : finalGridOrder;
+      // FIA regulations: PU/component grid penalties apply only to the Grand Prix, never to the Sprint.
+      if (isSprint) return [...qualified];
+      // Preserve the qualifying order within the back-of-grid group.
+      const back = qualified.filter(id => gridPenaltiesByCar[id] >= 15);
+      const base = qualified.filter(id => !(gridPenaltiesByCar[id] >= 15));
       const entries = Object.entries(gridPenaltiesByCar)
         .map(([key, places]) => [Number(key), places] as const)
-        .filter(([, places]) => places > 0)
+        .filter(([, places]) => places > 0 && places < 15)
         .sort((a, b) => a[0] - b[0]);
       for (const [carIdx, places] of entries) {
         const idx = base.indexOf(carIdx);
@@ -471,7 +491,7 @@ export function createWeekendController(carCount: number, hasSprint = false, ref
         base.splice(idx, 1);
         base.splice(Math.min(base.length, target), 0, carIdx);
       }
-      return base;
+      return base.concat(back);
     },
     /** Race Engineer setup-feedback rating (55..98) + driver affinity (%) → confidence/acclimatisation boost. */
     setRaceEngineerBoost(carIdx: number, setupFeedbackRating: number, affinityPct: number) {

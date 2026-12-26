@@ -70,6 +70,8 @@ export interface HudPanelController {
 export interface HudPanelControllerOptions {
   /** Set to `false` to disable the Escape shortcut. Default: enabled. */
   escapeKey?: boolean;
+  /** Called whenever the active panel id changes (or becomes `null`). */
+  onChange?: (activeId: string | null) => void;
 }
 
 interface ResolvedPanel {
@@ -114,10 +116,16 @@ export function createHudPanels(
 
   const activeId = (): string | null => panels.find((p) => p.isOpen())?.id ?? null;
 
+  let lastActive: string | null = activeId();
   const sync = (): void => {
     for (const p of panels) {
       const open = p.isOpen();
       for (const trigger of p.triggers) trigger.setAttribute('aria-expanded', String(open));
+    }
+    const cur = activeId();
+    if (cur !== lastActive) {
+      lastActive = cur;
+      options.onChange?.(cur);
     }
   };
 

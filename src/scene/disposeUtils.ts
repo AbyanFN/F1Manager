@@ -19,6 +19,8 @@ export function disposeObjectTree(root: THREE.Object3D): void {
   const mats = new Set<THREE.Material>();
   const texs = new Set<THREE.Texture>();
   root.traverse((obj) => {
+    // Three releases instanceMatrix/instanceColor via the mesh's own dispose event.
+    if (obj instanceof THREE.InstancedMesh) obj.dispose();
     const anyObj = obj as THREE.Mesh & THREE.LineSegments & THREE.Points;
     if (anyObj.geometry && typeof anyObj.geometry.dispose === 'function') {
       geos.add(anyObj.geometry);

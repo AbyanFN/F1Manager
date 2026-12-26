@@ -18,9 +18,9 @@
  * ulang setiap save / aksi PU, lalu `src/sim/f1Physics.ts` membaca `getActivePowertrainPhysicsMods()`
  * untuk mobil pemain (deteksi via `carPerf` yang hanya dikirim `main.ts` untuk mobil pemain).
  */
-import { getPowertrainHeadById, type PowertrainHeadDbEntry } from '../data/engineersDatabase';
+import { getPowertrainHeadById, POWERTRAIN_HEADS_DATABASE, type PowertrainHeadDbEntry } from '../data/engineersDatabase';
 import { TEAMS_DATABASE, type TeamDbEntry } from '../data/teamsDatabase';
-import { addInboxEmail, getPlayerTeam, recordExpenditure, type CareerStateV2 } from './careerState';
+import { addInboxEmail, getPlayerTeam, recordExpenditure, staffMoraleMultiplier, type CareerStateV2 } from './careerState';
 
 const clampNum = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 
@@ -185,6 +185,15 @@ export interface PowertrainProgramState {
   customerTeamShorts: string[];
 }
 
+/** Pilihan program PU dari New Career Wizard (`null` = bawaan tim). */
+export interface PowertrainChoice {
+  mode: PowertrainMode;
+  /** Pemasok sewa (hanya `CUSTOMER_PU`; kosong = pemasok asli tim). */
+  supplierId?: PuSupplierId | null;
+  /** Head of Powertrain free agent (hanya `IN_HOUSE`; kosong = dipilihkan otomatis). */
+  headOfPowertrainId?: string | null;
+}
+
 export interface PowertrainActionResult {
   ok: boolean;
   message: string;
@@ -238,9 +247,22 @@ export function normalizePuSupplier(raw: string | null | undefined, team: TeamDb
   return isPuSupplierId(raw) ? raw : resolveDefaultPuSupplierId(team);
 }
 
-/** Level fasilitas Powertrain & Dyno Centre bawaan tim (Works Lvl 1, Customer belum dibuka Lvl 0). */
+/** Level fasilitas Powertrain & Dyno Centre bawaan tim (Works 2026 sesuai kematangan pabrikan, Customer belum dibuka Lvl 0). */
+const DEFAULT_WORKS_DYNO_LEVEL: Record<string, number> = {
+  MER: 5,
+  FER: 4,
+  RBR: 4,
+  AST: 3,
+  AUD: 3,
+};
+
+/** Pabrikan baru (Tim ke-12 `FACTORY_WORKS`): dyno Lvl 2 + Head of Powertrain free agent bawaan. */
+export const NEW_WORKS_DYNO_LEVEL = 2;
+export const NEW_WORKS_PU_HEAD_ID = 'pt_daniel_kremer';
+
 export function defaultPowertrainFacilityLevel(team: TeamDbEntry): number {
-  return team.puStatus === 'WORKS' ? 1 : 0;
+  if (team.puStatus !== 'WORKS') return 0;
+  return DEFAULT_WORKS_DYNO_LEVEL[team.short] ?? NEW_WORKS_DYNO_LEVEL;
 }
 
 /** Program PU bawaan tim (TASK-02/03): Works = In-House Lvl 1, Customer = sewa 1 musim. */
@@ -252,7 +274,7 @@ export function defaultPowertrainProgramForTeam(team: TeamDbEntry, seasonYear = 
       contract: null,
       pendingMode: null,
       pendingSupplierId: null,
-      headOfPowertrainId: DEFAULT_WORKS_PU_HEADS[team.short] ?? null,
+      headOfPowertrainId: DEFAULT_WORKS_PU_HEADS[team.short] ?? NEW_WORKS_PU_HEAD_ID,
       rd: emptyRd(),
       aduoGrantedSeason: null,
       customerTeamShorts: [],
@@ -444,7 +466,7 @@ export function getPowertrainHead(state: CareerStateV2): PowertrainHeadDbEntry |
 export function getPowertrainHeadEfficiency(state: CareerStateV2): number {
   const head = getPowertrainHead(state);
   if (!head) return 0.8;
-  return clampNum(0.75 + (head.ovr - 60) * 0.006, 0.75, 1.15);
+  return clampNum(0.75 + (head.ovr - 60) * 0.006, 0.75, 1.15) * staffMoraleMultiplier(state, [head.id]);
 }
 
 export function getPowertrainDynoHoursBudget(state: CareerStateV2): number {
@@ -500,6 +522,16 @@ export function getPowertrainPackagingPenaltyPct(state: CareerStateV2): number {
   return getPowertrainFacilityLevel(state) >= 3 ? 0 : PU_PACKAGING_PENALTY_PCT;
 }
 
+/** Baseline PU power % bawaan tim (sudah tercermin di `TeamDbEntry.rating`), agar fisika tidak double-count. */
+export function getBaselinePowertrainPowerPct(team: TeamDbEntry): number {
+  if (team.puStatus === 'CUSTOMER') {
+    return PU_SUPPLIERS[resolveDefaultPuSupplierId(team)].basePowerPct;
+  }
+  const baseLvl = defaultPowertrainFacilityLevel(team);
+  const idx = clampNum(baseLvl, 0, PU_INHOUSE_BASE_POWER_PCT.length - 1);
+  return Number(((PU_INHOUSE_BASE_POWER_PCT[idx] ?? -6) + (baseLvl >= 3 ? PU_SYNERGY_POWER_PCT : 0)).toFixed(3));
+}
+
 export function getPowertrainPhysicsMods(state: CareerStateV2): PowertrainPhysicsMods {
   const pt = ensurePowertrainProgram(state);
   const team = getPlayerTeam(state);
@@ -509,7 +541,7 @@ export function getPowertrainPhysicsMods(state: CareerStateV2): PowertrainPhysic
       ? PU_SUPPLIERS[normalizePuSupplier(pt.contract?.supplierId, team)].label
       : `In-House Powertrain Lv.${lvl}`;
   return {
-    powerDeltaPct: getPowertrainPowerPct(state),
+    powerDeltaPct: Number((getPowertrainPowerPct(state) - getBaselinePowertrainPowerPct(team)).toFixed(3)),
     fuelBurnMult: getPowertrainFuelBurnMult(state),
     packagingPenaltyPct: getPowertrainPackagingPenaltyPct(state),
     thermalWearMult: getPowertrainThermalWearMult(state),
@@ -598,6 +630,111 @@ export function applyPowertrainInitialAccounting(state: CareerStateV2): void {
   syncPowertrainPhysicsFromState(state);
 }
 
+// ===== Pilihan PU di New Career Wizard =====
+/** Biaya tanda tangan staf/pembalap awal karier: 5% gaji semusim (gaji penuh tetap lewat payroll bulanan). */
+export const SETUP_SIGNING_FEE_SHARE = 0.05;
+export function setupSigningFeeUsd(salaryM: number): number {
+  return Math.round(Math.max(0.05, salaryM * SETUP_SIGNING_FEE_SHARE) * 1e6);
+}
+
+/** FIA entry fee dasar musim pertama (tanpa poin musim lalu). */
+export const FIA_BASE_ENTRY_FEE_USD = 680_000;
+
+/** Head of Powertrain yang boleh dipilih saat memulai karier (free agent, OVR tertinggi dulu). */
+export function getSetupPowertrainHeads(): PowertrainHeadDbEntry[] {
+  return POWERTRAIN_HEADS_DATABASE.filter((h) => h.currentTeamShort === null).sort((a, b) => b.ovr - a.ovr);
+}
+
+export interface PowertrainSetupQuote {
+  choice: PowertrainChoice;
+  /** Biaya luar cap yang dipotong dari kas saat karier dimulai. */
+  costUsd: number;
+  /** Selisih tenaga (% poin) terhadap paket bawaan tim. */
+  deltaPct: number;
+  ok: boolean;
+  reason: string;
+}
+
+/**
+ * Hitung biaya & kelayakan pilihan PU awal karier. Tim Works selalu In-House miliknya sendiri;
+ * tim Customer boleh In-House hanya bila kas menutup dyno Lvl 1 + Head of Powertrain + FIA entry.
+ */
+export function quotePowertrainSetup(team: TeamDbEntry, choice?: PowertrainChoice | null): PowertrainSetupQuote {
+  const heads = getSetupPowertrainHeads();
+  const picked = heads.find((h) => h.id === choice?.headOfPowertrainId);
+  if (team.puStatus === 'WORKS') {
+    // Hanya pabrikan baru (Tim ke-12) yang boleh mengganti kepala PU bawaannya di wizard.
+    const isNewWorks = !(team.short in DEFAULT_WORKS_PU_HEADS);
+    const swapped = isNewWorks && picked && picked.id !== NEW_WORKS_PU_HEAD_ID ? picked : null;
+    return {
+      choice: {
+        mode: 'IN_HOUSE',
+        headOfPowertrainId: swapped?.id ?? DEFAULT_WORKS_PU_HEADS[team.short] ?? NEW_WORKS_PU_HEAD_ID,
+      },
+      costUsd: swapped ? setupSigningFeeUsd(swapped.salaryM) : 0,
+      deltaPct: 0,
+      ok: true,
+      reason: '',
+    };
+  }
+  const baseline = getBaselinePowertrainPowerPct(team);
+  if (choice?.mode === 'IN_HOUSE') {
+    const head = picked ?? heads[0];
+    const costUsd = POWERTRAIN_OPEN_COST_USD + (head ? setupSigningFeeUsd(head.salaryM) : 0);
+    const needUsd = costUsd + FIA_BASE_ENTRY_FEE_USD;
+    const ok = !!head && team.startingBalanceUsd >= needUsd;
+    return {
+      choice: { mode: 'IN_HOUSE', headOfPowertrainId: head?.id ?? null },
+      costUsd,
+      deltaPct: Number((PU_INHOUSE_BASE_POWER_PCT[1] - baseline).toFixed(2)),
+      ok,
+      reason: ok ? '' : `Butuh $${(needUsd / 1e6).toFixed(1)}M · kas awal $${(team.startingBalanceUsd / 1e6).toFixed(1)}M`,
+    };
+  }
+  const supplierId = normalizePuSupplier(choice?.supplierId, team);
+  const meta = PU_SUPPLIERS[supplierId];
+  return {
+    choice: { mode: 'CUSTOMER_PU', supplierId },
+    costUsd: Math.round(meta.leaseFeeM * 1e6),
+    deltaPct: Number((meta.basePowerPct - baseline).toFixed(2)),
+    ok: true,
+    reason: '',
+  };
+}
+
+/** Terapkan pilihan PU wizard ke karier baru (program, level dyno, biaya luar cap). `null` = bawaan tim. */
+export function applyPowertrainSetup(state: CareerStateV2, team: TeamDbEntry, choice?: PowertrainChoice | null): void {
+  const quoted = quotePowertrainSetup(team, choice);
+  const quote = quoted.ok ? quoted : quotePowertrainSetup(team, null);
+  const program = defaultPowertrainProgramForTeam(team, state.seasonYear);
+  if (quote.choice.mode === 'IN_HOUSE') {
+    program.mode = 'IN_HOUSE';
+    program.contract = null;
+    program.headOfPowertrainId = quote.choice.headOfPowertrainId ?? program.headOfPowertrainId;
+  } else if (program.contract && quote.choice.supplierId) {
+    program.contract.supplierId = quote.choice.supplierId;
+    program.contract.annualFeeM = PU_SUPPLIERS[quote.choice.supplierId].leaseFeeM;
+  }
+  state.powertrainProgram = program;
+  if (program.mode === 'IN_HOUSE' && quote.costUsd > 0) {
+    const fac = state.facilities.powertrainDyno;
+    const opening = team.puStatus !== 'WORKS';
+    if (opening) {
+      fac.lvl = 1;
+      fac.cond = 100;
+    }
+    recordExpenditure(state, quote.costUsd, 'POWERTRAIN', false);
+    const head = getPowertrainHeadById(program.headOfPowertrainId);
+    announcePowertrain(
+      state,
+      `Powertrain ${state.seasonYear} · ${opening ? 'In-House Division Dibuka' : 'Head of Powertrain Baru'}`,
+      `${opening ? 'Powertrain & Dyno Centre Lvl 1 dibuka. ' : ''}Head of Powertrain: ${head?.fullName ?? '-'} · biaya $${(quote.costUsd / 1e6).toFixed(2)}M di luar Cost Cap FIA.`,
+    );
+  }
+  if (program.headOfPowertrainId && team.puStatus !== 'WORKS') state.staffMorale[program.headOfPowertrainId] ??= 75;
+  applyPowertrainInitialAccounting(state);
+}
+
 /** Buka (Lvl 0 → 1, $35M luar-cap) atau upgrade (Lvl 1 → 5, $8M/level luar-cap) Powertrain & Dyno Centre. */
 export function openOrUpgradePowertrainCentre(state: CareerStateV2): PowertrainActionResult {
   const fac = state.facilities.powertrainDyno;
@@ -659,6 +796,7 @@ export function hirePowertrainHead(state: CareerStateV2, headId: string): Powert
   }
   recordExpenditure(state, cost, 'POWERTRAIN', false);
   pt.headOfPowertrainId = head.id;
+  state.staffMorale[head.id] ??= 75;
   announcePowertrain(
     state,
     `Powertrain ${state.seasonYear} · ${head.fullName} Direkrut sebagai Head of Powertrain`,

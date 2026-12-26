@@ -1,0 +1,31 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./GameMenu.html)",
+      "Read(./CareerPreview.html)",
+      "Read(./career-preview/**)",
+      "Read(./dist/**)",
+      "Read(./src/audio/radio/voices.bin)",
+      "Read(./scratch/**/*.xml)",
+      "Read(./scratch/**/*.bundle.js)",
+      "Read(./scratch/**/*.png)",
+      "Read(./scratch/**/*.jpg)",
+      "Read(./scratch/**/*.webp)",
+      "Read(./scratch/**/tiles/**)",
+      "Read(./scratch/**/*.mjs)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node .claude/hooks/guard-large-read.cjs"
+          }
+        ]
+      }
+    ]
+  }
+}

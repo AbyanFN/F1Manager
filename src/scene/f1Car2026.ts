@@ -1,5 +1,15 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import {
+  createHelmetSpoilerGeometry,
+  createIridiumVisorMaterial,
+  createSculptedHelmetGeometry,
+  createSculptedVisorGeometry,
+  IRIDIUM_VISOR_PRESETS,
+  makeDriverHelmetTexture,
+  paintDriverHelmetCanvas,
+  pickIridiumPreset,
+} from './characterModels';
 import type { CarDamageState, LiveryConfig, SponsorConfig, TyreCompound } from '../types';
 
 const TYRE_COLORS: Record<TyreCompound, number> = {
@@ -15,7 +25,8 @@ export interface F1Car2026Rig {
   setTyreCompound: (compound: TyreCompound) => void;
   setAeroOpen: (frontOpen: number, rearOpen?: number) => void;
   setVisualDamage: (damage?: CarDamageState) => void;
-  setLivery: (livery: LiveryConfig) => void;
+  setLivery: (livery: LiveryConfig, driverCode?: string) => void;
+  setDriverHelmet?: (code: string, livery: LiveryConfig) => void;
   setSponsors: (sponsors: SponsorConfig) => void;
   updateMotion: (
     speedKmh: number,
@@ -24,6 +35,7 @@ export interface F1Car2026Rig {
     steerAngle?: number,
     bodyRoll?: number,
     bodyPitch?: number,
+    rainLight?: boolean,
   ) => void;
 }
 
@@ -90,6 +102,7 @@ function createDecalMaterial(
 
 // ---- Shared Lightweight Geometries & Textures across ALL 22 Cars (huge mobile GPU memory savings!)
 let sharedCache: ReturnType<typeof buildSharedCarAssets> | null = null;
+let nextCarHelmetSlot = 0;
 
 function makeShadowTexture() {
   const c = document.createElement('canvas');
@@ -102,72 +115,6 @@ function makeShadowTexture() {
   g.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 64, 128);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-/**
- * Viral F1 parody-style (YouTube / TikTok) expressive chibi visor texture:
- * sleek dark tinted glass + focused expressive cartoon eyes + crisp white specular shine!
- */
-function makeChibiVisorTexture() {
-  const c = document.createElement('canvas');
-  c.width = 128;
-  c.height = 64;
-  const ctx = c.getContext('2d')!;
-  // Glossy dark iridescent visor base
-  const bg = ctx.createLinearGradient(0, 0, 0, 64);
-  bg.addColorStop(0, '#09111f');
-  bg.addColorStop(0.5, '#132644');
-  bg.addColorStop(1, '#070b14');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, 128, 64);
-
-  // Cute focused parody chibi eyes peeking inside the visor
-  for (const ex of [42, 86]) {
-    // Eye white
-    ctx.fillStyle = '#f8fafc';
-    ctx.beginPath();
-    ctx.ellipse(ex, 36, 11, 12, 0, 0, Math.PI * 2);
-    ctx.fill();
-    // Determined dark pupil
-    ctx.fillStyle = '#0f172a';
-    ctx.beginPath();
-    ctx.ellipse(ex, 37, 6.2, 7.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-    // Cute anime specular sparkle dots
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.arc(ex - 2.6, 33, 2.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(ex + 2.2, 40, 1.3, 0, Math.PI * 2);
-    ctx.fill();
-    // Determined angled racing brow over eye
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    if (ex < 64) {
-      ctx.moveTo(ex - 12, 23);
-      ctx.lineTo(ex + 11, 27);
-    } else {
-      ctx.moveTo(ex + 12, 23);
-      ctx.lineTo(ex - 11, 27);
-    }
-    ctx.stroke();
-  }
-
-  // Diagonal glass visor reflection streak
-  ctx.fillStyle = 'rgba(186, 230, 253, 0.24)';
-  ctx.beginPath();
-  ctx.moveTo(14, 0);
-  ctx.lineTo(36, 0);
-  ctx.lineTo(22, 64);
-  ctx.lineTo(0, 64);
-  ctx.closePath();
-  ctx.fill();
-
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
@@ -186,8 +133,10 @@ function buildSharedCarAssets() {
   const ringGeo = new THREE.TorusGeometry(0.255, 0.022, 6, 18);
   ringGeo.rotateY(Math.PI / 2);
 
-  // Curved visor cylinder arc wrapping front of chibi helmet
-  const visorArcGeo = new THREE.CylinderGeometry(0.218, 0.218, 0.125, 14, 1, true, -0.82, 1.64);
+  // Sculpted full-face F1 helmet + curved wrap-around iridium visor + ducktail spoiler
+  const helmetShellGeo = createSculptedHelmetGeometry(0.205, 'driver');
+  const helmetSpoilerGeo = createHelmetSpoilerGeometry(0.205);
+  const visorArcGeo = createSculptedVisorGeometry(0.205, 'driver');
 
   const shadowGeo = new THREE.PlaneGeometry(2.35, 5.15);
   shadowGeo.rotateX(-Math.PI / 2);
@@ -246,8 +195,6 @@ function buildSharedCarAssets() {
   const armGeo = new THREE.BoxGeometry(0.068, 0.068, 0.19);
   const haloRingGeo = new THREE.TorusGeometry(0.28, 0.027, 6, 16, Math.PI);
   const haloPillarGeo = new THREE.BoxGeometry(0.035, 0.16, 0.2);
-  const helmetStripeGeo = new THREE.BoxGeometry(0.068, 0.036, 0.34);
-  const visorBrowGeo = new THREE.CylinderGeometry(0.222, 0.222, 0.028, 14, 1, true, -0.78, 1.56);
   const fwEndplateGeo = new THREE.BoxGeometry(0.034, 0.24, 0.45);
   const fwDiveplaneGeo = new THREE.BoxGeometry(0.06, 0.02, 0.26);
   const rearPillarGeo = new THREE.BoxGeometry(0.055, 0.56, 0.2);
@@ -297,10 +244,6 @@ function buildSharedCarAssets() {
     placeGeo(intakeGeo, 0.48, 0.32, 0.72),
     placeGeo(airboxIntakeGeo, 0, 0.72, 0.18),
     placeGeo(cockpitWellGeo, 0, 0.54, 0.36),
-  ]);
-  const helmetSecondaryGeo = mergePlaced([
-    placeGeo(helmetStripeGeo, 0, 0.195, -0.01),
-    placeGeo(visorBrowGeo, 0, 0.082, 0.01),
   ]);
   const fwEndplatesGeo = mergePlaced([
     placeGeo(fwEndplateGeo, -0.85, 0.05, 0, 0, 0, 0.1),
@@ -366,7 +309,7 @@ function buildSharedCarAssets() {
     sidepodGeo, sidepodLipGeo, sidepodTopGeo, intakeGeo, mirrorStalkGeo, mirrorPodGeo,
     airboxGeo, airboxIntakeGeo, tcamPillarGeo, engineCoverGeo, sharkFinGeo,
     cockpitWellGeo, torsoGeo, hansGeo, armGeo, haloRingGeo, haloPillarGeo,
-    helmetStripeGeo, visorBrowGeo, fwEndplateGeo, fwDiveplaneGeo,
+    fwEndplateGeo, fwDiveplaneGeo,
     rearPillarGeo, beamWingGeo, rearMainGeo, rwEndplateGeo, rwTrimGeo, spokeGeo,
   ]) {
     tmp.dispose();
@@ -381,7 +324,7 @@ function buildSharedCarAssets() {
       polygonOffset: true,
       polygonOffsetFactor: -1,
     }),
-    chibiVisorMat: new THREE.MeshBasicMaterial({ map: makeChibiVisorTexture(), side: THREE.DoubleSide }),
+    iridiumVisorMats: IRIDIUM_VISOR_PRESETS.map((p) => createIridiumVisorMaterial(p)),
     carbonMat: new THREE.MeshPhongMaterial({ color: 0x1b202b, specular: 0x2a3345, shininess: 22 }),
     darkIntakeMat: new THREE.MeshBasicMaterial({ color: 0x06080d }),
     tyreMat: new THREE.MeshLambertMaterial({ color: 0x16181e }),
@@ -395,9 +338,8 @@ function buildSharedCarAssets() {
     chassisAccentGeo,
     chassisDarkGeo,
     tcamBarGeo: new THREE.BoxGeometry(0.28, 0.035, 0.055),
-    helmetShellGeo: new THREE.SphereGeometry(0.21, 16, 14),
-    helmetSecondaryGeo,
-    helmetSpoilerGeo: new THREE.BoxGeometry(0.18, 0.04, 0.1),
+    helmetShellGeo,
+    helmetSpoilerGeo,
     visorArcGeo,
     steeringWheelGeo: new THREE.BoxGeometry(0.22, 0.11, 0.03),
     wheelDisplayGeo: new THREE.BoxGeometry(0.085, 0.042, 0.035),
@@ -435,6 +377,7 @@ function getShared() {
  */
 export function createF1Car2026(): F1Car2026Rig {
   const S = getShared();
+  const carSlot = nextCarHelmetSlot++;
   const root = new THREE.Group();
 
   // Lightweight ground contact shadow quad (huge visual grounding with zero real shadow-map cost!)
@@ -464,30 +407,50 @@ export function createF1Car2026(): F1Car2026Rig {
   tcamBar.position.set(0, 0.96, -0.12);
   chassisPivot.add(tcamBar);
 
-  // Expressive Viral-Parody Chibi Helmet Head (oversized round glossy dome + animated cartoon eyes visor!)
+  // Stylized sculpted full-face F1 helmet + glossy iridium visor (unique per car/driver!)
   const driverGroup = new THREE.Group();
   driverGroup.position.set(0, 0.54, 0.32);
 
   const chibiHead = new THREE.Group();
-  chibiHead.position.set(0, 0.24, 0.0);
+  chibiHead.position.set(0, 0.235, -0.01);
 
-  const helmetShell = new THREE.Mesh(S.helmetShellGeo, accentMat);
-  helmetShell.scale.set(1.03, 0.97, 1.06);
-  chibiHead.add(helmetShell);
+  const helmetTexObj = makeDriverHelmetTexture({
+    seed: `car|${carSlot}`,
+    primary: '#161c28',
+    secondary: '#e10600',
+    accent: '#00d2ff',
+  });
+  const helmetMat = new THREE.MeshPhongMaterial({
+    map: helmetTexObj.texture,
+    specular: 0xffffff,
+    shininess: 120,
+  });
 
-  // Merged helmet stripe + sponsor brow strip above visor
-  chibiHead.add(new THREE.Mesh(S.helmetSecondaryGeo, secondaryMat));
-
-  // Tiny rear helmet aero spoiler
+  const helmetShell = new THREE.Mesh(S.helmetShellGeo, helmetMat);
   const helmetSpoiler = new THREE.Mesh(S.helmetSpoilerGeo, primaryMat);
-  helmetSpoiler.position.set(0, 0.05, -0.19);
-  helmetSpoiler.rotation.x = 0.25;
-  chibiHead.add(helmetSpoiler);
+  const visorMesh = new THREE.Mesh(
+    S.visorArcGeo,
+    S.iridiumVisorMats[carSlot % S.iridiumVisorMats.length],
+  );
+  chibiHead.add(helmetShell, helmetSpoiler, visorMesh);
 
-  // Curved expressive visor with focused cartoon eyes peeking through!
-  const visorMesh = new THREE.Mesh(S.visorArcGeo, S.chibiVisorMat);
-  visorMesh.position.set(0, 0.01, 0.01);
-  chibiHead.add(visorMesh);
+  const applyCarHelmet = (livery: LiveryConfig, driverCode?: string) => {
+    const seed = driverCode
+      ? `${driverCode}|${livery.primary}`
+      : `${livery.primary}|${livery.secondary}|${livery.accent}|slot${carSlot % 2}`;
+    if (helmetTexObj.ctx) {
+      paintDriverHelmetCanvas(helmetTexObj.ctx, {
+        seed,
+        primary: livery.primary,
+        secondary: livery.secondary,
+        accent: livery.accent,
+        code: driverCode,
+      });
+      helmetTexObj.texture.needsUpdate = true;
+    }
+    const preset = pickIridiumPreset(seed);
+    visorMesh.material = S.iridiumVisorMats[IRIDIUM_VISOR_PRESETS.indexOf(preset)];
+  };
 
   driverGroup.add(chibiHead);
 
@@ -625,6 +588,7 @@ export function createF1Car2026(): F1Car2026Rig {
   noseDecal.update('APEX', '#ffffff');
 
   let blinkTimer = 0;
+  let ledClock = 0; // rear FIA light: independent of the chibi head-bob timer
   let brakeHeat = 0;
   const brakeColdCol = new THREE.Color(0x262932);
   const brakeHotCol = new THREE.Color(0xff4d00);
@@ -678,13 +642,17 @@ export function createF1Car2026(): F1Car2026Rig {
         rearWingGroup.rotation.z = rwBroken ? -0.11 : 0;
       }
     },
-    setLivery(livery: LiveryConfig) {
-      const key = `${livery.primary}|${livery.secondary}|${livery.accent}`;
+    setLivery(livery: LiveryConfig, driverCode?: string) {
+      const key = `${livery.primary}|${livery.secondary}|${livery.accent}|${driverCode ?? ''}`;
       if (key === lastLiveryKey) return;
       lastLiveryKey = key;
       primaryMat.color.set(livery.primary);
       secondaryMat.color.set(livery.secondary);
       accentMat.color.set(livery.accent);
+      applyCarHelmet(livery, driverCode);
+    },
+    setDriverHelmet(code: string, livery: LiveryConfig) {
+      applyCarHelmet(livery, code);
     },
     setSponsors(sponsors: SponsorConfig) {
       const key = `${sponsors.sidepodText}|${sponsors.rearWingText}|${sponsors.noseText}|${sponsors.textColor}`;
@@ -701,6 +669,7 @@ export function createF1Car2026(): F1Car2026Rig {
       steerAngle = 0,
       bodyRoll = 0,
       bodyPitch = 0,
+      rainLight = false,
     ) {
       const angularVel = (speedKmh / 3.6 / 0.335) * dt;
       for (const w of wheels) {
@@ -735,7 +704,10 @@ export function createF1Car2026(): F1Car2026Rig {
       chibiHead.rotation.z = THREE.MathUtils.lerp(chibiHead.rotation.z, targetHeadZ, smoothRate);
       chibiHead.rotation.x = THREE.MathUtils.lerp(chibiHead.rotation.x, targetHeadX, smoothRate);
 
-      const wantLedHex = harvesting ? (Math.sin(blinkTimer) > 0 ? 0xff2200 : 0x330500) : 0x220404;
+      // Rear FIA light: fast 4 Hz flash while harvesting / lifting, slower 2 Hz flash in the wet, else dim
+      ledClock = (ledClock + dt) % 1;
+      const flashHz = harvesting ? 4 : rainLight ? 2 : 0;
+      const wantLedHex = flashHz > 0 ? ((ledClock * flashHz) % 1 < 0.5 ? 0xff2200 : 0x330500) : 0x220404;
       if (wantLedHex !== lastLedHex) {
         lastLedHex = wantLedHex;
         (ersLed.material as THREE.MeshBasicMaterial).color.setHex(wantLedHex);

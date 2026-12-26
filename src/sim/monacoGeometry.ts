@@ -22,8 +22,74 @@ export interface MonacoTrackProfile {
   isStraightAt: (t: number) => boolean;
 }
 
+/** Fast zero-allocation centripetal arc-length table matching THREE.CatmullRomCurve3.getLengths(divisions). */
+function precomputeCentripetalArcLengths(curve: THREE.CatmullRomCurve3, divisions: number): number[] {
+  const pts = curve.points;
+  const n = pts.length;
+  const poly = new Float64Array(n * 9);
+  const ready = new Uint8Array(n);
+  const build = (s: number) => {
+    const p0 = pts[(s - 1 + n) % n];
+    const p1 = pts[s];
+    const p2 = pts[(s + 1) % n];
+    const p3 = pts[(s + 2) % n];
+    let dt0 = Math.pow(p0.distanceToSquared(p1), 0.25);
+    let dt1 = Math.pow(p1.distanceToSquared(p2), 0.25);
+    let dt2 = Math.pow(p2.distanceToSquared(p3), 0.25);
+    if (dt1 < 1e-4) dt1 = 1;
+    if (dt0 < 1e-4) dt0 = dt1;
+    if (dt2 < 1e-4) dt2 = dt1;
+    const o = s * 9;
+    const t1x = ((p1.x - p0.x) / dt0 - (p2.x - p0.x) / (dt0 + dt1) + (p2.x - p1.x) / dt1) * dt1;
+    const t2x = ((p2.x - p1.x) / dt1 - (p3.x - p1.x) / (dt1 + dt2) + (p3.x - p2.x) / dt2) * dt1;
+    poly[o] = t1x;
+    poly[o + 1] = -3 * p1.x + 3 * p2.x - 2 * t1x - t2x;
+    poly[o + 2] = 2 * p1.x - 2 * p2.x + t1x + t2x;
+    const t1y = ((p1.y - p0.y) / dt0 - (p2.y - p0.y) / (dt0 + dt1) + (p2.y - p1.y) / dt1) * dt1;
+    const t2y = ((p2.y - p1.y) / dt1 - (p3.y - p1.y) / (dt1 + dt2) + (p3.y - p2.y) / dt2) * dt1;
+    poly[o + 3] = t1y;
+    poly[o + 4] = -3 * p1.y + 3 * p2.y - 2 * t1y - t2y;
+    poly[o + 5] = 2 * p1.y - 2 * p2.y + t1y + t2y;
+    const t1z = ((p1.z - p0.z) / dt0 - (p2.z - p0.z) / (dt0 + dt1) + (p2.z - p1.z) / dt1) * dt1;
+    const t2z = ((p2.z - p1.z) / dt1 - (p3.z - p1.z) / (dt1 + dt2) + (p3.z - p2.z) / dt2) * dt1;
+    poly[o + 6] = t1z;
+    poly[o + 7] = -3 * p1.z + 3 * p2.z - 2 * t1z - t2z;
+    poly[o + 8] = 2 * p1.z - 2 * p2.z + t1z + t2z;
+    ready[s] = 1;
+  };
+  const lengths = new Array<number>(divisions + 1);
+  lengths[0] = 0;
+  let px = pts[0].x;
+  let py = pts[0].y;
+  let pz = pts[0].z;
+  let sum = 0;
+  for (let d = 1; d <= divisions; d++) {
+    const p = (n * d) / divisions;
+    const whole = Math.floor(p);
+    const w = p - whole;
+    const s = whole % n;
+    if (ready[s] === 0) build(s);
+    const w2 = w * w;
+    const w3 = w2 * w;
+    const c = pts[s];
+    const o = s * 9;
+    const x = c.x + poly[o] * w + poly[o + 1] * w2 + poly[o + 2] * w3;
+    const y = c.y + poly[o + 3] * w + poly[o + 4] * w2 + poly[o + 5] * w3;
+    const z = c.z + poly[o + 6] * w + poly[o + 7] * w2 + poly[o + 8] * w3;
+    sum += Math.hypot(x - px, y - py, z - pz);
+    lengths[d] = sum;
+    px = x;
+    py = y;
+    pz = z;
+  }
+  return lengths;
+}
+
+let cachedMonacoProfile: MonacoTrackProfile | null = null;
+
 /** Monaco GP route from OSM relation 148194, scaled to 3337 m. */
 export function buildMonacoTrackProfile(): MonacoTrackProfile {
+  if (cachedMonacoProfile) return cachedMonacoProfile;
   const controlPoints = [
     new THREE.Vector3(-255.97, 4.50, 302.44), new THREE.Vector3(-257.44, 4.50, 298.75), new THREE.Vector3(-258.65, 4.50, 294.97),
     new THREE.Vector3(-259.78, 4.50, 291.17), new THREE.Vector3(-260.92, 4.50, 287.37), new THREE.Vector3(-261.99, 4.50, 283.56),
@@ -308,7 +374,7 @@ export function buildMonacoTrackProfile(): MonacoTrackProfile {
   ];
   const curve = new THREE.CatmullRomCurve3(controlPoints, true, 'centripetal');
   curve.arcLengthDivisions = 2400;
-  curve.updateArcLengths();
+  (curve as unknown as { cacheArcLengths: number[] }).cacheArcLengths = precomputeCentripetalArcLengths(curve, 2400);
   const length = curve.getLength();
 
   const curvatureProfile = new Float32Array([
@@ -489,7 +555,7 @@ export function buildMonacoTrackProfile(): MonacoTrackProfile {
     return arr[i0] + (arr[i1] - arr[i0]) * frac;
   };
 
-  return {
+  cachedMonacoProfile = {
     curve,
     length,
     halfWidth: MONACO_HALF_WIDTH,
@@ -504,4 +570,5 @@ export function buildMonacoTrackProfile(): MonacoTrackProfile {
     getHalfWidthAt: (t) => sampleBin(halfWidthProfile, t),
     isStraightAt: (t) => Math.abs(sampleBin(curvatureProfile, t)) < 0.04,
   };
+  return cachedMonacoProfile;
 }

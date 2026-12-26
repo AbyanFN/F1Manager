@@ -9,8 +9,10 @@ import type { BahrainTrack, BroadcastCam } from './bahrainTrack';
 import {
   DEFAULT_GARAGE_TEAMS,
   DEFAULT_TEAM_COLORS,
+  GARAGE_BAY_SPAN_M,
   type TrackFrame,
   buildRibbonGeometry,
+  buildTeamGarageBays,
   buildWobbleDiscGeometry,
   createGrandstand,
   createTrackClearanceHelper,
@@ -23,9 +25,10 @@ import {
   makeGroundTexture,
   makeKerbTexture,
   makeRunoffTexture,
-  makeTeamSignTexture,
   sampleTrackFrame,
   validateIndexedGeometries,
+  makePitFloorProfile,
+  drapeAlongPitRoad,
 } from './trackShared';
 
 /**
@@ -37,7 +40,7 @@ import {
  * Verified against Esri World Imagery z16/z18/z19 satellite overlays:
  *  - Variable asphalt width (12.0-14.0 m) via `getHalfWidthAt(t)` and signature Belgian red-and-yellow
  *    kerbs + Raidillon / Bus Stop red-yellow striped runoff tarmac.
- *  - RIGHT-hand (+1) F1 Pit Lane (`entryT 0.010`, `exitT 0.122`, `fastLaneOffset +14.5`,
+ *  - RIGHT-hand (+1) F1 Pit Lane (`entryT 0.010`, `exitT 0.1113`, `fastLaneOffset +14.5`,
  *    `boxLaneOffset +19.5`, OSM way 323851541) & "Stand F1" pit/paddock complex (306 m x 30 m,
  *    centred at t = 0.0651, front facade at +23.2 m, OSM way 77352246).
  *  - Iconic landmarks: Stand F1 white pit complex with 4 skylight bridge towers & Race Control block,
@@ -61,7 +64,7 @@ const SF_T = 0.06;
 // Verified on OSM way 323851541, Stand F1 way 77352246 & Esri z19 measure-sat.ps1:
 // pit wall +11.2 m, fast lane +14.5 m, box lane +19.5 m, Stand F1 front facade +23.2 m
 const PIT_LANE_START_T = 0.010;
-const PIT_LANE_END_T = 0.122;
+const PIT_LANE_END_T = 0.1113; // rejoins on the exit of La Source (pulled in 75 m for the 34 s pit-road limit)
 const PIT_WALL_START_T = 0.036;
 const PIT_WALL_END_T = 0.092;
 const PIT_INNER_LAT = 11.2;
@@ -69,6 +72,7 @@ const PIT_FAST_LAT = 14.5;
 const PIT_BOX_LAT = 19.5;
 const PIT_OUTER_LAT = 24.4;
 const inPitLaneZone = (t: number) => t >= PIT_LANE_START_T && t <= PIT_LANE_END_T;
+const PIT_SHOULDER_M = 5;
 const inPitWallZone = (t: number) => t >= PIT_WALL_START_T && t <= PIT_WALL_END_T;
 
 /** Helper to build a closed 3D extruded wall along a curve range (grounded cleanly to terrain). */
@@ -478,7 +482,7 @@ export function createSpaTrack(): BahrainTrack {
   gantry.position.set(sfFrame.pos.x, sfFrame.pos.y, sfFrame.pos.z);
   gantry.rotation.y = Math.atan2(sfFrame.tan.x, sfFrame.tan.z);
   const gLeftX = sfHW + KERB_WIDTH + 4.4; // +12.8 m LEFT (well outside kerb & apron!)
-  const gRightX = -(PIT_OUTER_LAT + 0.6); // -23.6 m RIGHT (anchored cleanly at Stand F1 facade, outside pit boxes!)
+  const gRightX = -(PIT_INNER_LAT - 0.6); // against the pit wall, so no leg stands in front of a garage
   const gSpan = gLeftX - gRightX;
   const gMidX = (gLeftX + gRightX) * 0.5;
   const gPostH = 15.0;
@@ -513,7 +517,7 @@ export function createSpaTrack(): BahrainTrack {
   group.add(gantry);
 
   // ---- RIGHT-SIDE (+1) F1 PIT LANE, SOLID 3D PIT WALL & LANDMARK 1: "STAND F1" (OSM 77352246)
-  // Smoothly taper outer pit width at entry (0.010..0.036) & exit through La Source (0.092..0.122) so no ribbon folds!
+  // Smoothly taper outer pit width at entry (0.010..0.036) & exit through La Source (0.092..PIT_LANE_END_T) so no ribbon folds!
   const pitOuterWidthAt = (t: number): number => {
     if (t < PIT_WALL_START_T) {
       const u = THREE.MathUtils.clamp((t - PIT_LANE_START_T) / (PIT_WALL_START_T - PIT_LANE_START_T), 0, 1);
@@ -526,7 +530,7 @@ export function createSpaTrack(): BahrainTrack {
     return PIT_OUTER_LAT + 2.0; // Clean paved pit apron right up to Stand F1 front facade (+25 m)
   };
   const pitGeo = buildRibbonGeometry(curve, {
-    samples: frames360.length,
+    samples: frames900.length, // 19 m chords cut the corners at the pit entry and left the car on grass
     lengthM: length,
     uvLenM: 18,
     latLeft: (t) => hwAt(t) - 0.12,
@@ -534,12 +538,31 @@ export function createSpaTrack(): BahrainTrack {
     yLeft: () => 0.03,
     yRight: () => 0.03,
     skip: (t) => !inPitLaneZone(t),
-    frames: frames360,
+    frames: frames900,
   });
   const pitMesh = new THREE.Mesh(pitGeo, pitAsphaltMat);
   pitMesh.name = 'spa_pit_lane';
   group.add(pitMesh);
 
+  // Grounded shoulder along the outer pit edge (the main-track skirts stop at the pit zone)
+  const pitShoulderGeo = buildRibbonGeometry(curve, {
+    samples: frames900.length,
+    lengthM: length,
+    uvLenM: 36,
+    latLeft: (t) => pitOuterWidthAt(t) - 0.2,
+    latRight: (t) => pitOuterWidthAt(t) + PIT_SHOULDER_M,
+    yLeft: () => 0.0,
+    yRight: (t) => {
+      const f = frames900[Math.floor(t * frames900.length) % frames900.length];
+      const lat = pitOuterWidthAt(t) + PIT_SHOULDER_M;
+      return Math.min(-1.2, fastTerrainY(f.pos.x + f.right.x * lat, f.pos.z + f.right.z * lat) - 0.6 - f.pos.y);
+    },
+    skip: (t) => !inPitLaneZone(t) || inPitWallZone(t),
+    frames: frames900,
+  });
+  const pitShoulder = new THREE.Mesh(pitShoulderGeo, skirtMat);
+  pitShoulder.name = 'spa_pit_shoulder';
+  group.add(pitShoulder);
   // Solid 3D Pit Wall at PIT_INNER_LAT (+11.2 m)
   const pitWallGeo = buildSolidWallGeometry(frames360, PIT_INNER_LAT, 0.36, 1.15, 5.0, inPitWallZone);
   group.add(new THREE.Mesh(pitWallGeo, concreteMat));
@@ -583,8 +606,18 @@ export function createSpaTrack(): BahrainTrack {
   // Local +X = LEFT (-right, toward F1 Pit Straight!), -X = RIGHT (+right, toward infield paddock!)
   const f1Plinth = new THREE.Mesh(new THREE.BoxGeometry(standF1Depth + 1.0, 18, standF1Len + 2), darkConcreteMat);
   f1Plinth.position.set(-0.5, -8.8, 0);
-  const f1Lower = new THREE.Mesh(new THREE.BoxGeometry(standF1Depth, 5.8, standF1Len), concreteMat);
-  f1Lower.position.set(0, 2.9, 0);
+  // Ground floor set back behind real V4-02 recessed garage bays; upper glass floors stay full depth.
+  const BAY_FACADE_X = standF1Depth * 0.5; // 12.0 local => lat +24.8 m
+  const BAY_DEPTH = 7.2;
+  const BAY_HEIGHT = 4.0;
+  const WALL_HEIGHT = 5.8;
+  const GARAGE_FACADE_LAT = standF1FrontLat; // 24.8 m
+  const lowerBackFrontX = BAY_FACADE_X - BAY_DEPTH - 0.15;
+  const f1Lower = new THREE.Mesh(
+    new THREE.BoxGeometry(lowerBackFrontX + BAY_FACADE_X, WALL_HEIGHT, standF1Len),
+    concreteMat,
+  );
+  f1Lower.position.set((lowerBackFrontX - BAY_FACADE_X) * 0.5, WALL_HEIGHT * 0.5, 0);
   const f1Glass = new THREE.Mesh(new THREE.BoxGeometry(standF1Depth + 0.4, 6.2, standF1Len - 10), glassMat);
   f1Glass.position.set(0, 8.9, 0);
   const f1Roof = new THREE.Mesh(new THREE.BoxGeometry(standF1Depth + 2.4, 1.4, standF1Len + 2), roofWhiteMat);
@@ -617,6 +650,17 @@ export function createSpaTrack(): BahrainTrack {
   f1Sign.position.set(standF1Depth * 0.5 + 1.6, 16.0, 12);
   standF1Group.add(f1Sign);
 
+  // The pit road is not level: floors, walls and roof lines follow it so every garage door meets its pit box
+  const pitFloorY = makePitFloorProfile(
+    curve,
+    standF1Group.position,
+    standF1Group.rotation.y,
+    GARAGE_FACADE_LAT,
+    standF1T - (standF1Len * 0.5 + 15) / length,
+    standF1T + (standF1Len * 0.5 + 15) / length,
+  );
+  drapeAlongPitRoad(standF1Group.children, standF1Group, pitFloorY);
+
   // Paved F1 Paddock terrace behind Stand F1 (-X local, strictly inside infield triangle!)
   const padSlab = new THREE.Mesh(new THREE.BoxGeometry(44, 16, 210), paddockConcreteMat);
   padSlab.position.set(-34, -8.1, -24);
@@ -640,30 +684,29 @@ export function createSpaTrack(): BahrainTrack {
   }
   group.add(standF1Group);
 
-  // 11 Illuminated Team Garage Bays & Overhead Signs aligned to `teamBoxes` at +24.7 m Stand F1 front facade!
+  // Shared V4-02 garage bay row aligned to `teamBoxes` at the +24.8 m Stand F1 front facade
+  const bayZ: number[] = [];
   DEFAULT_GARAGE_TEAMS.forEach((tm) => {
-    const bt = teamBoxes[tm.code];
-    const bf = sampleTrackFrame(curve, bt);
-    const gBay = new THREE.Group();
-    gBay.name = `spa_garage_${tm.code}`;
-    gBay.position.set(bf.pos.x + bf.right.x * 24.7, bf.pos.y, bf.pos.z + bf.right.z * 24.7);
-    gBay.rotation.y = Math.atan2(bf.tan.x, bf.tan.z);
-    const opening = new THREE.Mesh(new THREE.BoxGeometry(0.65, 3.1, 10.6), garageDarkMat);
-    opening.position.set(-0.05, 1.55, 0);
-    const colorMat = new THREE.MeshBasicMaterial({ color: tm.color });
-    const frameL = new THREE.Mesh(new THREE.BoxGeometry(0.75, 3.3, 0.45), colorMat);
-    frameL.position.set(0, 1.65, -5.5);
-    const frameR = frameL.clone();
-    frameR.position.z = 5.5;
-    const frameTop = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.34, 11.5), colorMat);
-    frameTop.position.set(0, 3.25, 0);
-    const signTex = makeTeamSignTexture(tm.code, tm.fullName, tm.color);
-    const sign = new THREE.Mesh(new THREE.PlaneGeometry(11.2, 2.0), new THREE.MeshBasicMaterial({ map: signTex }));
-    sign.rotation.y = Math.PI / 2;
-    sign.position.set(0.42, 4.55, 0);
-    gBay.add(opening, frameL, frameR, frameTop, sign);
-    group.add(gBay);
+    bayZ.push((teamBoxes[tm.code] - standF1T) * length);
   });
+  const garageRow = buildTeamGarageBays({
+    teams: DEFAULT_GARAGE_TEAMS,
+    bayZ,
+    bayWidth: 15.4,
+    bayDepth: BAY_DEPTH,
+    bayHeight: BAY_HEIGHT,
+    wallHeight: WALL_HEIGHT,
+    rowMinZ: -standF1Len * 0.5,
+    rowMaxZ: standF1Len * 0.5,
+    boxLaneDistance: GARAGE_FACADE_LAT - PIT_BOX_LAT,
+    floorY: pitFloorY,
+    stallSpanM: GARAGE_BAY_SPAN_M,
+    nameplateWidth: 19.0,
+    facadeColor: 0xd8dee6,
+    namePrefix: 'spa_pit',
+  });
+  garageRow.position.x = BAY_FACADE_X - 0.18;
+  standF1Group.add(garageRow);
 
   // ---- LANDMARK 2: TRIBUNE RAIDILLON (NEW 2022 GOLD 3 COVERED GRANDSTAND, OSM 1134053908, 130 m!)
   {
@@ -1119,6 +1162,17 @@ export function createSpaTrack(): BahrainTrack {
       exitT: PIT_LANE_END_T,
       fastLaneOffset: PIT_FAST_LAT,
       boxLaneOffset: PIT_BOX_LAT,
+      // 453 m between the lines: ~451 m is an estimate (Pitbrain), not an official figure
+      speedLimitStartT: 0.02742,
+      speedLimitEndT: 0.09209,
+      garageBayOffset: GARAGE_FACADE_LAT + 0.8,
+      garageBaySpanM: GARAGE_BAY_SPAN_M,
+      laneStartT: PIT_LANE_START_T,
+      laneEndT: PIT_LANE_END_T,
+      pitInnerLat: PIT_INNER_LAT,
+      pitOuterLat: PIT_OUTER_LAT,
+      pitEdgeLeftAt: (t) => hwAt(t) - 0.12,
+      pitEdgeRightAt: pitOuterWidthAt,
       teamBoxes,
       teamColors: { ...DEFAULT_TEAM_COLORS },
     },

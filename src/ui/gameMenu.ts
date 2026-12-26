@@ -1,7 +1,40 @@
 // @ts-ignore Shared JavaScript UI adapter uses the existing bound project controls.
 import { development, diagram } from '../../career-preview/development.js';
 import '../../career-preview/development.css';
+import { getActiveSaveSlotMeta } from '../sim/saveSlots';
 import { getLocalProfileName } from './startGate';
+import {
+  CUSTOM_PAGES,
+  createSetupUiState,
+  ratingTone,
+  renderBudgetBar,
+  renderCustomNav,
+  renderDriversPage,
+  renderPreSeasonToggle,
+  renderPresetCards,
+  renderStaffPage,
+  renderTeamHero,
+  renderTechnicalSetup,
+  rosterDriverId,
+  type DriverFilter,
+  type DriverSlot,
+  type SetupNames,
+  type StaffFilter,
+  type StaffSlot,
+} from './newCareerSetup';
+import {
+  autoPickDrivers,
+  autoPickStaff,
+  customPresetTeamEntry,
+  defaultRosterOverride,
+  quoteCustomTeamBudget,
+  type CustomTeamBudget,
+  type StaffAutoCriteria,
+} from '../sim/customTeamSetup';
+import { isSimpleHub, simplifyHub, type HubTodo } from './hubSimple';
+import { PART_SHORT, engineStock, facilities, garage, type GarageSpec } from './hubGarage';
+import { face } from './faces';
+import { carMap, crew, racePairs, driverCandidateCard, negotiationCard, rdStrip, staffCandidateCard, wireMarket } from './hubMarket';
 import { contractTerms } from '../sim/negotiationEngine';
 import { ACTIVE_REGULATIONS } from '../config/regulations';
 import { fuelLaps, getPracticeCar, programs } from '../sim/carSetupAndPractice';
@@ -48,6 +81,7 @@ import {
 import { getSponsorById, getSponsorsByTier, type SponsorDbEntry } from '../data/sponsorsDatabase';
 import { getMarketability, personalBacking, sponsorTerms, titleBoost } from '../sim/commercialEngine';
 import {
+  DEFAULT_PLAYER_TEAM_SHORT,
   TEAMS_DATABASE,
   getTeamById,
   teamDisplayName,
@@ -56,6 +90,17 @@ import {
   type TeamLiveryColors,
   type TeamShort,
 } from '../data/teamsDatabase';
+import {
+  deleteSlot,
+  duplicateSlot,
+  ensureSaveSlotsInitialized,
+  exportSlotJson,
+  formatSlotUpdatedAt,
+  importSlotJson,
+  listSaveSlots,
+  type SaveSlotId,
+  type SaveSlotMeta,
+} from '../sim/saveSlots';
 import {
   adjustBoardConfidence,
   boardObjective,
@@ -73,6 +118,7 @@ import {
   ensureRegulationVoting,
   REGULATION_PROPOSAL_LABELS,
   REGULATION_VOTE_MAIL_PREFIX,
+  daysBetweenIso,
   getDaysUntilRace,
   getDriverProgress,
   getCarWeightKg,
@@ -104,7 +150,7 @@ import {
   saveCareerState,
   validateCustomTeamInput,
   CUSTOM_TEAM_PRESETS,
-  CUSTOM_TEAM_PRESET_IDS,
+  claimCareerSlot,
   FACILITY_IDS,
   FACILITY_META,
   PART_TYPES,
@@ -118,6 +164,7 @@ import {
   TRC_MODE_LABELS,
   type CareerStateV2,
   type CustomTeamInput,
+  type InboxEmail,
   type CustomTeamPresetId,
   type FacilityId,
   type MfgSpeed,
@@ -131,11 +178,12 @@ import {
   type TrcSupplyMode,
   type CarWeightBuildChoice,
   type GreyAreaMode,
-  type GreyAreaTier,
   type DriverTargetTier,
   type PitCrewDrillId,
   type PitCrewTemplateId,
   type PitCrewTrainingMode,
+  penaltyPointTotal,
+  syncCashflow,
 } from '../sim/careerState';
 import {
   applyPowertrainThermalWearCredit,
@@ -171,6 +219,8 @@ import {
   signPuCustomerTeam,
   snapshotPuPoolWear,
   powertrainHeadHireCostUsd,
+  quotePowertrainSetup,
+  type PuSupplierId,
   type PuRdAxis,
   type PowertrainMode,
 } from '../sim/powertrainProgram';
@@ -206,6 +256,7 @@ import {
   getCarPuWearPct,
   getCircuitTechnicalProfile,
   getFittedUnits,
+  quoteManufacture,
   getGarageSpares,
   getLeadEngineerRecommendation,
   getLowSpareAlerts,
@@ -238,20 +289,39 @@ import {
   computeGridCarComparison,
 } from '../sim/carDevelopment';
 import {
+  EUREKA_MAIL_PREFIX,
+  FIA_DIRECTIVE_MAIL_PREFIX,
   GREY_AREA_MODE_LABELS,
   GREY_AREA_PROTEST_FEE_USD,
+  GREY_AREA_QUERY_COST_USD,
   GREY_AREA_RUMOR_MAIL_PREFIX,
   GREY_AREA_TIER_META,
   GREY_AREA_WITHDRAW_HEAT_THRESHOLD,
+  approveSecretPrototype,
+  askFiaClarification,
+  clarificationLegalChance,
   ensureGreyAreaState,
-  getGreyAreaProposals,
   getSuspiciousRivals,
+  huntLoophole,
+  huntLoopholeBlock,
+  huntSuccessChance,
+  isGoldenWindow,
   processGreyAreaRaceEnd,
   protestSuspiciousRival,
+  rejectDiscovery,
+  resolveSpyEvent,
+  sendTechnicalQuery,
   setGreyAreaMode,
-  startGreyAreaInnovation,
+  technicalQueryCooldown,
   withdrawGreyAreaInnovation,
+  type GreyAreaSpyChoice,
 } from '../sim/greyAreaInnovation';
+import {
+  REGULATION_LOBBY_MAX_TEAMS,
+  getRegulationLobbyTargets,
+  lobbyRegulationVote,
+  regulationLobbyCostUsd,
+} from '../sim/aiTeamPrincipal';
 import {
   PRE_SEASON_PROGRAMS,
   loadPreSeasonTestingState,
@@ -262,10 +332,25 @@ import {
   type PreSeasonProgram,
 } from '../sim/fastSessionSim';
 import {
+  LAUNCH_CONCEPTS,
+  LAUNCH_CONCEPT_ORDER,
+  PADDOCK_KIND_ICON,
+  applyLaunchConcept,
+  chipsForImpact,
+  dismissPaddockGala,
+  ensurePaddockEvents,
+  formatPaddockCash,
+  isLaunchConceptPending,
+  previewLaunchConcept,
+  resolvePaddockDilemma,
+  type LaunchConceptId,
+} from '../sim/paddockEvents';
+import {
   evaluateWeekendSponsors,
   getAvailableSponsorOffers,
   resolveObligation,
   signSponsorDeal,
+  sponsorDuration,
 } from '../sim/sponsorship';
 import {
   canJoinAcademy,
@@ -288,12 +373,16 @@ import {
   setFp1RookieDuty,
   startScoutDriver,
   startScoutEngineer,
+  renewalTerms, renewContract,
+  activeExitUltimatums, resolveExitUltimatum,
 } from '../sim/recruitment';
 import {
   getDriverEngineerAffinity,
   hireCarEngineer,
   hireRaceEngineer,
   increaseRaceEngineerAffinity,
+  internalPromotionQuote,
+  promoteInternalEngineer,
   resolveStaffBid,
 } from '../sim/staffMarket';
 
@@ -310,7 +399,7 @@ export type HubTab =
   | 'finances'
   | 'standings';
 
-type CarsSub = 'DEV' | 'WAREHOUSE' | 'PU' | 'POWERTRAIN';
+type CarsSub = 'DEV' | 'GREY' | 'WAREHOUSE' | 'PU' | 'POWERTRAIN';
 type DriversSub = 'MY_TEAM' | 'ACADEMY' | 'SCOUTING' | 'TRAINING';
 type StaffSub = 'LEADS' | 'RACE_ENG' | 'MARKET' | 'TRAINING';
 type FinSub = 'LEDGER' | 'SPONSORS';
@@ -343,6 +432,8 @@ export interface GameMenuOptions {
     hasSprint: boolean;
     verSetupPct: number;
     norSetupPct: number;
+    parcFermeReopened?: boolean;
+    setupUnlocked?: boolean;
   };
   onStartOrResumeRace: () => void;
   onReturnToSession: () => void;
@@ -351,16 +442,40 @@ export interface GameMenuOptions {
   onOpenCarLivery: () => void;
   onRoundChanged?: (round: number) => void;
   onOpenSetupTuner?: () => void;
+  /** V4-11: buka Pre-Race Tyre Strategy Planner modal. */
+  onOpenStrategyPlanner?: () => void;
   /** Called whenever off-track state changes in a way that must sync to main.ts (roster, sponsors, crew, pit crew, radio). */
   onSyncCareer?: () => void;
   /** TASK-10: HTML panel alokasi ban FIA & pilihan Fresh/Scrubbed untuk kartu Home. */
   getTyreAllocationHtml?: () => string;
   /** TASK-10: aksi klik panel ban (select / toggle-return / confirm-return / auto-return). */
-  onTyreAllocationAction?: (action: string, carIdx: number, setId: string) => void;
+  onTyreAllocationAction?: (
+    action: string,
+    carIdx: number,
+    setId: string,
+    targetSessionId?: WeekendSessionId,
+  ) => void;
   /** TASK-24: `⚡ Simulate` headless fisika — SESSION (FP/Q aktif), QUALI_FULL, RACE, REMAINDER. */
   onFastSimulate?: (mode: FastSimMode) => string;
   /** TASK-24: jalankan satu hari Pre-Season Testing Bahrain dengan program pilihan. */
   onPreSeasonTestDay?: (program: PreSeasonProgram) => string;
+  /** V4-18: Audio Mixer 3-kanal (Engine / SFX / Voice) di Hub Settings. */
+  getAudioMixer?: () => { engineVol: number; sfxVol: number; voiceVol: number };
+  onAudioMixerChange?: (partial: {
+    engineVol?: number;
+    sfxVol?: number;
+    voiceVol?: number;
+  }) => { engineVol: number; sfxVol: number; voiceVol: number };
+  isAudioEnabled?: () => boolean;
+  onToggleAudio?: () => boolean;
+  onTestAudioSfx?: () => void;
+  /** V4-19: Multi-Slot Save Hub (5 slots) — switch/reload & mutate notification. */
+  onActivateSaveSlot?: (slotId: SaveSlotId, opts: { wasEmpty: boolean }) => void;
+  onSaveSlotMutated?: (
+    slotId: SaveSlotId,
+    action: 'duplicate' | 'delete' | 'import',
+    meta?: { deletedActive?: boolean; nextActiveSlotId?: SaveSlotId },
+  ) => void;
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -372,6 +487,55 @@ function fmtDate(iso: string): string {
 
 function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+/** V3-12: render visual Silly Season Transfer Ticker (body `team|in|origin|out|exit|kind`). */
+function renderSillySeasonTicker(mail: InboxEmail): string {
+  const rows = mail.body.split(/\r?\n/).map((line) => line.split('|')).filter((p) => p.length >= 6);
+  if (!rows.length) return `<p>${esc(mail.body)}</p>`;
+  const kindMeta: Record<string, { label: string; color: string; bg: string }> = {
+    STAR: { label: 'STAR SIGNING', color: '#fde68a', bg: 'rgba(245,158,11,.18)' },
+    PROMO: { label: 'PROMOTED', color: '#86efac', bg: 'rgba(34,197,94,.18)' },
+    ACADEMY: { label: 'ACADEMY', color: '#93c5fd', bg: 'rgba(59,130,246,.18)' },
+    FREE_AGENT: { label: 'FREE AGENT', color: '#cbd5e1', bg: 'rgba(148,163,184,.16)' },
+  };
+  const exitMeta: Record<string, { label: string; color: string; bg: string }> = {
+    RETIRE: { label: 'RETIRE', color: '#fca5a5', bg: 'rgba(239,68,68,.16)' },
+    CONTRACT: { label: 'CONTRACT', color: '#fdba74', bg: 'rgba(249,115,22,.16)' },
+    FORM: { label: 'FORM', color: '#f0abfc', bg: 'rgba(217,70,239,.16)' },
+    SOLD: { label: 'SOLD', color: '#fcd34d', bg: 'rgba(234,179,8,.16)' },
+    DEMOTED: { label: 'DEMOTED', color: '#cbd5e1', bg: 'rgba(148,163,184,.16)' },
+  };
+  const badge = (text: string, color: string, bg: string) =>
+    `<span style="display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;letter-spacing:.04em;color:${color};background:${bg};border:1px solid rgba(255,255,255,.12);white-space:nowrap">${esc(text)}</span>`;
+  const rowsHtml = rows.map(([team, inCode, origin, outCode, exit, kind]) => {
+    const km = kindMeta[kind] ?? kindMeta.FREE_AGENT;
+    const em = exitMeta[exit] ?? exitMeta.DEMOTED;
+    const originLabel = ['F2 CHAMP', 'F1 RESERVE', 'ACADEMY', 'FREE AGENT'].includes(origin) ? origin : `from ${origin}`;
+    const outLabel = outCode === 'XXX' ? '—' : outCode;
+    const inLabel = inCode === 'XXX' ? '—' : inCode;
+    return `<div style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:12px;background:linear-gradient(90deg,rgba(15,23,42,.92),rgba(30,41,59,.72));border:1px solid rgba(148,163,184,.22);flex-wrap:wrap">
+      <span style="display:inline-flex;align-items:center;justify-content:center;min-width:46px;padding:4px 8px;border-radius:8px;background:rgba(56,189,248,.14);border:1px solid rgba(56,189,248,.35);font-weight:800;font-size:12px;color:#e0f2fe;letter-spacing:.05em">${esc(team)}</span>
+      <span style="display:inline-flex;align-items:baseline;gap:6px">
+        <span style="font-size:24px;font-weight:800;line-height:1;color:#f8fafc;letter-spacing:.04em">${esc(inLabel)}</span>
+        <span style="font-size:12px;color:#94a3b8">&#8592; ${esc(originLabel)}</span>
+      </span>
+      ${badge(km.label, km.color, km.bg)}
+      <span style="font-size:18px;color:#64748b;padding:0 2px">&#8594;</span>
+      <span style="display:inline-flex;align-items:baseline;gap:6px">
+        <span style="font-size:16px;font-weight:700;line-height:1;color:#cbd5e1;text-decoration:line-through;text-decoration-color:rgba(248,113,113,.75)">${esc(outLabel)}</span>
+        ${badge(em.label, em.color, em.bg)}
+      </span>
+    </div>`;
+  }).join('');
+  const count = rows.length;
+  return `<div style="display:flex;flex-direction:column;gap:8px;margin:10px 0 12px">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+      <span style="font-size:11px;font-weight:800;letter-spacing:.12em;color:#7dd3fc">SILLY SEASON TRANSFER TICKER</span>
+      <span style="font-size:11px;color:#94a3b8">${count} DEAL${count === 1 ? '' : 'S'}</span>
+    </div>
+    ${rowsHtml}
+  </div>`;
 }
 
 // ===== TASK-05: draft identitas tim existing (warna asli disimpan agar edit bisa dibatalkan) =====
@@ -420,6 +584,8 @@ interface NewCareerProfileDraft {
   country?: string;
   avatar?: number;
   reviewed?: boolean;
+  /** Nama Team Principal diketik sendiri (kalau tidak, ikut profil lokal). */
+  principalEdited?: boolean;
 }
 
 export function createGameMenu(opts: GameMenuOptions) {
@@ -432,6 +598,13 @@ export function createGameMenu(opts: GameMenuOptions) {
   let standingsSub: 'TEAMS' | 'DRIVERS' = 'TEAMS';
   let helpModalOpen = false;
   let newCareerModalOpen = false;
+  let saveSlotsModalOpen = false;
+  let pendingSlotDeleteId: SaveSlotId | null = null;
+  let pendingSlotImportId: SaveSlotId | null = null;
+  let saveSlotNotice: { tone: 'ok' | 'err'; text: string } | null = null;
+  // V3-13: modal Next-Year Car Launch Concept (auto-open sekali per musim selama masih pending).
+  let launchModalOpen = false;
+  let autoLaunchSeasonShown: number | null = null;
   let selectedDriverProfileId: string | null = null;
   let driverProfileStatsTab: 'ALL_TIME' | 'SEASON' = 'ALL_TIME';
   let wizardTesting = false;
@@ -445,9 +618,8 @@ export function createGameMenu(opts: GameMenuOptions) {
   let newCareerProfileDraft: NewCareerProfileDraft | null = null;
   let newCareerPreset: CustomTeamPresetId = 'UNDERDOG';
   let newCareerError = '';
-  // ===== TASK-04: pilihan paket Customer TRC vs Full Works di wizard =====
-  let newCareerTrcChoice: 'DEFAULT' | TrcSupplyMode = 'DEFAULT';
-  let newCareerTrcSupplier: string | null = null;
+  // ===== Pilihan mesin, TRC, pembalap & staf di wizard =====
+  let setupUi = createSetupUiState();
   // ===== TASK-05: draft alokasi jam dyno & durasi kontrak sewa PU di tab Cars → Powertrain =====
   let ptDraft: { icePower: number; mgukHybrid: number; thermalDurability: number; fuelEfficiency: number; leaseSeasons: number } = {
     icePower: 10,
@@ -470,6 +642,8 @@ export function createGameMenu(opts: GameMenuOptions) {
   let staffSub: StaffSub = 'LEADS';
   let finSub: FinSub = 'LEDGER';
   let selectedMailId: string | null = null;
+  // V4-14: tim yang dipilih untuk Political Lobbying ("<proposalId>:<tim>").
+  const lobbyPicks = new Set<string>();
   let lastContinueLog: string[] = [];
   let lastContinueReason = '';
   let otNotice = '';
@@ -514,9 +688,13 @@ export function createGameMenu(opts: GameMenuOptions) {
     const entry = getDriverDbById(driverId);
     if (!entry) return;
     exitClause = false;
-    const expected = contractTerms(state, entry, 'MAIN', 'EQUAL', 1).salaryM;
+    // Mulai dari peran yang memang boleh ditawarkan.
+    const role = !freshHub() || canSignMainSeat(state, driverId).ok ? 'MAIN'
+      : canJoinAcademy(state, driverId).ok ? 'ACADEMY'
+      : canSignReserve(state, driverId).ok ? 'RESERVE' : 'MAIN';
+    const expected = contractTerms(state, entry, role, 'EQUAL', 1).salaryM;
     negDraft = {
-      role: 'MAIN',
+      role,
       seat: 1,
       salaryM: Number.isFinite(expected) && expected > 0 ? expected : Math.max(0.2, entry.salaryM),
       years: 2,
@@ -732,6 +910,18 @@ export function createGameMenu(opts: GameMenuOptions) {
   }
 
   let negotiationOpen = false;
+  /** Posisi daftar kandidat, dikembalikan sesudah menutup negosiasi. */
+  let marketScroll = 0;
+  let lastViewKey = '';
+  let openStaffOffer = '';
+  const freshHub = () => !previewMobile && isSimpleHub();
+  const teamColorOf = (short: string | null) =>
+    short === state.playerTeamId ? playerTeam().color : TEAMS_DATABASE.find((t) => t.short === short)?.livery.primary ?? '#5b6f88';
+  const CAR_ROLE_LABEL: Record<CarEngineerRole, string> = {
+    TECHNICAL_DIRECTOR: 'Direktur teknik',
+    HEAD_OF_AERO: 'Kepala aero',
+    CHIEF_DESIGNER: 'Kepala desain',
+  };
   function renderDriverNegotiationPanel(): string {
     if (!negTargetId) return '';
     const db = getDriverDbById(negTargetId);
@@ -747,6 +937,28 @@ export function createGameMenu(opts: GameMenuOptions) {
     const latest = negs[negs.length - 1];
     const opt = (v: string, label: string, cur: string) =>
       `<option value="${v}" ${cur === v ? 'selected' : ''}>${label}</option>`;
+    if (freshHub()) {
+      return negotiationCard({
+        id: negTargetId,
+        name: driverDisplayName(db),
+        series: db.currentSeries,
+        age: getDriverProgress(state, db.id).age,
+        color: teamColorOf(db.currentTeamShort),
+        ovr: info.ovr,
+        potential: info.potential,
+        terms,
+        buyoutM: isFromRival ? db.buyoutM : 0,
+        fromTeam: isFromRival ? db.currentTeamShort ?? '' : '',
+        exitClause,
+        draft: negDraft,
+        locks: {
+          MAIN: mainElig.ok ? '' : mainElig.reason,
+          RESERVE: resElig.ok ? '' : resElig.reason,
+          ACADEMY: acadElig.ok ? '' : acadElig.reason,
+        },
+        latest,
+      });
+    }
     return `<div class="hm-card hm-sub-card">
       <div class="hm-events-head">Contract Negotiation · ${esc(driverDisplayName(db))} (${esc(driverDisplayCode(db))})</div>${mobileHub.matches&&!previewMobile?`<div class="neg-mobile-tools"><button type="button" data-neg-back>‹ Cari kandidat</button><b>Target $${terms.salaryM.toFixed(2)}M/yr</b><button type="button" data-neg-target-salary="${terms.salaryM}">Gunakan target gaji</button></div>`:""}
       <div class="hm-kv-list">
@@ -809,6 +1021,28 @@ export function createGameMenu(opts: GameMenuOptions) {
         : state.activeScouts.length >= scoutCap
           ? 'Kapasitas scouting penuh'
           : 'Kirim scout engineer (6 hari)';
+    if (freshHub()) {
+      return staffCandidateCard({
+        id: eng.id,
+        nameHtml: staffLink(eng.id),
+        role: CAR_ROLE_LABEL[eng.role],
+        affiliation: eng.currentAffiliation,
+        specialty: eng.specialty,
+        nationality: eng.nationality,
+        color: teamColorOf(employer),
+        ovr: info.ovr,
+        buyoutM: isRival ? eng.buyoutM : 0,
+        waitDays: isRival ? eng.gardeningLeaveDays : 0,
+        scout: { attr: `data-market-scout="CAR_ENGINEER:${esc(eng.id)}"`, enabled: canScout, title: scoutTitle, known: scouted, daysLeft: activeScout?.daysRemaining },
+        terms: contractTerms(state, eng),
+        offerOpen: openStaffOffer === eng.id,
+        hires: (Object.keys(CAR_ROLE_LABEL) as CarEngineerRole[]).map((role) => ({
+          attr: `data-hire-car="${esc(eng.id)}:${role}"`,
+          label: CAR_ROLE_LABEL[role],
+          main: role === eng.role,
+        })),
+      });
+    }
     return `<div class="hm-row-card hm-ot-market-row">
       <div>
           <strong>${staffLink(eng.id)} · ${eng.role.replace(/_/g, ' ')} · ${esc(eng.nationality)}</strong>
@@ -846,6 +1080,28 @@ export function createGameMenu(opts: GameMenuOptions) {
         : state.activeScouts.length >= scoutCap
           ? 'Kapasitas scouting penuh'
           : 'Kirim scout engineer (6 hari)';
+    if (freshHub()) {
+      return staffCandidateCard({
+        id: eng.id,
+        nameHtml: staffLink(eng.id),
+        role: `Race engineer "${raceEngineerDisplayCallsign(eng)}"`,
+        affiliation: eng.currentAffiliation,
+        specialty: eng.specialty,
+        nationality: eng.nationality,
+        color: teamColorOf(employer),
+        ovr: info.ovr,
+        buyoutM: isRival ? eng.buyoutM : 0,
+        waitDays: isRival ? eng.gardeningLeaveDays : 0,
+        scout: { attr: `data-market-scout="RACE_ENGINEER:${esc(eng.id)}"`, enabled: canScout, title: scoutTitle, known: scouted, daysLeft: activeScout?.daysRemaining },
+        terms: contractTerms(state, eng),
+        offerOpen: openStaffOffer === eng.id,
+        hires: ([0, 1] as const).map((seat) => ({
+          attr: `data-hire-race="${esc(eng.id)}:${seat}"`,
+          label: `Rekrut untuk mobil ${seat + 1}`,
+          main: true,
+        })),
+      });
+    }
     return `<div class="hm-row-card hm-ot-market-row">
       <div>
           <strong>${staffLink(eng.id)} · ${esc(raceEngineerDisplayCallsign(eng))} · ${esc(eng.nationality)}</strong>
@@ -1039,8 +1295,8 @@ export function createGameMenu(opts: GameMenuOptions) {
     },
     circuits: {
       title: 'Circuits',
-      sub: 'Karakteristik sirkuit, profil iklim cuaca, & telemetri Bahrain 1:1.',
-      tip: 'Bahrain memiliki aspal abrasif dengan pengereman berat — pengaturan cooling & ban sangat penting.',
+      sub: 'Karakteristik sirkuit, profil iklim cuaca, & telemetri 1:1.',
+      tip: 'Cek abrasi aspal & zona pengereman ronde berikutnya — pengaturan cooling & ban sangat penting.',
     },
     cars: {
       title: 'Cars',
@@ -1215,61 +1471,29 @@ export function createGameMenu(opts: GameMenuOptions) {
     const principal=state.principal;
     return `${principal?`<div class="nc-saved">${principalAvatar(principal.avatar,team.color)}<b>${esc(principal.name)}</b> · ${esc(principal.country)}</div>`:''}<div class="hm-ot-btn-row">
       <button class="hm-mini-go" id="hm-open-newcareer" type="button">NEW CAREER · PILIH TIM / TIM KE-12</button>
+      <button class="hm-mini-go" id="hm-open-saveslots" type="button">💾 SAVE SLOTS</button>
       <button class="hm-mini-go sg-reopen-btn" id="hm-open-start" type="button" data-open-start>LAYAR AWAL · PROFIL <b data-sg-profile>${esc(getLocalProfileName())}</b></button>
       <span class="hm-ot-note">Tim aktif: <b>${esc(playerTeamName())}</b> (${team.short}) · ${esc(team.powerUnit)} · Fasilitas ${lvlLabel}</span>
     </div>`;
   }
 
-  // ===== TASK-04: pemilih paket teknis (Customer TRC vs Full Works) di wizard =====
+  // ===== Paket teknis wizard: TRC ON = bawaan (pemasok ikut mesin), OFF = Full Works =====
   function trcChoiceFromDraft(): TrcChoice | null {
-    if (newCareerTrcChoice === 'DEFAULT') return null;
-    if (newCareerTrcChoice === 'FULL_WORKS') return { mode: 'FULL_WORKS' };
-    return { mode: 'CUSTOMER_TRC', supplierTeamId: newCareerTrcSupplier };
+    return setupUi.trc ? null : { mode: 'FULL_WORKS' };
   }
 
-  function renderNewCareerTrcPicker(): string {
-    const worksTeams = TEAMS_DATABASE.filter((t) => t.puStatus === 'WORKS');
-    const option = (id: 'DEFAULT' | TrcSupplyMode, label: string, sub: string): string => {
-      const active = newCareerTrcChoice === id;
-      return `<button class="hm-nc-tab ${active ? 'active' : ''}" data-trc-choice="${id}" type="button" style="text-align:left">
-        <strong>${label}${active ? ' · DIPILIH' : ''}</strong><br /><span class="hm-ot-note">${sub}</span>
-      </button>`;
-    };
-    const supplierRow =
-      newCareerTrcChoice === 'CUSTOMER_TRC'
-        ? `<div class="hm-ot-btn-row">
-            <span class="hm-ot-note">Pemasok Works:</span>
-            ${worksTeams
-              .map((t) => {
-                const active = newCareerTrcSupplier === t.short;
-                return `<button class="hm-mini-go ${active ? 'active' : ''}" data-trc-supplier="${t.short}" type="button" style="${active ? 'outline:2px solid #22d3ee' : ''}">${t.short}${active ? ' ✓' : ''}</button>`;
-              })
-              .join('')}
-            <span class="hm-ot-note">kosong = pemasok bawaan tim</span>
-          </div>`
-        : '';
-    return `<div class="hm-card hm-sub-card">
-      <div class="hm-events-head">PAKET TEKNIS · CUSTOMER TRC vs FULL WORKS</div>
-      <div class="hm-nc-tabs">
-        ${option('DEFAULT', 'Bawaan Tim', 'tim CUSTOMER = Customer TRC, tim WORKS = Full Works')}
-        ${option('CUSTOMER_TRC', 'Customer TRC · Gearbox + Suspension Pabrikan', `hemat $${TRC_CUSTOMER_COST_CAP_SAVING_M}M Cost Cap · +${TRC_CUSTOMER_EXTRA_RD_SLOTS} slot R&D · performa suspensi terkunci di plafon pemasok`)}
-        ${option('FULL_WORKS', 'Full Works · Desain Mandiri', 'tanpa plafon pemasok, tanpa penghematan Cost Cap (tim pabrikan selalu Full Works)')}
-      </div>
-      ${supplierRow}
-      <div class="hm-ct-note">Tim pabrikan (Works) wajib Full Works. Transisi paket setelah karir berjalan hanya berlaku di awal musim berikutnya (tab Cars → Development).</div>
-    </div>`;
-  }
+  const setupNames: SetupNames = {
+    esc,
+    driver: driverDisplayName,
+    carEngineer: (e) => carEngineerDisplayName(e, e.id),
+    raceEngineer: (e) => raceEngineerDisplayName(e, e.id),
+  };
 
-  /** TASK-24: toggle Pre-Season Testing di New Career Wizard (default ON). */
-  function renderNewCareerPreSeasonToggle(): string {
-    return `<div class="hm-card hm-sub-card">
-      <div class="hm-events-head">PRE-SEASON TESTING 3 HARI BAHRAIN</div>
-      <div class="hm-nc-tabs">
-        <button class="hm-nc-tab ${wizardTesting ? 'active' : ''}" data-pst-wizard="ON" type="button">ON · 3 hari tes (H-3 s.d. H-1 GP pembuka)</button>
-        <button class="hm-nc-tab ${!wizardTesting ? 'active' : ''}" data-pst-wizard="OFF" type="button">OFF · tanpa tes pramusim</button>
-      </div>
-      <div class="hm-ot-note">Saat ON: pilih program harian (Aero Correlation, Long-Run Tyre/Cooling, PU Check, Glory Run), familiaritas naik dari lap bersih nyata, Correlation Bug terbongkar lebih awal, dan AI melakukan sandbagging. Bisa diubah kapan saja di Home → Hub Settings.</div>
-    </div>`;
+  const slotUsed = (): boolean => getActiveSaveSlotMeta().occupied;
+
+  function customBudget(): CustomTeamBudget {
+    setupUi.roster ??= defaultRosterOverride();
+    return quoteCustomTeamBudget(newCareerPreset, setupUi.pu, setupUi.roster);
   }
 
   function teamCar(team: Pick<TeamDbEntry,'short'|'livery'>, liveryOverride?: TeamLiveryColors): string {
@@ -1301,6 +1525,7 @@ export function createGameMenu(opts: GameMenuOptions) {
 
   function buildTeamProfileDraft(team: TeamDbEntry, edited: boolean): NewCareerProfileDraft {
     const base = baseLiveryFor(team);
+    const pu = quotePowertrainSetup(team, setupUi.pu).choice;
     const name = edited ? newCareerTeamEditDraft.name.trim() || team.name : team.name;
     const rawColor = edited ? newCareerTeamEditDraft.color : base.primary;
     const color = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor.toLowerCase() : base.primary;
@@ -1313,7 +1538,8 @@ export function createGameMenu(opts: GameMenuOptions) {
       shortName: team.shortName,
       base: team.base,
       rating: team.rating,
-      powerUnit: team.powerUnit,
+      powerUnit: team.puStatus === 'WORKS' ? team.powerUnit
+        : pu.mode === 'IN_HOUSE' ? 'Mesin sendiri' : PU_SUPPLIERS[pu.supplierId ?? 'MERCEDES'].powerUnitTag,
       color,
       livery,
       edited,
@@ -1349,50 +1575,43 @@ export function createGameMenu(opts: GameMenuOptions) {
     });
   }
 
+  function teamTierLabel(rating: number): { label: string; cls: string } {
+    if (rating >= 88) return { label: 'TITLE CONTENDER', cls: 'tier-top' };
+    if (rating >= 80) return { label: 'UPPER MIDFIELD', cls: 'tier-upper' };
+    if (rating >= 75) return { label: 'MIDFIELD', cls: 'tier-mid' };
+    return { label: 'NEWCOMER', cls: 'tier-back' };
+  }
+
   function renderModeATeamPicker(): string {
-    const selected = newCareerTeamDraft ? TEAMS_DATABASE.find((t) => t.short === newCareerTeamDraft) ?? null : null;
+    if (!newCareerTeamDraft) {
+      const preferred = TEAMS_DATABASE.find((t) => t.short === state.playerTeamId) ?? TEAMS_DATABASE[0];
+      newCareerTeamDraft = preferred.short;
+      syncTeamEditDraftFromBase(preferred);
+    }
+    const selected = TEAMS_DATABASE.find((t) => t.short === newCareerTeamDraft) ?? TEAMS_DATABASE[0];
     const liveryRow = TEAMS_DATABASE.map((t) => {
       const lv = baseLiveryFor(t);
-      const active = t.short === newCareerTeamDraft;
+      const active = t.short === selected.short;
       return `<button class="hm-nc-livery-btn ${active ? 'active' : ''}" data-team-pick="${t.short}" aria-pressed="${active}" aria-label="${esc(t.name)}" title="${esc(t.name)}" type="button">
         <i style="background:linear-gradient(115deg,${lv.primary} 54%,${lv.secondary} 54% 79%,${lv.accent} 79%)"></i>
-        <span>${t.short}</span>
+        <span>${t.short}</span><small style="--tone:${ratingTone(t.rating)}">${t.rating}</small>
       </button>`;
     }).join('');
-    let detail = `<div class="hm-nc-team-empty">Pilih salah satu dari 11 tim di atas untuk melihat identitas dan warna aslinya.</div>`;
-    if (selected) {
-      const base = baseLiveryFor(selected);
-      const lvls = FACILITY_IDS.filter((fid) => fid !== 'powertrainDyno').map((fid) => getTeamFacilityLevel(selected, fid));
-      const avgLvl = (lvls.reduce((a, b) => a + b, 0) / lvls.length).toFixed(1);
-      const d0 = getDriverDbById(selected.driverIds[0]);
-      const d1 = getDriverDbById(selected.driverIds[1]);
-      const isCurrent = selected.short === state.playerTeamId;
-      detail = `<div class="hm-nc-team-hero" id="hm-nc-team-selected" data-selected-team="${selected.short}">
-        <div class="hm-nc-team-car">${teamCar(selected, base)}</div>
-        <div class="hm-nc-team-info">
-          <strong id="hm-nc-team-name">${esc(selected.name)} · ${selected.short}${isCurrent ? ' · CURRENT' : ''}</strong>
-          <small>${esc(selected.base)} · ${esc(selected.powerUnit)} · ${selected.puStatus === 'WORKS' ? 'Works PU' : 'Customer PU'} · Car Rating ${selected.rating}</small>
-          <small>Lineup: ${d0 ? esc(driverDisplayName(d0)) : esc(selected.driverIds[0])} &amp; ${d1 ? esc(driverDisplayName(d1)) : esc(selected.driverIds[1])}</small>
-          <small>Fasilitas asli avg Lv.${avgLvl} · Kas $${(selected.startingBalanceUsd / 1_000_000).toFixed(1)}M · Rep ${selected.reputation} · Target: ${esc(selected.objectiveText)}</small>
-          <div class="hm-nc-identity-line">Identitas awal: <b id="hm-nc-original-name">${esc(selected.name)}</b><span class="hm-nc-swatch" id="hm-nc-original-swatch" style="background:${base.primary}"></span><code id="hm-nc-original-hex">${base.primary.toUpperCase()}</code></div>
-        </div>
-      </div>`;
-    }
-    const draftNote = selected
-      ? `Draft tim: <b>${esc(selected.name)}</b> (${selected.short}) · save aktif <b>${esc(playerTeamName())}</b> belum berubah.`
-      : `Pilih satu tim sebagai draft. Save aktif <b>${esc(playerTeamName())}</b> belum berubah.`;
+    const hero = renderTeamHero(
+      selected,
+      teamCar(selected, baseLiveryFor(selected)),
+      teamTierLabel(selected.rating),
+      setupNames,
+      selected.short === state.playerTeamId,
+    );
     return `<div class="hm-nc-livery-row" role="group" aria-label="Pilih tim F1 2026">${liveryRow}</div>
-      ${detail}
-      <div class="hm-nc-team-actions">
-        <button class="hm-mini-go hm-nc-go-primary" id="hm-nc-use-team" type="button" ${selected ? '' : 'disabled'}>PAKAI LANGSUNG →</button>
-        <button class="hm-mini-go hm-nc-edit-btn" id="hm-nc-edit-team" type="button" ${selected ? '' : 'disabled'}>EDIT IDENTITAS</button>
-      </div>
-      <div class="hm-nc-draft-bar">
-        <span class="hm-ot-note">${draftNote}</span>
-        <button class="hm-mini-go" id="hm-start-team-draft" type="button" ${selected ? '' : 'disabled'}>MULAI KARIER DENGAN TIM INI →</button>
-      </div>
-      ${renderNewCareerTrcPicker()}
-      ${renderNewCareerPreSeasonToggle()}`;
+      ${hero}
+      ${renderTechnicalSetup(selected, setupUi, setupNames)}
+      ${renderPreSeasonToggle(wizardTesting)}
+      <div class="hm-nc-team-actions cs-sticky">
+        <button class="hm-mini-go hm-nc-edit-btn" id="hm-nc-edit-team" type="button">EDIT IDENTITAS</button>
+        <button class="hm-mini-go hm-nc-go-primary" id="hm-nc-use-team" type="button">PAKAI LANGSUNG →</button>
+      </div>`;
   }
 
   function renderModeATeamEditor(): string {
@@ -1435,11 +1654,12 @@ export function createGameMenu(opts: GameMenuOptions) {
     const draft = newCareerProfileDraft;
     const team = draft ? {short:draft.teamShort,livery:draft.livery} : null;
     if (!draft || !team) return renderModeATeamPicker();
+    if (!draft.principalEdited) draft.principalName = getLocalProfileName();
     if (!draft.reviewed) return `<form class="nc-person" id="nc-person">
       <div><div id="nc-avatar">${principalAvatar(draft.avatar??0,draft.color)}</div>
       <button type="button" id="nc-face" class="hm-mini-go">Ganti wajah ↻</button></div>
       <div><strong id="hm-nc-profile-name">${esc(draft.teamName)}</strong>
-      <label>Team Principal<input maxlength="28" required id="nc-name" value="${esc(draft.principalName)}"></label>
+      <label>Team Principal<input maxlength="28" required id="nc-name" data-sg-principal="${draft.principalEdited ? 'manual' : 'auto'}" value="${esc(draft.principalName)}"></label>
       <label>Negara<input maxlength="40" required id="nc-country" value="${esc(draft.country??'Indonesia')}"></label>
       <div class="hm-nc-edit-actions"><button type="button" class="hm-mini-go" id="hm-nc-profile-back">← Tim</button>
       <button type="submit" id="nc-review" class="hm-mini-go hm-nc-go-primary">Tinjau →</button></div></div>
@@ -1453,7 +1673,7 @@ export function createGameMenu(opts: GameMenuOptions) {
           </div>
           <div class="hm-nc-profile-lines">
             <div class="hm-nc-line"><small>Tim</small><b id="hm-nc-profile-team">${esc(draft.teamName)} · ${draft.teamShort}</b></div>
-            <div class="hm-nc-line"><small>Asal tim</small><b>${esc(draft.sourceTeamName)}</b></div>
+            <div class="hm-nc-line"><small>${draft.source === 'MODE_B' ? 'Skenario' : 'Asal tim'}</small><b>${esc(draft.sourceTeamName)}</b></div>
             <div class="hm-nc-line"><small>Markas</small><b>${esc(draft.base)}</b></div>
             <div class="hm-nc-line"><small>Mobil</small><b>${esc(draft.powerUnit)} · Rating ${draft.rating}</b></div>
             <div class="hm-nc-line"><small>Warna utama</small><b class="hm-nc-color-value"><span class="hm-nc-swatch" id="hm-nc-profile-swatch" style="background:${draft.color}"></span><code id="hm-nc-profile-hex">${draft.color.toUpperCase()}</code></b></div>
@@ -1461,7 +1681,7 @@ export function createGameMenu(opts: GameMenuOptions) {
           </div>
         </div>
       </div>
-      <div class="hm-nc-draft-note">Mulai karier akan mengganti save <b>${esc(playerTeamName())}</b>.</div>
+      <div class="hm-nc-draft-note">${slotUsed() ? `Mulai karier akan mengganti save <b>${esc(playerTeamName())}</b>.` : 'Karier disimpan ke slot kosong ini.'}</div>
       <div class="hm-nc-edit-actions">
         <button class="hm-mini-go hm-nc-back" id="hm-nc-profile-back" type="button">← Ubah profil</button>
         <button class="hm-mini-go hm-nc-go-primary" id="hm-start-team-draft" type="button">MULAI KARIER DENGAN TIM INI →</button>
@@ -1494,7 +1714,6 @@ export function createGameMenu(opts: GameMenuOptions) {
     </div>`;
     const stepNav = `<div class="hm-nc-step-nav">
       <button class="hm-mini-go hm-nc-back" id="hm-nc-back-mode" data-nc-back="mode" type="button">← Kembali ke pilihan mode</button>
-      <span class="hm-ot-note">Jalur: <b>${isModeB ? 'Buat tim sendiri' : 'Pimpin tim yang ada'}</b> · draft belum mengubah save aktif</span>
     </div>`;
     const title = isModeStep
       ? 'NEW CAREER WIZARD · JALUR KARIER'
@@ -1506,18 +1725,18 @@ export function createGameMenu(opts: GameMenuOptions) {
             ? 'NEW CAREER WIZARD · EDIT IDENTITAS TIM'
             : 'NEW CAREER WIZARD · MODE A · 11 TIM F1 2026';
     const sub = isModeStep
-      ? `Selamat datang, ${esc(profileName)}. Bagaimana kamu ingin memulai musim ini?`
+      ? `Selamat datang, <span data-sg-profile>${esc(profileName)}</span>. Bagaimana kamu ingin memulai musim ini?`
       : isProfile
         ? 'Draft tim dan warna sudah diteruskan ke profil. Periksa ringkasan sebelum memulai musim.'
         : isModeB
-          ? 'Buat tim sendiri — 11 tim F1 2026 tetap utuh; semua 7 fasilitas wajib mulai Lvl 1.'
+          ? 'Tim ke-12 di grid 24 mobil. Semua biaya terlihat di bar anggaran.'
           : step === 'EDIT_TEAM'
             ? 'Edit nama dan warna utama tanpa mengubah pembalap, performa, atau save aktif.'
-            : 'Pilih 1 tim — Pakai langsung atau Edit identitas; save aktif tidak berubah.';
+            : 'Pilih 1 dari 11 tim.';
     let body = '';
     if (isModeStep) {
       body = `${pathChooser}
-        <div class="hm-nc-draft-note">Semua pilihan di wizard ini masih berupa <b>draft</b>. Tim aktif <b>${esc(playerTeamName())}</b> (${state.playerTeamId}) dan save karier tidak berubah sampai kamu menekan tombol mulai.</div>`;
+        ${slotUsed() ? `<div class="hm-nc-draft-note">Semua pilihan di wizard ini masih berupa <b>draft</b>. Tim aktif <b>${esc(playerTeamName())}</b> (${state.playerTeamId}) dan save karier tidak berubah sampai kamu menekan tombol mulai.</div>` : ''}`;
     } else if (isModeB) {
       body = `${stepNav}${renderCustomTeamForm()}`;
     } else if (step === 'MODE_A') {
@@ -1525,20 +1744,27 @@ export function createGameMenu(opts: GameMenuOptions) {
     } else if (step === 'EDIT_TEAM') {
       body = `${stepNav}${renderModeATeamEditor()}`;
     } else if (isProfile) {
-      body = renderProfileDraftStep();
+      const nav = newCareerProfileDraft?.source === 'MODE_B'
+        ? renderCustomNav(newCareerProfileDraft.reviewed ? 6 : 5, false) : '';
+      body = nav + renderProfileDraftStep();
     }
+    const stepIdx = isModeStep ? 0 : isProfile ? (newCareerProfileDraft?.reviewed ? 3 : 2) : 1;
+    const stepDots = ['1. Jalur', '2. Tim', '3. Profil', '4. Mulai']
+      .map((label, i) => `<span class="hm-nc-step-pill ${i === stepIdx ? 'active' : i < stepIdx ? 'done' : ''}">${label}</span>`)
+      .join('<span class="hm-nc-step-sep" aria-hidden="true">→</span>');
     return `<div class="hm-help-backdrop" id="hm-newcareer-backdrop">
-      <div class="hm-help-modal">
+      <div class="hm-help-modal ${step === 'MODE_A' ? 'cs-mode-a' : isModeB ? 'cs-mode-b' : ''}">
         <div class="hm-help-head">
           <div>
             <strong>${title}</strong>
             <span>${sub}</span>
+            <div class="hm-nc-steps" aria-label="Tahap wizard">${stepDots}</div>
           </div>
           <button class="hm-guide-close" id="hm-close-newcareer" type="button" aria-label="Tutup wizard">✕</button>
         </div>
         ${body}
         <div class="hm-help-foot hm-nc-foot">
-          <span class="hm-ot-note">${isModeStep ? 'Belum ada perubahan pada karier aktif.' : isProfile ? 'Draft profil siap; mulai karier akan mengganti save aktif.' : 'Memulai karir baru menghapus save karir berjalan (termasuk nama kustom VIP).'}</span>
+          <span class="hm-ot-note">${!slotUsed() ? 'Slot ini masih kosong.' : isModeStep ? 'Belum ada perubahan pada karier aktif.' : isProfile ? 'Draft profil siap; mulai karier akan mengganti save aktif.' : 'Memulai karir baru menghapus save karir berjalan (termasuk nama kustom VIP).'}</span>
           <button class="hm-mini-go" id="hm-newcareer-cancel" type="button">BATAL</button>
         </div>
       </div>
@@ -1553,19 +1779,10 @@ export function createGameMenu(opts: GameMenuOptions) {
     return teamCar({short:(d.short?.toUpperCase() || 'NEW') as TeamShort,livery}) + '<strong>'+esc(d.name || 'Tim ke-12')+'</strong>';
   }
   function renderCustomTeamForm(): string {
-    const presetCards = CUSTOM_TEAM_PRESET_IDS.map((id) => {
-      const p = CUSTOM_TEAM_PRESETS[id];
-      const active = newCareerPreset === id;
-      return `<button class="hm-ct-preset ${active ? 'active' : ''}" data-ct-preset="${id}" type="button">
-        <strong>${esc(p.label)}${active ? ' · DIPILIH' : ''}</strong>
-        <small>Kas $${(p.startingBalanceUsd / 1_000_000).toFixed(0)}M · Rep ${p.reputation} · Target: ${esc(p.objectiveText)}</small>
-        <small>${esc(p.blurb)}</small>
-      </button>`;
-    }).join('');
     const d = newCareerCustomDraft;
-    return `<div class="ct-studio">
-      <nav>${['Identitas','Anggaran','Teknis'].map((label,i)=>`<button type="button" data-ct-page="${i}" aria-pressed="${customPage===i}">${label}</button>`).join('')}</nav>
-      <div class="ct-body" ${customPage===0?'':'hidden'}>
+    const budget = customBudget();
+    const over = budget.remainingUsd < 0;
+    const identity = `<div class="ct-body">
       <aside id="ct-preview">${customPreview()}</aside><div class="hm-ct-form">
       <div class="hm-ct-row">
         <label>Nama tim<input class="hm-ct-input" data-ct-field="name" type="text" maxlength="28" placeholder="mis. Nusantara Racing" value="${esc(d.name)}" /></label>
@@ -1573,23 +1790,95 @@ export function createGameMenu(opts: GameMenuOptions) {
       </div>
       <div class="hm-ct-row">
         <label>Nama parodi (opsional)<input class="hm-ct-input" data-ct-field="parodyName" type="text" maxlength="28" placeholder="default = nama tim" value="${esc(d.parodyName ?? '')}" /></label>
-        <label>Markas (opsional)<input class="hm-ct-input" data-ct-field="base" type="text" maxlength="24" placeholder="default = Silverstone, UK" value="${esc(d.base ?? '')}" /></label>
+        <label>Markas (opsional)<input class="hm-ct-input" data-ct-field="base" type="text" maxlength="24" placeholder="Silverstone, UK" value="${esc(d.base ?? '')}" /></label>
       </div>
       <div class="hm-ct-colors">
         <label>Livery 1<input class="hm-ct-color" data-ct-field="primary" type="color" value="${esc(d.primary)}" /></label>
         <label>Livery 2<input class="hm-ct-color" data-ct-field="secondary" type="color" value="${esc(d.secondary)}" /></label>
         <label>Livery 3<input class="hm-ct-color" data-ct-field="accent" type="color" value="${esc(d.accent)}" /></label>
       </div>
-      </div></div>
-      <div ${customPage===1?'':'hidden'}><div class="hm-ct-presets">${presetCards}</div>
-      <div class="hm-ct-note">Semua 7 fasilitas wajib mulai <b>Level 1</b> · preset kas tetap tunduk Cost Cap FIA $${ACTIVE_REGULATIONS.specs.costCapUsdM}M · grid 12 tim / 24 mobil dengan cut 8 mobil di Q1 (24 → 16 → 10).</div>
-      </div>
-      <div ${customPage===2?'':'hidden'}>${renderNewCareerTrcPicker()}${renderNewCareerPreSeasonToggle()}</div>
+      </div></div>`;
+    const page =
+      customPage === 0 ? identity
+        : customPage === 1 ? renderPresetCards(newCareerPreset, setupNames)
+          : customPage === 2
+            ? renderTechnicalSetup(customPresetTeamEntry(newCareerPreset), setupUi, setupNames) + renderPreSeasonToggle(wizardTesting)
+            : customPage === 3 ? renderDriversPage(setupUi, setupNames)
+              : renderStaffPage(setupUi, newCareerPreset, budget, setupNames);
+    const last = customPage >= CUSTOM_PAGES.length - 1;
+    return `<div class="ct-studio">
+      ${renderBudgetBar(budget)}
+      ${renderCustomNav(customPage, over)}
+      <div class="ct-page">${page}</div>
       <div class="ct-next">
         <span class="hm-ct-error" role="alert">${esc(newCareerError)}</span>
-        <button class="hm-mini-go hm-nc-go-primary" id="hm-create-custom-team" type="button">Lanjut ke profil →</button>
+        <button class="hm-mini-go hm-nc-go-primary" id="${last ? 'hm-create-custom-team' : 'ct-next-page'}" type="button" ${over && last ? 'disabled' : ''}>${last ? 'Lanjut ke profil →' : `Lanjut: ${CUSTOM_PAGES[customPage + 1]} →`}</button>
       </div>
     </div>`;
+  }
+
+  /** Validasi identitas + anggaran Mode B, lalu buka langkah Profil TP. */
+  function openCustomProfile() {
+    const d = newCareerCustomDraft;
+    const name = d.name.trim();
+    const short = d.short.trim().toUpperCase();
+    const error = validateCustomTeamInput({ name, short });
+    if (error) {
+      newCareerError = error;
+      customPage = 0;
+      render();
+      return;
+    }
+    const budget = customBudget();
+    if (budget.remainingUsd < 0) return render();
+    const preset = CUSTOM_TEAM_PRESETS[newCareerPreset];
+    const pu = budget.powertrain.choice;
+    newCareerProfileDraft = {
+      source: 'MODE_B', teamName: name, shortName: name, teamShort: short as TeamShort,
+      sourceTeamName: preset.label, base: d.base?.trim() || 'Silverstone, UK', rating: preset.carRating,
+      powerUnit: pu.mode === 'IN_HOUSE' ? 'Mesin sendiri' : PU_SUPPLIERS[pu.supplierId ?? 'MERCEDES'].powerUnitTag,
+      color: d.primary, livery: { primary: d.primary, secondary: d.secondary, accent: d.accent },
+      edited: false, principalName: getLocalProfileName(),
+    };
+    newCareerWizardStep = 'PROFILE';
+    newCareerError = '';
+    render();
+  }
+
+  function assignSetupDriver(id: string) {
+    const r = setupUi.roster!;
+    const slotOf = (['car1', 'car2', 'reserve'] as const).find((s) => rosterDriverId(r, s) === id);
+    const put = (slot: DriverSlot, driverId: string | null) => {
+      if (slot === 'reserve') r.reserveDriverId = driverId;
+      else if (driverId) r[slot === 'car1' ? 'car1DriverId' : 'car2DriverId'] = driverId;
+    };
+    const previous = rosterDriverId(r, setupUi.driverSlot);
+    if (slotOf === setupUi.driverSlot) return;
+    // Pembalap yang sudah dipilih di kursi lain bertukar tempat, jadi tidak pernah ganda.
+    if (slotOf) {
+      if (slotOf !== 'reserve' && !previous) return;
+      put(slotOf, previous);
+    }
+    put(setupUi.driverSlot, id);
+    if (!slotOf && setupUi.driverSlot === 'car1') setupUi.driverSlot = 'car2';
+  }
+
+  function assignSetupStaff(id: string) {
+    const r = setupUi.roster!;
+    const slot = setupUi.staffSlot;
+    if (slot === 'PU_HEAD') {
+      setupUi.pu = { mode: 'IN_HOUSE', headOfPowertrainId: id };
+      return;
+    }
+    if (slot === 'RE1' || slot === 'RE2') {
+      const re = (r.raceEngineerIds ??= {});
+      const mine = slot === 'RE1' ? 'car1EngineerId' : 'car2EngineerId';
+      const other = slot === 'RE1' ? 'car2EngineerId' : 'car1EngineerId';
+      if (re[other] === id) re[other] = re[mine];
+      re[mine] = id;
+      return;
+    }
+    (r.carEngineerIds ??= {})[slot] = id;
   }
 
   function resetUiStateForCareer() {
@@ -1601,6 +1890,8 @@ export function createGameMenu(opts: GameMenuOptions) {
     standingsSub = 'TEAMS';
     helpModalOpen = false;
     newCareerModalOpen = false;
+    launchModalOpen = false;
+    autoLaunchSeasonShown = null;
     selectedDriverProfileId = null;
     driverProfileStatsTab = 'ALL_TIME';
     // TASK-03: reset draft wizard Mode B / TASK-05: draft edit identitas & profil tim.
@@ -1612,8 +1903,8 @@ export function createGameMenu(opts: GameMenuOptions) {
     newCareerPreset = 'UNDERDOG';
     newCareerError = '';
     // TASK-04: reset pilihan paket TRC wizard.
-    newCareerTrcChoice = 'DEFAULT';
-    newCareerTrcSupplier = null;
+    setupUi = createSetupUiState();
+    customPage = 0;
     newCareerCustomDraft.name = '';
     newCareerCustomDraft.short = '';
     newCareerCustomDraft.parodyName = '';
@@ -1659,7 +1950,7 @@ export function createGameMenu(opts: GameMenuOptions) {
       newCareerProfileDraft && newCareerProfileDraft.source === 'MODE_A' && newCareerProfileDraft.teamShort === teamShort
         ? newCareerProfileDraft
         : null;
-    state = resetCareerState(teamShort, trcChoiceFromDraft());
+    state = resetCareerState(teamShort, trcChoiceFromDraft(), undefined, setupUi.pu);
     savePrincipal();
     // TASK-05: terapkan identitas & warna hasil edit dari draft profil (bila ada).
     if (profileDraft?.edited) {
@@ -1693,13 +1984,18 @@ export function createGameMenu(opts: GameMenuOptions) {
       render();
       return;
     }
-    state = resetCareerStateForCustomTeam(newCareerCustomDraft, newCareerPreset, trcChoiceFromDraft());
+    if (setupUi.roster && customBudget().remainingUsd < 0) {
+      newCareerWizardStep = 'MODE_B';
+      render();
+      return;
+    }
+    state = resetCareerStateForCustomTeam(newCareerCustomDraft, newCareerPreset, trcChoiceFromDraft(), undefined, setupUi.pu, setupUi.roster);
     savePrincipal();
     setPreSeasonTestingEnabled(state.seasonYear, wizardTesting);
     resetUiStateForCareer();
     selectedMailId = state.inbox[0]?.id ?? null;
     activeTab = 'home';
-    otNotice = `NEW CAREER · ${playerTeamName()} (${state.playerTeamId}) · TIM KE-12 · fasilitas Lv.1 · kas $${Math.round(state.balanceUsd).toLocaleString('en-US')}`;
+    otNotice = `NEW CAREER · ${playerTeamName()} (${state.playerTeamId}) · TIM KE-12 · ${CUSTOM_TEAM_PRESETS[state.customTeam?.preset ?? 'UNDERDOG'].label} · kas $${Math.round(state.balanceUsd).toLocaleString('en-US')}`;
     sessionInHub = false;
     opts.onRoundChanged?.(state.currentRound);
     opts.onSyncCareer?.();
@@ -1764,7 +2060,7 @@ export function createGameMenu(opts: GameMenuOptions) {
       return `<div class="hm-card hm-drv-card" data-jump="drivers">
         <div class="hm-rank-badge">${ord(rank)}</div>
         <span class="hm-drv-mood-tag emo-pill ${d.emotion.mood.toLowerCase()}">${d.emotion.mood}</span>
-        ${makeDriverPortraitSvg(d.teamColor, helmet, d.number)}
+        ${freshHub() && db ? face(db.id, d.teamColor, 'driver') : makeDriverPortraitSvg(d.teamColor, helmet, d.number)}
         <div class="hm-drv-info">
           <span class="hm-drv-first">${esc(parts[0] ?? '')}</span>
           <strong class="hm-drv-last">${esc(parts.slice(1).join(' ')) || code}</strong>
@@ -1949,9 +2245,11 @@ export function createGameMenu(opts: GameMenuOptions) {
           .join('')}
       </div>
       <div class="hm-wk-note">${
-        round.isSprint
-          ? `SPRINT WEEKEND · ${getParcFermeBadge(getSessionSetupState(round, wkSum.sessionId as WeekendSessionId))}`
-          : `STANDARD WEEKEND · ${getParcFermeBadge(getSessionSetupState(round, wkSum.sessionId as WeekendSessionId))}`
+        wkSum.parcFermeReopened
+          ? 'SPRINT WEEKEND · PARC FERMÉ RE-OPENED · UBAH SETUP SEBELUM GP QUALIFYING'
+          : round.isSprint
+            ? `SPRINT WEEKEND · ${getParcFermeBadge(getSessionSetupState(round, wkSum.sessionId as WeekendSessionId))}`
+            : `STANDARD WEEKEND · ${getParcFermeBadge(getSessionSetupState(round, wkSum.sessionId as WeekendSessionId))}`
       }</div>
       <div class="hm-kv-list">
         <div><span>Setup Confidence</span><b>C1 ${wkSum.verSetupPct}% · C2 ${wkSum.norSetupPct}%</b></div>
@@ -1959,9 +2257,23 @@ export function createGameMenu(opts: GameMenuOptions) {
         <div><span>3D Circuit</span><b>${round.is3dReady ? `${esc(round.circuit.toUpperCase())} 1:1 READY` : 'BAHRAIN 1:1 (NEXT: MULTI-CIRCUIT)'}</b></div>
       </div>
       ${opts.getTyreAllocationHtml ? `<div class="hm-tyre-alloc">${opts.getTyreAllocationHtml()}</div>` : ''}
+      ${
+        wkSum.parcFermeReopened
+          ? `<div class="hm-parc-reopen-banner" style="margin:6px 0;padding:8px 10px;border-radius:8px;border:1px solid rgba(56,189,248,.6);background:rgba(12,74,110,.45);color:#e0f2fe;font-size:11px;font-weight:700;letter-spacing:.03em;">🔓 PARC FERMÉ RE-OPENED · UBAH SETUP SEBELUM GP QUALIFYING (terkunci lagi saat Q1 mulai)</div>`
+          : ''
+      }
       <div class="hm-prep-actions">
-        <button class="hm-launch-btn" id="hm-go-race-btn" type="button">${sessionInHub ? 'KEMBALI KE ' + wkSum.sessionId : 'ENTER ' + wkSum.sessionId + ' IN 3D'} →</button>
-        <button class="hm-mini-go" id="hm-open-setup-btn" type="button">⚙ SETUP TUNER</button>
+        <button class="hm-launch-btn" id="hm-go-race-btn" type="button">${
+          wkSum.parcFermeReopened
+            ? 'LANJUT KE Q1 →'
+            : (sessionInHub
+                ? 'KEMBALI KE ' + wkSum.sessionId
+                : 'ENTER ' + wkSum.sessionId + ' IN 3D') + ' →'
+        }</button>
+        <button class="hm-mini-go" id="hm-open-setup-btn" type="button">${
+          wkSum.parcFermeReopened ? '⚙ SETUP TUNER (OPEN)' : '⚙ SETUP TUNER'
+        }</button>
+        <button class="hm-mini-go" id="hm-open-strategy-btn" type="button">📊 STRATEGY PLANNER</button>
         <button class="hm-mini-go" id="hm-practice" type="button">FP GARAGE</button>
       </div>
       <div class="hm-card-foot">Race Weekend Preparation</div>
@@ -2012,6 +2324,11 @@ export function createGameMenu(opts: GameMenuOptions) {
   function renderLowSpareWarning(): string {
     const alerts = getLowSpareAlerts(state);
     if (alerts.length === 0) return '';
+    if (freshHub()) {
+      // Di Gudang, part yang menipis sudah berwarna merah.
+      if (activeTab === 'cars' && carsSub === 'WAREHOUSE') return '';
+      return `<div class="hm-ot-notice gr-low">Cadangan menipis: ${esc(alerts.map((a) => PART_SHORT[a.partType]).join(', '))}. Buat di Gudang &amp; pasang.</div>`;
+    }
     const detail = alerts
       .map((a) => {
         const meta = PART_TYPE_META[a.partType];
@@ -2101,6 +2418,7 @@ export function createGameMenu(opts: GameMenuOptions) {
         ${otNotice ? `<div class="hm-ot-notice">${esc(otNotice)}</div>` : ''}
         ${renderBoardPressureBanner()}
         ${renderLowSpareWarning()}
+        ${renderGreyAreaBanner()}
         <div class="mp-panel">
           <div class="mp-overview">
             <button class="mp-car" data-jump="cars" type="button">
@@ -2130,7 +2448,7 @@ export function createGameMenu(opts: GameMenuOptions) {
         </div>
         <div class="mp-panel weekend-panel">${renderHomePrepCard(round,wkSum)}${renderPreRaceTargetCard()}${renderFastSimCard()}</div>
         <div class="mp-panel">${renderHomeEventsCard()}</div>
-        <div class="mp-panel">${renderNewCareerBar()}${renderPreSeasonTestingCard()}</div>
+        <div class="mp-panel">${renderNewCareerBar()}${renderSaveSlotsHubCard()}${renderPreSeasonTestingCard()}${renderAudioMixerCard()}${renderLaunchConceptCard()}${renderPaddockDilemmasCard()}</div>
       </div>`;
     }
     return `<div class="hm-bento">
@@ -2146,9 +2464,14 @@ export function createGameMenu(opts: GameMenuOptions) {
         ${renderNewCareerBar()}
         ${otNotice ? `<div class="hm-ot-notice">${esc(otNotice)}</div>` : ''}
         ${renderBoardPressureBanner()}
+        ${renderGreyAreaBanner()}
         ${renderWeeklyBriefingBanner()}
         ${renderPreSeasonTestingCard()}
+        ${renderSaveSlotsHubCard()}
+        ${renderAudioMixerCard()}
+        ${renderLaunchConceptCard()}
         ${renderLowSpareWarning()}
+        ${renderPaddockDilemmasCard()}
         <div class="hm-top-row">
           ${renderHomeTeamCard(myRank)}
           ${renderHomeDriverCards(d0, d1, d0Rank, d1Rank)}
@@ -2204,11 +2527,95 @@ export function createGameMenu(opts: GameMenuOptions) {
     </div>`;
   }
 
+  /** V4-19: Hub Settings — 5 Save Slots terisolasi + Duplikat / Hapus / Export / Import .json. */
+  function fmtSlotBalanceM(balanceUsd: number): string {
+    if (!Number.isFinite(balanceUsd)) return '$0.0M';
+    const sign = balanceUsd < 0 ? '-' : '';
+    return `${sign}$${(Math.abs(balanceUsd) / 1e6).toFixed(1)}M`;
+  }
+
+  function renderSaveSlotGridHtml(): string {
+    const reg = ensureSaveSlotsInitialized();
+    const slots = listSaveSlots();
+    const noticeHtml = saveSlotNotice
+      ? `<div class="save-slot-notice ${saveSlotNotice.tone === 'err' ? 'is-err' : 'is-ok'}">${esc(saveSlotNotice.text)}</div>`
+      : '';
+    const cards = slots.map((slot: SaveSlotMeta) => {
+      const isActive = slot.slotId === reg.activeSlotId;
+      const color = slot.occupied ? slot.teamColor : '#475569';
+      const confirming = pendingSlotDeleteId === slot.slotId;
+      const title = slot.occupied ? esc(slot.teamName) : 'Slot Kosong';
+      const metaHtml = slot.occupied
+        ? `<span>${slot.seasonYear} · R${slot.currentRound}/24</span><span>${esc(fmtSlotBalanceM(slot.balanceUsd))}</span><span>${esc(formatSlotUpdatedAt(slot.updatedAtIso))}</span>`
+        : '<span>Belum ada karier tersimpan</span>';
+      return `<article class="save-slot-card${slot.occupied ? '' : ' is-empty'}${isActive ? ' is-active' : ''}" style="--slot-accent:${esc(color)}">
+        <div class="save-slot-head">
+          <div class="save-slot-title">
+            <small>${esc(slot.label)}</small>
+            <strong>${title}</strong>
+          </div>
+          <div class="save-slot-badges">${isActive ? '<span class="save-slot-badge is-active">AKTIF</span>' : ''}${slot.occupied && slot.isCustomTeam ? '<span class="save-slot-badge is-custom">24M</span>' : ''}</div>
+        </div>
+        <div class="save-slot-meta">${metaHtml}</div>
+        <div class="save-slot-actions">
+          <button class="save-slot-btn is-primary" type="button" data-hm-slot-play="${slot.slotId}">${slot.occupied ? 'MAIN' : 'BARU'}</button>
+          <button class="save-slot-btn" type="button" data-hm-slot-dup="${slot.slotId}" ${slot.occupied ? '' : 'disabled'}>DUPLIKAT</button>
+          <button class="save-slot-btn${confirming ? ' is-danger' : ''}" type="button" data-hm-slot-del="${slot.slotId}" ${slot.occupied ? '' : 'disabled'}>${confirming ? 'YAKIN?' : 'HAPUS'}</button>
+          <button class="save-slot-btn" type="button" data-hm-slot-exp="${slot.slotId}" ${slot.occupied ? '' : 'disabled'}>EXPORT</button>
+          <button class="save-slot-btn" type="button" data-hm-slot-imp="${slot.slotId}">IMPORT</button>
+        </div>
+      </article>`;
+    }).join('');
+    return `${noticeHtml}<div class="save-slot-grid">${cards}</div>`;
+  }
+
+  function renderSaveSlotsHubCard(): string {
+    const slots = listSaveSlots();
+    const used = slots.filter((s) => s.occupied).length;
+    return `<div class="hm-card hm-sub-card hm-saveslots-card">
+      <div class="hm-events-head">SAVE SLOTS · ${used}/5 TERISI</div>
+      ${renderSaveSlotGridHtml()}
+      <div class="hm-ot-note">Tiap slot menyimpan karier, alokasi ban FIA, dan tes pramusim secara terpisah. Export/Import memvalidasi skema .json sebelum menimpa slot.</div>
+      <div class="hm-card-foot">Hub Settings · Multi-Slot Save</div>
+    </div>`;
+  }
+
+  function renderSaveSlotsModal(): string {
+    const slots = listSaveSlots();
+    const used = slots.filter((s) => s.occupied).length;
+    return `<div class="hm-help-backdrop" id="hm-saveslots-backdrop">
+      <div class="hm-help-modal hm-saveslots-modal">
+        <div class="hm-help-head">
+          <div>
+            <strong>SAVE SLOTS &amp; BACKUP · ${used}/5 TERISI</strong>
+            <span>Isolasi karier, alokasi ban FIA, dan tes pramusim per slot</span>
+          </div>
+          <button class="hm-guide-close" id="hm-close-saveslots" type="button">✕</button>
+        </div>
+        ${renderSaveSlotGridHtml()}
+        <div class="hm-ot-note">Pilih MAIN untuk berpindah slot (grid 22/24 mobil otomatis memuat ulang). Gunakan EXPORT/IMPORT .json untuk cadangan aman.</div>
+      </div>
+    </div>`;
+  }
+
+  function triggerSaveSlotDownload(filename: string, json: string): void {
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   /** TASK-24: Hub Settings — toggle & program Pre-Season Testing 3 hari Bahrain (H-3 s.d. H-1 GP pembuka). */
   function renderPreSeasonTestingCard(): string {
     const year = state.seasonYear;
     const pst = loadPreSeasonTestingState(year);
     const day = preSeasonTestDay(state);
+    const launchPending = isLaunchConceptPending(state);
     const programBtns = PRE_SEASON_PROGRAMS.map(
       (p) =>
         `<button class="hm-nc-tab ${preSeasonProgram === p.id ? 'active' : ''}" data-pst-program="${p.id}" type="button" title="${esc(p.blurb)}">${esc(p.label)}</button>`,
@@ -2237,10 +2644,195 @@ export function createGameMenu(opts: GameMenuOptions) {
         <div><span>Jendela</span><b>${esc(windowText)}</b></div>
       </div>
       <div class="hm-ot-btn-row">
-        <button class="hm-mini-go" data-pst-run="${preSeasonProgram}" type="button" ${day && !day.done ? '' : 'disabled'}>RUN TEST DAY${day ? ` ${day.day}` : ''} →</button>
+        <button class="hm-mini-go" data-pst-run="${preSeasonProgram}" type="button" ${day && !day.done && !launchPending ? '' : 'disabled'}>RUN TEST DAY${day ? ` ${day.day}` : ''} →</button>
       </div>
+      ${launchPending ? '<div class="hm-ot-note">Pilih Car Launch Concept dulu — RUN TEST DAY terkunci sampai konsep ditentukan.</div>' : ''}
       ${pst.lastNote ? `<div class="hm-ot-notice">${esc(pst.lastNote)}</div>` : ''}
       <div class="hm-card-foot">Hub Settings · Pre-Season Testing</div>
+    </div>`;
+  }
+
+  /** V4-18: Hub Settings — 3-channel Procedural Audio Mixer (Engine / SFX / Voice). */
+  function renderAudioMixerCard(): string {
+    if (!opts.getAudioMixer) return '';
+    const mix = opts.getAudioMixer();
+    const audioOn = opts.isAudioEnabled?.() ?? false;
+    const row = (key: 'engineVol' | 'sfxVol' | 'voiceVol', label: string) =>
+      `<label class="hm-audio-row">
+        <span>${label}</span>
+        <input type="range" min="0" max="100" step="5" value="${mix[key]}" data-audio-mix="${key}" aria-label="${label} Volume">
+        <b data-audio-val="${key}">${mix[key]}%</b>
+      </label>`;
+    return `<div class="hm-card hm-sub-card hm-audio-mixer">
+      <div class="hm-events-head">AUDIO MIXER · 3-CHANNEL</div>
+      <div class="hm-ot-btn-row">
+        <button class="hm-mini-go ${audioOn ? 'active' : ''}" data-audio-toggle="1" type="button" aria-pressed="${String(audioOn)}">${audioOn ? 'AUDIO: ON' : 'AUDIO: OFF'}</button>
+        <button class="hm-mini-go" data-audio-test="1" type="button">TEST SFX</button>
+      </div>
+      <div class="hm-audio-sliders">
+        ${row('engineVol', 'Engine')}
+        ${row('sfxVol', 'SFX')}
+        ${row('voiceVol', 'Voice')}
+      </div>
+      <div class="hm-ot-note">100% Web Audio prosedural · otomatis meredam kerb/gun/rain saat 15x/30x · tersimpan lokal.</div>
+      <div class="hm-card-foot">Hub Settings · Audio Mixer</div>
+    </div>`;
+  }
+
+  /** V3-13: kartu dilema paddock kontekstual (1–2 per ~3 GP) dengan chip dampak visual. */
+  function renderPaddockDilemmasCard(): string {
+    const active = state.paddockEvents?.active ?? [];
+    if (active.length === 0) return '';
+    const items = active.map((d) => {
+      const choices = d.choices.map((c) => {
+        const chips = chipsForImpact(c.impacts).map((ch) => `<i class="hm-chip ${ch.tone}">${esc(ch.text)}</i>`).join('');
+        return `<button class="hm-paddock-choice" type="button" data-paddock-choice="${esc(d.id)}" data-paddock-pick="${esc(c.id)}">
+          <b>${esc(c.label)}</b>
+          <span class="hm-paddock-chips">${chips}</span>
+        </button>`;
+      }).join('');
+      return `<div class="hm-paddock-item">
+        <div class="hm-paddock-item-head">
+          <span class="hm-paddock-kind" aria-hidden="true">${esc(PADDOCK_KIND_ICON[d.kind] ?? '🏁')}</span>
+          <div><strong>${esc(d.title)}</strong><small>${esc(d.subject)}</small></div>
+          <span class="hm-paddock-round">R${d.round}</span>
+        </div>
+        <div class="hm-paddock-choices">${choices}</div>
+      </div>`;
+    }).join('');
+    return `<div class="hm-card hm-sub-card hm-paddock-card">
+      <div class="hm-events-head">PADDOCK DILEMMAS · ${active.length} ACTIVE</div>
+      <div class="hm-paddock-list">${items}</div>
+      <div class="hm-card-foot">Paddock · Quick Decisions</div>
+    </div>`;
+  }
+
+  /** V3-13: kartu Next-Year Car Launch Concept (CTA pending / ringkasan alokasi terpilih). */
+  function renderLaunchConceptCard(): string {
+    const launch = state.paddockEvents?.launch;
+    if (!launch || launch.season !== state.seasonYear) return '';
+    const preSeason = state.currentRound === 1 && !state.raceCompletedThisRound;
+    if (!launch.pending && !preSeason) return '';
+    if (launch.pending) {
+      const preview = previewLaunchConcept(state, 'BALANCED');
+      if (!preview) return '';
+      const carryPct = preview.poolPts > 0 ? Math.round((preview.basePts / preview.poolPts) * 100) : 0;
+      return `<div class="hm-card hm-sub-card hm-launch-card pending">
+        <div class="hm-events-head">NEXT-YEAR CAR LAUNCH CONCEPT · ${state.seasonYear}</div>
+        <div class="hm-launch-cta">
+          <div class="hm-launch-pool">
+            <span>Research pool</span>
+            <strong>${preview.poolPts} <small>pts</small></strong>
+            <div class="hm-launch-meter"><i style="width:${carryPct}%"></i></div>
+            <small>Carry ${preview.basePts} + Launch bonus ${preview.grantPts}</small>
+          </div>
+          <div class="hm-launch-pills">
+            ${LAUNCH_CONCEPT_ORDER.map((id) => `<span style="--accent:${LAUNCH_CONCEPTS[id].accent}">${esc(LAUNCH_CONCEPTS[id].short)}</span>`).join('')}
+          </div>
+          <button class="hm-mini-go hm-launch-open" type="button" data-launch-open>CHOOSE CONCEPT →</button>
+        </div>
+        <div class="hm-card-foot">Launch Concept · Before Pre-Season Testing</div>
+      </div>`;
+    }
+    const concept = launch.chosen ? LAUNCH_CONCEPTS[launch.chosen] : null;
+    const allocated = launch.allocated;
+    if (!concept || !allocated) return '';
+    const maxPts = Math.max(1, ...PART_TYPES.map((part) => allocated[part] ?? 0));
+    const bars = PART_TYPES.map((part) => {
+      const pts = allocated[part] ?? 0;
+      const width = Math.round((pts / maxPts) * 100);
+      return `<div class="hm-launch-bar"><span>${esc(PART_TYPE_META[part].short)}</span><i><em style="width:${width}%"></em></i><b>${pts.toFixed(1)}</b></div>`;
+    }).join('');
+    return `<div class="hm-card hm-sub-card hm-launch-card applied" style="--accent:${concept.accent}">
+      <div class="hm-events-head">CAR LAUNCH CONCEPT · ${esc(concept.label.toUpperCase())} · ${state.seasonYear}</div>
+      <div class="hm-launch-bars">${bars}</div>
+      <div class="hm-card-foot">${esc(concept.label)} · ${state.nextSeasonResearchPts} Research Pts</div>
+    </div>`;
+  }
+
+  /** V3-13: FIA Prize Giving Gala modal — 6 kartu trofi + ringkasan finansial musim. */
+  function renderPaddockGalaModal(): string {
+    const gala = state.paddockEvents?.gala;
+    if (!gala || !gala.pending) return '';
+    const fin = gala.finance;
+    const maxBar = Math.max(1, fin.incomeUsd, fin.expenseUsd);
+    const inPct = Math.max(3, Math.min(100, Math.round((fin.incomeUsd / maxBar) * 100)));
+    const outPct = Math.max(3, Math.min(100, Math.round((fin.expenseUsd / maxBar) * 100)));
+    const closing = `${fin.closingBalanceUsd < 0 ? '−' : ''}$${Math.abs(fin.closingBalanceUsd).toLocaleString('en-US')}`;
+    const prize = `$${Math.round(fin.prizeUsd).toLocaleString('en-US')}`;
+    const awards = gala.awards.map((a) => `<div class="hm-gala-award" style="--accent:${esc(a.accent)}">
+      <span class="hm-gala-icon" aria-hidden="true">${esc(a.icon)}</span>
+      <small>${esc(a.label)}</small>
+      <strong>${esc(a.winner)}</strong>
+      <em>${a.team ? esc(a.team) : '&nbsp;'}</em>
+      <b>${esc(a.value)}</b>
+    </div>`).join('');
+    return `<div class="hm-paddock-backdrop" id="hm-gala-backdrop">
+      <div class="hm-paddock-modal hm-gala-modal" role="dialog" aria-modal="true" aria-label="FIA Prize Giving Gala ${gala.season}">
+        <div class="hm-gala-head">
+          <div>
+            <small>FIA PRIZE GIVING GALA · ${gala.season}</small>
+            <strong>SEASON HONOURS</strong>
+          </div>
+          <button class="hm-paddock-close" type="button" data-gala-close aria-label="Close">✕</button>
+        </div>
+        <div class="hm-gala-grid">${awards}</div>
+        <div class="hm-gala-finance">
+          <div class="hm-gala-fin-head"><span>Season Finance</span><b>${closing}</b></div>
+          <div class="hm-gala-fin-row in"><span>IN</span><i><em style="width:${inPct}%"></em></i><b>${formatPaddockCash(fin.incomeUsd)}</b></div>
+          <div class="hm-gala-fin-row out"><span>OUT</span><i><em style="width:${outPct}%"></em></i><b>${formatPaddockCash(-fin.expenseUsd)}</b></div>
+          <div class="hm-gala-kpis">
+            <span>Net <b>${formatPaddockCash(fin.netUsd)}</b></span>
+            <span>Prize <b>${prize}</b></span>
+            <span>Cap <b>$${fin.costCapSpentM.toFixed(1)}M</b></span>
+          </div>
+        </div>
+        <div class="hm-paddock-actions">
+          <button class="hm-mini-go hm-paddock-primary" type="button" data-gala-close>CONTINUE →</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  /** V3-13: Next-Year Car Launch Concept modal — 4 konsep dengan bar alokasi poin riset. */
+  function renderLaunchConceptModal(): string {
+    const basePreview = previewLaunchConcept(state, 'BALANCED');
+    if (!basePreview) return '';
+    const pool = basePreview.poolPts;
+    const options = LAUNCH_CONCEPT_ORDER.map((id) => {
+      const meta = LAUNCH_CONCEPTS[id];
+      const preview = previewLaunchConcept(state, id);
+      if (!preview) return '';
+      const bars = PART_TYPES.map((part) => {
+        const pts = preview.allocated[part] ?? 0;
+        const pct = pool > 0 ? Math.round((pts / pool) * 100) : 0;
+        return `<div class="hm-launch-bar"><span>${esc(PART_TYPE_META[part].short)}</span><i><em style="width:${pct}%"></em></i><b>${pts.toFixed(1)}</b></div>`;
+      }).join('');
+      return `<div class="hm-launch-option" style="--accent:${meta.accent}">
+        <div class="hm-launch-option-head">
+          <span class="hm-launch-dot" aria-hidden="true"></span>
+          <div><strong>${esc(meta.label)}</strong><small>${esc(meta.tagline)}</small></div>
+        </div>
+        <div class="hm-launch-bars">${bars}</div>
+        <button class="hm-mini-go hm-launch-pick" type="button" data-launch-pick="${id}">SELECT ${esc(meta.short)} →</button>
+      </div>`;
+    }).join('');
+    return `<div class="hm-paddock-backdrop" id="hm-launch-backdrop">
+      <div class="hm-paddock-modal hm-launch-modal" role="dialog" aria-modal="true" aria-label="Next-Year Car Launch Concept">
+        <div class="hm-gala-head">
+          <div>
+            <small>NEXT-YEAR CAR LAUNCH CONCEPT · ${state.seasonYear}</small>
+            <strong>ALLOCATE ${pool} RESEARCH PTS</strong>
+          </div>
+          <button class="hm-paddock-close" type="button" data-launch-close aria-label="Close">✕</button>
+        </div>
+        <div class="hm-launch-summary">
+          <span>Carry <b>${basePreview.basePts}</b></span>
+          <span>Launch bonus <b>+${basePreview.grantPts}</b></span>
+          <span>Pool <b>${pool} pts</b></span>
+        </div>
+        <div class="hm-launch-grid">${options}</div>
+      </div>
     </div>`;
   }
 
@@ -2268,7 +2860,9 @@ export function createGameMenu(opts: GameMenuOptions) {
       <div class="hm-card hm-detail-pane">
         <div class="hm-detail-meta"><span>${esc(sel.from)} · ${esc(sel.role)}</span><small>${esc(fmtDate(sel.dateIso))}</small></div>
         <h3>${esc(sel.subject)}</h3>
-          <p>${esc(sel.body)}</p>${renderStaffOffers(sel.id)}
+          ${sel.role === 'Silly Season Transfer Ticker' ? renderSillySeasonTicker(sel) : sel.subject.startsWith(FIA_DIRECTIVE_MAIL_PREFIX) ? renderFiaDirective(sel.body) : `<p class="hm-mail-body">${esc(sel.body)}</p>`}${
+            sel.subject.startsWith(EUREKA_MAIL_PREFIX) && sel.subject.includes(state.greyAreaProgram.pendingDiscovery?.title ?? '\0') ? renderEurekaPanel() : ''
+          }${sel.role === 'Spy Photographer' && sel === state.inbox.find((m) => m.role === 'Spy Photographer') ? renderSpyPanel() : ''}${renderStaffOffers(sel.id)}${renderExitUltimatums(sel.id)}
         ${otNotice ? `<div class="hm-ot-notice" role="status">${esc(otNotice)}</div>` : ''}
         <div class="hm-detail-actions">
           ${
@@ -2291,6 +2885,94 @@ export function createGameMenu(opts: GameMenuOptions) {
         </div>
       </div>
     </div>`;
+  }
+
+  /** V4-14: email Technical Directive sebagai kartu (baris "label: isi"). */
+  function renderFiaDirective(body: string): string {
+    const rows = body.split('\n').map((line) => {
+      const cut = line.indexOf(':');
+      return `<div><span>${esc(line.slice(0, cut))}</span><b>${esc(line.slice(cut + 1).trim())}</b></div>`;
+    });
+    return `<div class="hm-fia-td"><strong>FIA TECHNICAL DIRECTIVE</strong><div class="hm-kv-list">${rows.join('')}</div></div>`;
+  }
+
+  const greyChip = (text: string, tone: 'good' | 'bad' | 'neutral' = 'neutral'): string =>
+    `<i class="hm-chip ${tone}">${esc(text)}</i>`;
+
+  /** V4-14: konsep Eureka yang menunggu keputusan (3 pilihan). */
+  function renderEurekaPanel(): string {
+    const d = state.greyAreaProgram.pendingDiscovery;
+    if (!d) return '';
+    const days = Math.max(0, daysBetweenIso(state.currentDateIso, d.expiresIso));
+    const cost = `$${d.prototypeCostM.toFixed(2)}M`;
+    const poor = state.balanceUsd < d.prototypeCostM * 1_000_000 ? 'disabled' : '';
+    const legalPct = Math.round(clarificationLegalChance(d.tier) * 100);
+    const risk = d.fiaCleared
+      ? greyChip('100% LEGAL · Heat 0%', 'good')
+      : greyChip(GREY_AREA_TIER_META[d.tier].shortLabel, d.tier === 'LEGAL_LOOPHOLE' ? 'good' : 'bad');
+    const engineer = carEngineerDisplayName(
+      CAR_ENGINEERS_DATABASE.find((e) => e.id === d.sourceEngineerId),
+      d.sourceEngineerName,
+    );
+    return `<div class="hm-paddock-item hm-eureka">
+      <div class="hm-paddock-item-head">
+        <div><strong>EUREKA! ${esc(d.title)}</strong><small>${esc(engineer)} · ${esc(PART_TYPE_META[d.partType].label)}${
+          d.fromNewRegulation ? ' · celah aturan baru' : ''
+        }</small></div>
+        <span class="hm-paddock-round">${days > 0 ? `${days} hari lagi` : 'Hari terakhir'}</span>
+      </div>
+      <div class="hm-paddock-choices">
+        <div class="hm-paddock-choice hm-eureka-approve">
+          <b>APPROVE SECRET PROTOTYPE</b>
+          <span class="hm-paddock-chips">${greyChip(`+${d.lapGainSec.toFixed(2)} dtk/lap`, 'good')}${greyChip(cost)}${greyChip(`${d.prototypeDays} hari`)}${risk}</span>
+          <span class="hm-eureka-modes">
+            <button type="button" data-eureka="SUBTLE" ${poor}>SUBTLE</button>
+            <button type="button" data-eureka="FULL_BLAST" ${poor}>FULL BLAST</button>
+          </span>
+        </div>
+        ${
+          d.fiaCleared
+            ? ''
+            : `<button class="hm-paddock-choice" type="button" data-eureka="FIA">
+          <b>ASK FIA CLARIFICATION</b>
+          <span class="hm-paddock-chips">${greyChip(`${legalPct}% jadi legal, Heat 0%`, 'good')}${greyChip(`${100 - legalPct}% ditutup FIA`, 'bad')}${greyChip('Jika ditutup: +3 Rep, rival ikut kena')}</span>
+        </button>`
+        }
+        <button class="hm-paddock-choice" type="button" data-eureka="REJECT">
+          <b>REJECT &amp; PLAY SAFE</b>
+          <span class="hm-paddock-chips">${greyChip('+2 Board Confidence', 'good')}${greyChip('Tanpa risiko')}</span>
+        </button>
+      </div>
+    </div>`;
+  }
+
+  /** V4-14: respons cepat saat fotografer memotret part rahasia. */
+  function renderSpyPanel(): string {
+    const spy = state.greyAreaProgram.spyEvent;
+    const active = state.greyAreaProgram.active;
+    if (!spy || !active) return '';
+    const days = Math.max(0, daysBetweenIso(state.currentDateIso, spy.expiresIso));
+    return `<div class="hm-paddock-item hm-spy">
+      <div class="hm-paddock-item-head">
+        <div><strong>Paddock Photographer Spied Your Car!</strong><small>${esc(PART_TYPE_META[active.partType].label)}${
+          spy.reason === 'CRANE' ? ' · difoto saat diangkat crane' : ''
+        } · Heat ${active.heatPct.toFixed(0)}%</small></div>
+        <span class="hm-paddock-round">${days > 0 ? `${days} hari lagi` : 'Hari terakhir'}</span>
+      </div>
+      <div class="hm-paddock-choices">
+        <button class="hm-paddock-choice" type="button" data-spy="DECOY" ${state.balanceUsd < 400_000 ? 'disabled' : ''}>
+          <b>DEPLOY AERO DECOY</b><span class="hm-paddock-chips">${greyChip('−12% Heat', 'good')}${greyChip('$400k')}</span></button>
+        <button class="hm-paddock-choice" type="button" data-spy="SUBTLE" ${active.mode === 'SUBTLE' ? 'disabled' : ''}>
+          <b>DROP TO SUBTLE</b><span class="hm-paddock-chips">${greyChip(active.mode === 'SUBTLE' ? 'Sudah SUBTLE' : 'Pace turun separuh', 'bad')}${greyChip('Heat tetap')}</span></button>
+        <button class="hm-paddock-choice" type="button" data-spy="IGNORE">
+          <b>IGNORE</b><span class="hm-paddock-chips">${greyChip('+8% Heat', 'bad')}${greyChip('Gratis')}</span></button>
+      </div>
+    </div>`;
+  }
+
+  function renderGreyAreaBanner(): string {
+    const body = renderEurekaPanel() + renderSpyPanel();
+    return body ? `<div class="hm-grey-banner">${body}</div>` : '';
   }
 
   function renderCalendarOrCircuits(isCalendar: boolean): string {
@@ -2759,15 +3441,19 @@ export function createGameMenu(opts: GameMenuOptions) {
     if (active) {
       const meta = GREY_AREA_TIER_META[active.tier];
       const rawRate = active.mode === 'FULL_BLAST' ? active.fullBlastHeatPerRace : active.subtleHeatPerRace;
-      const effRate = rawRate * (1 - active.packagingHeatReductionPct / 100);
+      const effRate = active.fiaCleared ? 0 : rawRate * (1 - active.packagingHeatReductionPct / 100);
       const heatPct = active.heatPct;
       const heatTag =
         heatPct >= GREY_AREA_WITHDRAW_HEAT_THRESHOLD
           ? '<span class="hm-status-tag sprint">RUMOR FIA AKTIF</span>'
-          : '<span class="hm-status-tag ready">BELUM ADA RUMOR</span>';
+          : active.fiaCleared
+            ? '<span class="hm-status-tag ready">100% LEGAL</span>'
+            : heatPct >= 45
+              ? '<span class="hm-status-tag sprint">RAWAN INSPEKSI 8–15%/GP</span>'
+              : '<span class="hm-status-tag ready">BELUM ADA RUMOR</span>';
       const copyInfo =
         active.tier === 'LEGAL_LOOPHOLE' && active.copyAtAbsRound !== null
-          ? ` · ditiru rival ${Math.max(1, active.copyAtAbsRound - active.startedAbsRound)} seri lagi`
+          ? ` · ditiru rival ${Math.max(1, active.copyAtAbsRound - (state.seasonYear * 24 + state.currentRound - 1))} seri lagi`
           : '';
       const modeButtons = (Object.keys(GREY_AREA_MODE_LABELS) as GreyAreaMode[])
         .map(
@@ -2791,29 +3477,24 @@ export function createGameMenu(opts: GameMenuOptions) {
       </div>
       <div class="hm-ot-note">Whistleblower: mengganti/memecat engineer atau driver saat inovasi aktif menambah +25% Heat. Crash + Crane +35% (× durabilitas bobot mobil). Finis P1–P3 / Pole memicu inspeksi Parc Fermé +8–14% Heat.</div>`;
     } else {
-      const proposals = getGreyAreaProposals(state);
-      const rows = proposals
-        .map((p) => {
-          const meta = GREY_AREA_TIER_META[p.tier];
-          return `<div class="hm-row-card">
-            <div>
-              <strong>${esc(meta.shortLabel)} · ${esc(p.title)}</strong>
-              <small>${esc(p.concept)} · sumber ${sourceName(p.sourceEngineerName)} (${esc(p.sourceRole)}) · peluang ronde ini +${p.lapGainSec.toFixed(2)} dtk/lap (range +${meta.minGainSec.toFixed(2)}–${meta.maxGainSec.toFixed(2)})</small>
-              <small>SUBTLE +${p.subtleHeatPerRace.toFixed(1)}% Heat/race (Q3/overtake) · FULL BLAST +${p.fullBlastHeatPerRace.toFixed(1)}% Heat/race (tiap lap) · Clever Packaging −${p.packagingHeatReductionPct.toFixed(0)}%</small>
-              <small>${esc(p.riskSummary)}</small>
-            </div>
-            <div class="hm-row-right">
-              <button class="hm-upg-btn" data-grey-start="${p.tier}" type="button">AMBIL INOVASI</button>
-            </div>
-          </div>`;
-        })
-        .join('');
-      activeBlock = `<div class="hm-kv-list">
-          <div><span>Status Program</span><b>Tidak ada inovasi aktif · pilih 1 konsep rahasia dari TD / HoA / Chief Designer</b></div>
-        </div>
-        <div class="hm-table-list">${rows}</div>
-        <div class="hm-ot-note">6 faktor deteksi FIA: (1) Clever Packaging TD &amp; CD OVR tinggi menekan laju Heat −25..40%; (2) SUBTLE MODE +4–7%/race vs FULL BLAST +18–25%/race; (3) inspeksi Podium Parc Fermé P1–P3/Pole; (4) crash + crane +35% Heat; (5) whistleblower staf yang dibajak/dipecat; (6) rumor Heat ≥ ${GREY_AREA_WITHDRAW_HEAT_THRESHOLD}% di Inbox → tarik mundur sukarela selamat dari DSQ/TD.</div>`;
+      activeBlock = `<div class="hm-ot-note">Belum ada part rahasia di mobil. Engineer bisa menemukan celah kapan saja sepanjang musim, paling sering tepat setelah aturan baru.</div>`;
     }
+
+    const proto = prog.prototypeInProgress;
+    const huntBlock = huntLoopholeBlock(state);
+    const protoLeft = proto ? Math.max(0, daysBetweenIso(state.currentDateIso, proto.completesIso)) : 0;
+    const protoDone = proto ? Math.round((100 * Math.max(0, proto.prototypeDays - protoLeft)) / proto.prototypeDays) : 0;
+    const discoveryBlock = `${renderEurekaPanel()}${renderSpyPanel()}${
+      proto
+        ? `<div class="hm-row-card hm-grey-row"><div><strong>Prototipe rahasia · ${esc(proto.title)}</strong>
+            <small>+${proto.lapGainSec.toFixed(2)} dtk/lap · ${esc(GREY_AREA_MODE_LABELS[proto.mode])} · selesai ${esc(fmtDate(proto.completesIso))} (${protoLeft} hari)</small>
+            <div class="hm-evidence"><i style="width:${protoDone}%"></i></div></div></div>`
+        : ''
+    }
+      <div class="hm-row-card hm-grey-row"><div><strong>Task Engineers: Hunt Loophole</strong>
+        <small>${huntBlock ? esc(huntBlock) : `Peluang berhasil ${Math.round(huntSuccessChance(state) * 100)}% · hasil 3–7 hari${isGoldenWindow(state) ? ' · Golden Window aturan baru' : ''}`}</small></div>
+        <div class="hm-row-right"><button class="hm-mini-go" data-grey-hunt="1" type="button" ${huntBlock ? 'disabled' : ''}>HUNT · $0.5M</button></div>
+      </div>`;
 
     const historyRows = prog.history
       .slice(0, 3)
@@ -2830,7 +3511,8 @@ export function createGameMenu(opts: GameMenuOptions) {
         .map(
           (s) => `<div class="hm-row-card">
             <div><strong>${esc(teamNameByShort(s.teamShort))} · ${esc(s.teamShort)}</strong>
-            <small>Lonjakan pace +${s.jumpPct.toFixed(1)}% terdeteksi R${s.detectedRound} ${s.detectedSeason} — paket upgrade mencurigakan.</small></div>
+            <small>Pace +${s.jumpPct.toFixed(1)}% di R${s.detectedRound} · dugaan ${esc(PART_TYPE_META[s.suspectedPart].label)} · bukti ${s.evidencePct}%</small>
+            <div class="hm-evidence" role="img" aria-label="Bukti ${s.evidencePct}%"><i style="width:${s.evidencePct}%"></i></div></div>
             <div class="hm-row-right">
               <button class="hm-mini-go" data-grey-protest="${esc(s.teamShort)}" type="button" ${
                 state.balanceUsd < GREY_AREA_PROTEST_FEE_USD ? 'disabled' : ''
@@ -2840,12 +3522,37 @@ export function createGameMenu(opts: GameMenuOptions) {
         )
         .join('') || '<div class="hm-ot-note">Belum ada lonjakan kecepatan tim AI yang mencurigakan untuk diprotes.</div>';
 
+    const queryWait = technicalQueryCooldown(state);
+    const queryRow = `<div class="hm-row-card hm-grey-row"><div><strong>Technical Query</strong>
+        <small>${queryWait > 0 ? `Bisa dikirim lagi ${queryWait} hari lagi` : 'Minta FIA memeriksa satu rival untuk menajamkan bukti'}</small></div>
+      <div class="hm-row-right hm-query"><select data-grey-query-team aria-label="Tim untuk Technical Query">${Object.keys(state.aiTeamPrincipals.teams)
+        .map((t) => `<option value="${esc(t)}">${esc(t)}</option>`)
+        .join('')}</select>
+      <button class="hm-mini-go" data-grey-query="1" type="button" ${
+        queryWait > 0 || state.balanceUsd < GREY_AREA_QUERY_COST_USD ? 'disabled' : ''
+      }>KIRIM · $150k</button></div></div>`;
+    const tensionLabel = { SUSPICION: 'Curiga', QUERY: 'Technical Query', TD_ISSUED: 'TD terbit', CLEARED: 'Dinyatakan legal' };
+    const tensionRows =
+      prog.paddockTensions
+        .map(
+          (t) => `<div class="hm-tension${t.target === state.playerTeamId ? ' mine' : ''}">
+            <b>${esc(t.accuser)} ⚡ ${esc(t.target)}</b>
+            <span>${esc(t.note)} · ${esc(PART_TYPE_META[t.partType].label)}</span>
+            <em class="${t.status === 'TD_ISSUED' ? 'bad' : t.status === 'CLEARED' ? 'good' : ''}">${tensionLabel[t.status]}</em>
+            <div class="hm-evidence" role="img" aria-label="Ketegangan ${Math.round(t.levelPct)}%"><i style="width:${Math.round(t.levelPct)}%"></i></div>
+          </div>`,
+        )
+        .join('') || '<div class="hm-ot-note">Paddock masih tenang, belum ada tim yang saling mencurigai.</div>';
+
     return `<div class="hm-card hm-sub-card">
-      <div class="hm-events-head">Grey Area Innovation &amp; FIA Heat Meter · ${active ? `${esc(GREY_AREA_TIER_META[active.tier].shortLabel)} · Heat ${active.heatPct.toFixed(0)}%` : 'Pilih Inovasi Rahasia'}</div>
+      <div class="hm-events-head">Grey Area Innovation &amp; FIA Heat Meter · ${active ? `${esc(GREY_AREA_TIER_META[active.tier].shortLabel)} · Heat ${active.heatPct.toFixed(0)}%` : 'Belum ada part rahasia'}</div>
       ${activeBlock}
+      <div class="hm-table-list">${discoveryBlock}</div>
       ${bannedNote ? `<div class="hm-ot-note">${esc(bannedNote)}</div>` : ''}
       <div class="hm-events-head" style="margin-top:8px">Protes Tim AI · Lonjakan Pace Mencurigakan ($${(GREY_AREA_PROTEST_FEE_USD / 1000).toFixed(0)}k/protes)</div>
-      <div class="hm-table-list">${suspectRows}</div>
+      <div class="hm-table-list">${suspectRows}${queryRow}</div>
+      <div class="hm-events-head" style="margin-top:8px">Paddock Suspicion &amp; Rivalries</div>
+      <div class="hm-tension-list">${tensionRows}</div>
       ${
         historyRows
           ? `<div class="hm-events-head" style="margin-top:8px">Riwayat Inovasi Grey Area</div><div class="hm-table-list">${historyRows}</div>`
@@ -2860,6 +3567,7 @@ export function createGameMenu(opts: GameMenuOptions) {
   function renderGridComparison(): string {
     const { axes, rivals, player, count } = computeGridCarComparison(state, comparisonCar);
     const rival = rivals.includes(comparisonRival) ? comparisonRival : '';
+    if (freshHub()) return carMap({ axes, rivals, player, count, rival, car: comparisonCar });
     const benchmark = axes.map(a => rival ? a.values[rival] : a.best);
     // Shared zoom across all teams so changing the rival never changes the scale.
     const values = axes.flatMap(a => Object.values(a.values));
@@ -2921,15 +3629,34 @@ export function createGameMenu(opts: GameMenuOptions) {
     </section>`;
   }
 
+  function renderRdStrip(): string {
+    if (!freshHub()) return '';
+    const pool = getRdPoolUsage(state);
+    const atr = state.atrState;
+    return rdStrip({
+      projects: state.activeRdProjects.map((p) => ({
+        label: PART_TYPE_META[p.partType].label,
+        daysLeft: p.daysRemaining,
+        totalDays: p.totalDays,
+        gain: p.perfGain,
+        research: p.mode === 'RESEARCH',
+      })),
+      maxSlots: getMaxRdSlots(state),
+      idleEngineers: pool.idleEngineers,
+      engineers: pool.poolSize,
+      wt: [atr.remainingWtRuns, atr.totalWtRuns],
+      cfd: [atr.remainingCfdRuns, atr.totalCfdRuns],
+    });
+  }
+
   function renderCarsDevTab(): string {
-    return `${renderGridComparison()}<div class="hm-grid-2">
+    return `${renderRdStrip()}${renderGridComparison()}<div class="hm-grid-2">
       ${renderRdDesignerCard()}
       ${renderLeadEngineerRecommendationCard()}
     </div>
     ${renderDriverFeedbackCard()}
     ${renderCarWeightCard()}
     ${renderCorrelationCard()}
-    ${renderGreyAreaCard()}
     ${renderTrcProgramCard()}
     <div class="hm-card hm-sub-card">
       <div class="hm-events-head">Active R&amp;D Projects (${state.activeRdProjects.length})</div>
@@ -2982,6 +3709,34 @@ export function createGameMenu(opts: GameMenuOptions) {
     const spareCap = getMaxSpareStockPerPart(state);
     const queueUsage = getProductionQueueUsage(state);
     const slotsFull = queueUsage.busy >= queueUsage.slots;
+    if (freshHub()) {
+      const specs: GarageSpec[] = state.partBlueprints.map((bp) => ({
+        id: bp.id,
+        part: bp.partType,
+        version: bp.specVersion,
+        rating: bp.perfRating,
+        spares: getGarageSpares(state, bp.id),
+        queued: getQueuedUnits(state, bp.id),
+        headroom: getSpareStockHeadroom(state, bp.id),
+        onCar: [state.fittedSpecs.car1[bp.partType] === bp.id, state.fittedSpecs.car2[bp.partType] === bp.id],
+        quotes: (['NORMAL', 'RUSH', 'EMERGENCY'] as const).map((speed) => ({ speed, ...quoteManufacture(state, bp, speed) })),
+      }));
+      const fittedOn = (car: 0 | 1) => Object.fromEntries(specs.filter((s) => s.onCar[car]).map((s) => [s.part, s]));
+      return garage({
+        specs,
+        selectedId: stockChoice,
+        cap: spareCap,
+        slots: [queueUsage.busy, queueUsage.slots],
+        orders: state.manufacturingQueue.map((o) => ({
+          part: o.partType,
+          version: state.partBlueprints.find((b) => b.id === o.blueprintId)?.specVersion ?? 1,
+          units: o.units,
+          daysLeft: o.daysRemaining,
+          totalDays: o.totalDays,
+        })),
+        fitted: [fittedOn(0), fittedOn(1)],
+      });
+    }
     const stockMobile = mobileHub.matches && !previewMobile;
     const blueprints = state.partBlueprints
       .slice()
@@ -3062,6 +3817,26 @@ export function createGameMenu(opts: GameMenuOptions) {
   function renderCarsPuTab(): string {
     const rack = mobileHub.matches && !previewMobile;
     const carKeys = ['car1', 'car2'] as const;
+    if (freshHub()) {
+      return engineStock(carKeys.map((key, idx) => {
+        const pool = state.puPool[key];
+        const seat = idx as 0 | 1;
+        return {
+          key,
+          driver: driverLabelForSeat(seat),
+          lowestPct: getCarPuWearPct(state, seat),
+          penalty: state.pendingGridPenalty[key],
+          types: PU_COMPONENT_TYPES.map((type) => ({
+            type,
+            label: PU_COMPONENT_LABELS[type],
+            installedId: pool.installed[type],
+            units: pool.components.filter((c) => c.type === type).map((c) => ({ id: c.id, health: Math.max(0, 100 - c.wearPct), extra: Boolean(c.isExtra) })),
+            extraCostM: PU_EXTRA_COST_M[type],
+            extraPenalty: type === 'GBX' || (pool.extraPurchased[type] ?? 0) > 0 ? 5 : 10,
+          })),
+        };
+      }));
+    }
     return `<div class="hm-grid-2">
       ${carKeys
         .map((carKey, idx) => {
@@ -3088,10 +3863,10 @@ export function createGameMenu(opts: GameMenuOptions) {
                   )
                   .join('');
                 const extras = pool.extraPurchased[type] ?? 0;
-                const nextPenalty = extras === 0 ? 10 : 5;
+                const nextPenalty = type === 'GBX' || extras > 0 ? 5 : 10;
                 return `<div class="hm-row-card">
                   <div>
-                    <strong>${PU_COMPONENT_LABELS[type]}</strong>
+                    <strong>${PU_COMPONENT_LABELS[type]} ${type === 'GBX' ? '<span class="hm-ovr-pill">4 gratis · +5 grid</span>' : ''}</strong>
                     ${rack ? `<div class="unit-rack">${pool.components.filter(c=>c.type===type).map(c=>{
                       const health=Math.max(0,100-c.wearPct);
                       return `<button type="button" data-unit-id="${esc(c.id)}" aria-pressed="${c.id===installedId}" style="--level:${health}%;--health:${health<45?'#ff735b':'#51dabb'}">
@@ -3324,6 +4099,7 @@ export function createGameMenu(opts: GameMenuOptions) {
       carsSub,
       [
         { id: 'DEV', label: 'Development' },
+        { id: 'GREY', label: 'Grey Area' },
         { id: 'WAREHOUSE', label: 'Warehouse & Fitting' },
         { id: 'PU', label: 'Power Unit Pool' },
         { id: 'POWERTRAIN', label: 'Powertrain' },
@@ -3336,6 +4112,8 @@ export function createGameMenu(opts: GameMenuOptions) {
     if (carsSub === 'DEV') {
       return `${head}${renderCarsDevTab()}`;
     }
+    // V4-14: sub-tab sendiri karena R&D Desk mobile menyembunyikan kartu lain di Development.
+    if (carsSub === 'GREY') return `${head}${renderGreyAreaCard()}`;
     if (carsSub === 'WAREHOUSE') {
       return `${head}${renderCarsWarehouseTab()}`;
     }
@@ -3436,13 +4214,12 @@ export function createGameMenu(opts: GameMenuOptions) {
       const { id, plan } = row;
       const db = getDriverDbById(id);
       const car = getCarEngineerById(id);
-      const name = !staff && db ? driverDisplayName(db) : car ? carEngineerDisplayName(car, id)
-        : raceEngineerDisplayName(getRaceEngineerById(id), id);
+      const name = !staff && db ? driverDisplayName(db) : car ? carEngineerDisplayName(car, id) : staffName(id);
       const option = (key: string) => `<option value="${key}" ${plan.choice === key ? 'selected' : ''}>${label(key)}</option>`;
       return `<div class="hm-card hm-sub-card">
         <div class="hm-events-head">${staff ? staffLink(id) : db ? renderDriverLink(id, esc(name)) : esc(name)} · OVR ${row.ovr}</div>${compact?`<div class="training-visual">${radar(row.ratings)}<div class="training-xp"><b>${Math.floor(plan.xp)} / 100 XP</b><progress max="100" value="${plan.xp}" aria-label="Progres XP"></progress></div></div>`:""}
         <div class="hm-kv-list">
-          ${row.morale === undefined ? '' : `<div><span>Morale / Potential</span><b>${row.morale}% / ${db?.potential ?? '–'}</b></div>`}
+          ${staff ? `<div><span>Morale</span><b>${Math.round(row.morale)}%</b></div>` : `<div><span>Morale / Potential</span><b>${row.morale}% / ${db?.potential ?? '–'}</b></div>`}
           ${row.ratings.map(([key,value]) => `<div><span>${label(key)}</span><b>${value}</b></div>`).join('')}
         </div>
         <label class="hm-ot-field"><span>Program · ${Math.floor(plan.xp)} / 100 XP</span>
@@ -3463,6 +4240,24 @@ export function createGameMenu(opts: GameMenuOptions) {
 
   let driverPage = 0;
   const scoutFavorites = new Set<string>();
+  function renderContractList(drivers: boolean) {
+    const rows = Object.entries(state.contracts).filter(([, item]) =>
+      drivers === (item.role === 'MAIN' || item.role === 'RESERVE'));
+    return `<div class="hm-card hm-sub-card"><div class="hm-events-head">Kontrak · ${state.seasonYear}</div>
+      <div class="hm-table-list">${rows.map(([id, item]) => {
+        const offer = renewalTerms(state, id);
+        const db = drivers && getDriverDbById(id);
+        const name = db ? renderDriverLink(id, esc(driverDisplayName(db))) : staffLink(id);
+        return `<div class="hm-row-card" style="flex-wrap:wrap;gap:8px">
+          <div><strong>${name}</strong><small>$${item.salaryM.toFixed(2)}M/yr · ${item.endYear}</small></div>
+          ${offer ? `<div class="hm-row-right"><span class="hm-status-tag" style="color:#ffbd72">EXPIRING</span>
+          <button type="button" class="hm-mini-go" data-renew-contract="${esc(id)}">Renew Contract · ${offer.endYear}</button>
+          <small>$${offer.salaryM.toFixed(2)}M/yr${offer.terms?.requiresExit ? ' · ' + esc(offer.terms.clause) : ''}</small></div>`
+            : `<span class="hm-ovr-pill">${item.endYear - state.seasonYear + 1} musim</span>`}
+        </div>`;
+      }).join('')}</div></div>`;
+  }
+
   function renderDriversTab(): string {
     const subBar = subTabBar<DriversSub>(
       driversSub,
@@ -3473,7 +4268,7 @@ export function createGameMenu(opts: GameMenuOptions) {
         { id: 'TRAINING', label: 'Training' },
       ],
       'drivers-sub',
-    );
+    ) + renderExitUltimatums() + (driversSub === 'MY_TEAM' ? renderContractList(true) : '');
     if (driversSub === 'TRAINING') return subBar + renderTraining(false);
     const drvs = opts.getDrivers();
     if (driversSub === 'MY_TEAM') {
@@ -3491,7 +4286,7 @@ export function createGameMenu(opts: GameMenuOptions) {
             const dem = driverDemands[d.code];
             return `<div class="hm-card hm-sub-card">
               <div class="hm-drv-header-row">
-                ${makeDriverPortraitSvg(d.teamColor, '#111827', d.number)}
+                ${freshHub() ? face(dbId, d.teamColor, 'driver') : makeDriverPortraitSvg(d.teamColor, '#111827', d.number)}
                 <div>
                   <div class="hm-tag-cyan">CAR ${seat + 1} · #${d.number}${d.character.isStar ? `<span class="hm-star-badge">★ ${esc(d.character.starTitle ?? 'STAR')}</span>` : ''}</div>
                   <h3>${renderDriverLink(dbId, esc(driverLabelForSeat(seat as 0 | 1)))}</h3>
@@ -3503,7 +4298,7 @@ export function createGameMenu(opts: GameMenuOptions) {
                 <div><span>Super Licence</span><b>${prog.superLicencePts} / 40 pts</b></div>
                 <div><span>Ego / Comm Skill</span><b>${Math.round(d.character.ego * 100)}% / ${Math.round(d.character.commSkill * 100)}%</b></div>
                 <div><span>Temperament</span><b>${d.character.temperament}</b></div>
-                <div><span>Annual Contract</span><b>$${getDriverDbById(dbId)?.salaryM ?? 0}M / yr</b></div>
+                <div><span>Annual Contract</span><b>$${state.contracts[dbId]?.salaryM ?? getDriverDbById(dbId)?.salaryM ?? 0}M / yr</b></div>
                 <div><span>Marketability</span><b class="cyan">${getMarketability(state, dbId)} / 99</b></div>
                 <div><span>Personal Sponsor</span><b>${backing
                   ? `${esc(sponsorDisplayName(backing.sponsor, backing.sponsor.id))} · $${(backing.annualUsd / 1e6).toFixed(2)}M / yr`
@@ -3568,7 +4363,7 @@ export function createGameMenu(opts: GameMenuOptions) {
                       const offer = academyLoanOffer(state, id);
                       const mainElig = canSignMainSeat(state, id);
                       const resElig = canSignReserve(state, id);
-                      return `<div class="hm-row-card hm-ot-market-row">
+                      return `<div class="hm-row-card hm-ot-market-row${freshHub() ? ' with-face' : ''}">${freshHub() ? face(id, teamColorOf(state.playerTeamId), 'driver') : ''}
                         <div>
                           <strong>${renderDriverLink(id, `${esc(driverDisplayName(db))} (${esc(driverDisplayCode(db))})`)} · ${db.tier}</strong>
                           <small>${esc(db.currentSeries)} · ${db.nationality} · Age ${prog.age} · OVR ${prog.ovr} / Pot ${db.potential}</small>
@@ -3631,6 +4426,26 @@ export function createGameMenu(opts: GameMenuOptions) {
                       : negTargetId === db.id
                         ? 'SELECTED'
                         : '';
+              if (freshHub()) {
+                return driverCandidateCard({
+                  id: db.id,
+                  nameHtml: renderDriverLink(db.id, esc(driverDisplayName(db))),
+                  badge,
+                  series: db.currentSeries,
+                  nationality: db.nationality,
+                  age: prog.age,
+                  color: teamColorOf(db.currentTeamShort),
+                  ovr: info.ovr,
+                  ovrText: info.ovrText,
+                  potential: info.potential,
+                  potentialText: info.potentialText,
+                  salaryM: db.salaryM,
+                  scout: { attr: `data-scout-driver="${esc(db.id)}"`, enabled: canScout, title: scoutTitle, known: scouted, daysLeft: activeScout?.daysRemaining },
+                  selected: negTargetId === db.id,
+                  favorite: scoutFavorites.has(db.id),
+                  showFavorite: compactScout,
+                });
+              }
               return `<div class="hm-row-card hm-ot-market-row">
                 <div>
                   <strong>${renderDriverLink(db.id, `${esc(driverDisplayName(db))} (${esc(driverDisplayCode(db))})`)} · ${db.tier}${badge ? ` · <span class="hm-tag-cyan">${badge}</span>` : ''}</strong>
@@ -3668,6 +4483,30 @@ export function createGameMenu(opts: GameMenuOptions) {
     ).join('');
   }
 
+  /** V4-15: ultimatum Performance Exit Clause (tab Drivers & email Inbox). */
+  function renderExitUltimatums(mailId?: string) {
+    return activeExitUltimatums(state).filter(u => !mailId || u.mailId === mailId).map(u => {
+      const db = getDriverDbById(u.driverId);
+      const bonus = `$${(u.bonusUsd / 1e6).toFixed(1)}M`;
+      return `<div class="hm-staff-bid"><strong>${esc(db ? driverDisplayName(db) : u.driverId)} ingin keluar · jawab sebelum akhir pekan GP berikutnya</strong>
+        <button type="button" data-exit-ultimatum="${esc(u.driverId)}" data-retain="1" ${state.balanceUsd < u.bonusUsd ? 'disabled' : ''}>Pertahankan · Retention Bonus ${bonus}</button>
+        <button type="button" data-exit-ultimatum="${esc(u.driverId)}">Lepaskan pembalap</button></div>`;
+    }).join('');
+  }
+
+  function renderPromotionButton(role: 'TECHNICAL_DIRECTOR' | 'HEAD_OF_AERO' | 'CHIEF_DESIGNER') {
+    const quote = role === 'TECHNICAL_DIRECTOR' ? null : internalPromotionQuote(state, role);
+    if (!quote) return '';
+    const td = state.carEngineers.TECHNICAL_DIRECTOR;
+    const effect = `0 hari gardening leave, morale +15, research & manufacturing +2, gaji $${quote.salaryM.toFixed(2)}M/yr.${td ? ` ${staffName(td)} meninggalkan tim.` : ''}`;
+    if (freshHub()) {
+      const note = quote.reason || `Langsung mulai, morale +15, gaji jadi $${quote.salaryM.toFixed(2)} jt/tahun.${td ? ` ${staffName(td)} keluar dari tim.` : ''}`;
+      return `<button class="hs-btn" type="button" data-promote-engineer="${role}" ${quote.reason ? 'disabled' : ''}>Jadikan direktur teknik · $${(quote.costUsd / 1e6).toFixed(2)} jt</button><small>${esc(note)}</small>`;
+    }
+    return `<button class="hm-upg-btn" type="button" data-promote-engineer="${role}" title="${esc(quote.reason || effect)}" ${quote.reason ? 'disabled' : ''}>Promosikan ke Technical Director · $${(quote.costUsd / 1e6).toFixed(2)}M</button>
+      <small style="flex-basis:100%">${esc(quote.reason || effect)}</small>`;
+  }
+
   function renderStaffProfileModal(id: string) {
     const car = getCarEngineerById(id);
     const race = getRaceEngineerById(id);
@@ -3688,7 +4527,7 @@ export function createGameMenu(opts: GameMenuOptions) {
     dialog.className = 'hm-staff-dialog';
     dialog.setAttribute('aria-label', staffName(id));
     dialog.innerHTML = `<form method="dialog"><button aria-label="Tutup">×</button></form>
-      <header>${renderOvrRingSvg(known ? eng.ovr : null, '#55e4d5')}<div><small>${role}</small>
+      <header>${freshHub() ? face(id, teamColorOf(active ? state.playerTeamId : record?.employer ?? eng.currentTeamShort), 'staff') : ''}${renderOvrRingSvg(known ? eng.ovr : null, '#55e4d5')}<div><small>${role}</small>
       <h3>${esc(staffName(id))}</h3>${esc(eng.nationality)} · ${eng.age} th</div></header>
       <div class="hm-staff-tags"><span>$${salary.toFixed(2)}M/yr</span><span>Kontrak · ${record?.contractEndYear ?? 'Belum tercatat'}</span>
       <span>${leave ? 'Gardening Leave · ' + leave.daysRemaining + ' hari' : active ? 'Aktif' : esc(record?.employer ?? eng.currentAffiliation)}</span></div>
@@ -3712,7 +4551,7 @@ export function createGameMenu(opts: GameMenuOptions) {
         { id: 'TRAINING', label: 'Training' },
       ],
       'staff-sub',
-    ) + renderStaffOffers();
+    ) + renderStaffOffers() + (staffSub === 'LEADS' || staffSub === 'RACE_ENG' ? renderContractList(false) : '');
     if (staffSub === 'TRAINING') return subBar + renderTraining(true);
     if (staffSub === 'LEADS') {
       const roles: ('TECHNICAL_DIRECTOR' | 'HEAD_OF_AERO' | 'CHIEF_DESIGNER')[] = [
@@ -3720,6 +4559,22 @@ export function createGameMenu(opts: GameMenuOptions) {
         'HEAD_OF_AERO',
         'CHIEF_DESIGNER',
       ];
+      if (freshHub()) {
+        const head = getPowertrainHead(state);
+        const color = teamColorOf(state.playerTeamId);
+        const member = (id: string, role: string, eng: { ovr: number; salaryM: number } | undefined, actionHtml = '') => ({
+          id, role, actionHtml, nameHtml: staffLink(id), ovr: eng?.ovr,
+          morale: eng ? state.staffMorale[id] ?? 70 : undefined,
+          salaryM: state.staffRecords[id]?.salaryM ?? eng?.salaryM,
+        });
+        return `${subBar}${otNotice ? `<div class="hm-ot-notice">${esc(otNotice)}</div>` : ''}${crew([
+          ...roles.map((role) => member(state.carEngineers[role], CAR_ROLE_LABEL[role], getCarEngineerById(state.carEngineers[role]), renderPromotionButton(role))),
+          ...(head ? [member(head.id, 'Kepala mesin', head)] : []),
+          ...state.gardeningLeaveQueue.map((e) => ({
+            id: e.engineerId, nameHtml: staffLink(e.engineerId), role: `Mulai ${e.daysRemaining} hari lagi`, actionHtml: '',
+          })),
+        ], color)}`;
+      }
       return `${subBar}${otNotice ? `<div class="hm-ot-notice">${esc(otNotice)}</div>` : ''}
         <div class="hm-card hm-sub-card">
           <div class="hm-events-head">Car Design Engineers · Cost Cap Exempt</div>
@@ -3728,9 +4583,10 @@ export function createGameMenu(opts: GameMenuOptions) {
               .map((role) => {
                 const id = state.carEngineers[role];
                 const eng = getCarEngineerById(id);
-                return `<div class="hm-row-card">
-                  <div><strong>${staffLink(id)} · ${role.replace(/_/g, ' ')}</strong><small>${esc(eng?.specialty ?? '')}</small></div>
+                return `<div class="hm-row-card" style="flex-wrap:wrap;gap:8px">
+                  <div><strong>${staffLink(id)} · ${role.replace(/_/g, ' ')}</strong><small>${esc(eng?.specialty ?? '')}${eng ? ` · Morale ${Math.round(state.staffMorale[id] ?? 70)}%` : ''}</small></div>
                   <div class="hm-row-right"><span class="hm-ovr-pill">★ ${eng?.ovr ?? 0}</span>${mobileHub.matches&&!previewMobile?`<progress class="staff-affinity" max="100" value="${eng?.ovr??0}"></progress>`:""}<small>$${state.staffRecords[id]?.salaryM ?? eng?.salaryM ?? 0}M/yr</small></div>
+                  ${renderPromotionButton(role)}
                 </div>`;
               })
               .join('')}
@@ -3749,6 +4605,26 @@ export function createGameMenu(opts: GameMenuOptions) {
               : ''
           }
         </div>`;
+    }
+    if (staffSub === 'RACE_ENG' && freshHub()) {
+      return `${subBar}${otNotice ? `<div class="hm-ot-notice">${esc(otNotice)}</div>` : ''}${racePairs(([0, 1] as const).map((seat) => {
+        const engId = seat === 0 ? state.raceEngineers.car1EngineerId : state.raceEngineers.car2EngineerId;
+        const r = getRaceEngineerById(engId)?.ratings;
+        return {
+          seat: seat + 1,
+          engineerId: engId,
+          engineerHtml: staffLink(engId),
+          driverId: currentDriverIdForSeat(seat),
+          driverName: driverLabelForSeat(seat),
+          affinity: affinityForSeat(seat),
+          ratings: [
+            { label: 'Komunikasi', value: r?.communication ?? 0 },
+            { label: 'Setup', value: r?.setupFeedback ?? 0 },
+            { label: 'Strategi', value: r?.strategyCalls ?? 0 },
+            { label: 'Pit stop', value: r?.pitSync ?? 0 },
+          ],
+        };
+      }), teamColorOf(state.playerTeamId))}`;
     }
     if (staffSub === 'RACE_ENG') {
       return `${subBar}${otNotice ? `<div class="hm-ot-notice">${esc(otNotice)}</div>` : ''}
@@ -3810,8 +4686,41 @@ export function createGameMenu(opts: GameMenuOptions) {
     }
   }
 
+  /** Efek satu fasilitas dalam satu angka, untuk level apa pun (dipakai membandingkan level berikutnya). */
+  function facilityStat(fid: FacilityId, lvl: number, cond: number): [label: string, value: string] {
+    const at = { ...state, facilities: { ...state.facilities, [fid]: { ...state.facilities[fid], lvl, cond } } };
+    const pct = (n: number) => `${n > 0 ? '+' : ''}${n}%`;
+    switch (fid) {
+      case 'designCentre': return ['Proyek sekaligus', String(lvl)];
+      case 'windTunnel': return ['Hasil aero', pct((lvl - 3) * 3)];
+      case 'cfdSimulator': return ['Hasil CFD', pct((lvl - 3) * 2)];
+      case 'raceSimulator': return ['Setup & latihan', `Lv ${lvl}`];
+      case 'pitCrew': return ['Pit stop', `${(getPitCrewBaseSec(at) - getPitCrewTrainingSpeedBonusSec(at)).toFixed(2)} dtk`];
+      case 'scouting': return ['Scout sekaligus', String(lvl)];
+      case 'hospitality': return ['Uang acara PR', pct(lvl * 5)];
+      case 'powertrainDyno': return ['Jam uji mesin', String(getPowertrainDynoHoursBudget(at))];
+    }
+  }
+
   let facilitySelection = "";
   function renderFacilitiesTab(): string {
+    if (freshHub()) {
+      return `${otNotice ? `<div class="hm-ot-notice">${esc(otNotice)}</div>` : ''}${facilities(FACILITY_IDS.map((fid) => {
+        const fac = state.facilities[fid];
+        const costUsd = fid !== 'powertrainDyno' ? 4_000_000 : fac.lvl === 0 ? POWERTRAIN_OPEN_COST_USD : POWERTRAIN_UPGRADE_COST_USD;
+        const [label, now] = facilityStat(fid, fac.lvl, fac.cond);
+        return {
+          id: fid,
+          lvl: fac.lvl,
+          max: fac.max,
+          cond: fac.cond,
+          effect: { label, now, next: fac.lvl < fac.max ? facilityStat(fid, fac.lvl + 1, 100)[1] : undefined },
+          upgradeM: costUsd / 1_000_000,
+          canUpgrade: fac.lvl < fac.max && state.balanceUsd >= costUsd,
+          canRepair: state.balanceUsd >= 500_000,
+        };
+      }))}`;
+    }
     return `<div class="hm-card hm-sub-card">
       <div class="hm-events-head">HQ Factory &amp; R&amp;D Facilities (${FACILITY_IDS.length} Departments) · ${esc(playerTeamShortName())}</div>${mobileHub.matches&&!previewMobile?`<div class="facility-picker"><button type="button" data-facility-list>‹ Semua fasilitas</button><select aria-label="Fasilitas"><option value="">Semua fasilitas</option>${FACILITY_IDS.map(id=>`<option value="${id}" ${facilitySelection===id?"selected":""}>${esc(FACILITY_META[id].name)}</option>`).join("")}</select></div>`:""}
       <div class="hm-table-list">
@@ -3933,6 +4842,27 @@ export function createGameMenu(opts: GameMenuOptions) {
     </div>${renderBoardContractCard()}${renderRegulationVoteCard()}`;
   }
   /** TASK-23: kartu FIA Regulation Vote di Board (proposal paruh musim + hasil Team Principals Vote). */
+  /** V4-14: 1x Political Lobbying per musim, setelah pemain menentukan suaranya. */
+  function renderLobbyRow(p: ReturnType<typeof ensureRegulationVoting>['proposals'][number]): string {
+    if (p.playerVote === 'PENDING') return '<small>Tentukan suara Anda untuk membuka Political Lobbying.</small>';
+    if (ensureRegulationVoting(state).lastLobbySeason === state.seasonYear) return '<small>Jatah lobi musim ini sudah terpakai.</small>';
+    const targets = getRegulationLobbyTargets(state, p);
+    if (targets.length === 0) return '<small>Semua tim AI sudah sejalan dengan suara Anda.</small>';
+    const picks = targets.filter((t) => !t.hostile && lobbyPicks.has(`${p.id}:${t.teamShort}`)).map((t) => t.teamShort);
+    const cost = regulationLobbyCostUsd(state, picks);
+    return `<div class="hm-lobby"><small>Political Lobbying 1x/musim · pilih 1–${REGULATION_LOBBY_MAX_TEAMS} tim yang berlawanan</small>
+      <div class="hm-lobby-teams">${targets
+        .map(
+          (t) => `<button type="button" data-lobby-pick="${esc(p.id)}:${esc(t.teamShort)}" aria-pressed="${picks.includes(t.teamShort)}" ${t.hostile ? 'disabled' : ''}>${esc(
+            t.teamShort,
+          )}${t.hostile ? ' · menolak' : t.isCustomer ? ' · customer PU' : ''}</button>`,
+        )
+        .join('')}</div>
+      <button class="hm-mini-go" type="button" data-lobby-go="${esc(p.id)}" ${picks.length === 0 || state.balanceUsd < cost ? 'disabled' : ''}>LOBI ${
+        cost > 0 ? '· $1.5M' : '· GRATIS'
+      }</button></div>`;
+  }
+
   function renderRegulationVoteCard(): string {
     const voting = ensureRegulationVoting(state);
     const mods = getActiveRegulationModifiers(state);
@@ -3971,6 +4901,7 @@ export function createGameMenu(opts: GameMenuOptions) {
                 <small>Suara Anda: ${
                   p.playerVote === 'PENDING' ? 'BELUM MEMILIH' : p.playerVote === 'YES' ? 'SETUJU' : 'TOLAK'
                 } · tutup ${esc(p.closesIso)}</small>
+                ${renderLobbyRow(p)}
               </div>
               <div class="hm-row-right">${
                 p.playerVote === 'PENDING' ? voteRow(p.id) : '<span class="hm-status-tag done">VOTE TERCATAT</span>'
@@ -4012,6 +4943,38 @@ export function createGameMenu(opts: GameMenuOptions) {
     </div>`;
   }
 
+  function renderCashflow(): string {
+    const month = syncCashflow(state);
+    const rows = state.cashflowHistory;
+    const money = (usd: number) => (usd < 0 ? '−' : '') + '$' + (Math.abs(usd) / 1e6).toFixed(2) + 'M';
+    const balances = rows.map(r => r.balanceUsd);
+    const low = Math.min(...balances);
+    const range = Math.max(...balances) - low;
+    const points = rows.map((r,i) => ({
+      x: rows.length === 1 ? 160 : 6 + i * 308 / (rows.length - 1),
+      y: range ? 66 - 58 * (r.balanceUsd - low) / range : 37,
+      label: r.month + ' · ' + money(r.balanceUsd),
+    }));
+    const peak = Math.max(1, month.incomeUsd, month.expenseUsd);
+    const net = month.incomeUsd - month.expenseUsd;
+    const bar = (label: string, value: number, tone: string) =>
+      `<div class="hm-cash-bar ${tone}"><span>${label}</span><progress value="${value}" max="${peak}"></progress><b>${money(value)}</b></div>`;
+    return `<section class="hm-card hm-cash">
+      <div class="hm-cash-head"><strong>Arus kas · ${month.month}</strong><b class="${net < 0 ? 'out' : 'in'}">${net > 0 ? '+' : ''}${money(net)}</b></div>
+      <div class="hm-cash-layout"><div>
+        <svg viewBox="0 0 320 74" role="img" aria-label="Saldo bulanan · ${points.map(p => p.label).join(', ')}">
+          <path d="M6 8H314 M6 37H314 M6 66H314" stroke="#33465e" stroke-dasharray="3 4"/>
+          <polyline points="${points.map(p => p.x + ',' + p.y).join(' ')}" fill="none" stroke="#67e8f9" stroke-width="2.5" stroke-linejoin="round"/>
+          ${points.map(p => `<circle cx="${p.x}" cy="${p.y}" r="3.3" fill="#a5f3fc"><title>${p.label}</title></circle>`).join('')}
+        </svg>
+        <small>${rows[0].month} → ${month.month} · Saldo ${money(month.balanceUsd)}</small>
+      </div><div>
+        ${bar('Masuk', month.incomeUsd, 'in')}${bar('Keluar', month.expenseUsd, 'out')}
+        <small>Gaji ${money(month.payrollUsd)} · Logistik ${money(month.freightUsd)}</small>
+      </div></div>
+    </section>`;
+  }
+
   function renderFinancesTab(): string {
     const boost = titleBoost(state);
     const last = state.commercial?.lastGP;
@@ -4030,6 +4993,7 @@ export function createGameMenu(opts: GameMenuOptions) {
       const { grant, entryFeeUsd, prizeUsd, paidMonths } = state.concorde;
       const box = state.pitGarageOrder.indexOf(state.playerTeamId) + 1;
       return `${subBar}
+        ${renderCashflow()}
         ${mobileHub.matches&&!previewMobile?`<div class="finance-summary"><div><small>Kas tersedia</small><b>$${(state.balanceUsd/1e6).toFixed(2)}M</b></div><div><small>Cost Cap terpakai</small><b>$${state.costCapSpentM.toFixed(2)}M</b></div><div><small>Sisa batas</small><b>$${cap.remainingM.toFixed(2)}M</b></div></div>`:""}
         ${renderEmergencyFunding()}
         ${otNotice ? `<div class="hm-ot-notice" role="status">${esc(otNotice)}</div>` : ''}
@@ -4065,7 +5029,7 @@ export function createGameMenu(opts: GameMenuOptions) {
           <div class="hm-card hm-sub-card">
             <div class="hm-events-head">Cost Cap Categories</div>${mobileHub.matches&&!previewMobile?`<details class="finance-detail"><summary>Rincian kategori dan batas FIA</summary>`:""}
             <div class="hm-kv-list">
-              <div><span>Cap-Included</span><b>R&amp;D · Manufacturing · Crash Repair · PU Extra · Race Engineer salary · Facility upgrades</b></div>
+              <div><span>Cap-Included</span><b>R&amp;D · Manufacturing · Crash Repair · PU Extra · Race Engineer &amp; PU Head · Freight · Facilities</b></div>
               <div><span>Cap-Exempt</span><b>Car Design Engineers (TD / HoA / CD) · Buyout · Driver salaries · PR/Hospitality</b></div>
               <div><span>FIA Limit</span><b>$${cap.capLimitM.toFixed(1)}M / season</b></div>
             </div>
@@ -4097,6 +5061,7 @@ export function createGameMenu(opts: GameMenuOptions) {
                 return `<div class="hm-row-card">
                   <div>
                     <strong>${tier} · ${esc(sponsorDisplayName(sp, sp.id))} [${esc(sponsorDisplayLivery(sp))}]</strong>
+                    <span class="hm-ovr-pill">→ ${active.endSeason}${active.trustPct <= 15 ? ' · ⚠ TRUST' : ''}</span>
                     <small>${esc(sp.industry)} · Target: ${esc(sp.targetLabel)} · Per race $${(sp.perRaceUsd / 1000).toFixed(0)}k + bonus $${(sp.targetBonusUsd / 1_000_000).toFixed(2)}M</small>
                     <small>Trust ${Math.round(active.trustPct)}% · Evaluated ${active.weekendsEvaluated} weekend(s) · Signed ${fmtDate(active.signedIso)}${sp.techPerk ? ` · ${esc(sp.techPerk.label)}` : ''}</small>
                   </div>
@@ -4150,7 +5115,7 @@ export function createGameMenu(opts: GameMenuOptions) {
                       <small>Target: ${esc(s.targetLabel)} · Bonus $${(s.targetBonusUsd / 1_000_000).toFixed(2)}M · Miss -$${(s.missPenaltyUsd / 1000).toFixed(0)}k</small>
                       <small>PR: ${esc(s.obligationTitle)} · $${(s.obligationPayUsd / 1000).toFixed(0)}k</small>
                       ${s.techPerk ? `<small class="cyan">TECH PERK: ${esc(s.techPerk.label)}</small>` : ''}
-                      <div class="hm-ot-btn-row"><button class="hm-upg-btn" data-sponsor-sign="${s.id}" type="button">SIGN · +$${(s.upfrontUsd / 1_000_000).toFixed(0)}M</button></div>
+                      <div class="hm-ot-btn-row"><button class="hm-upg-btn" data-sponsor-sign="${s.id}" type="button">${state.sponsorRenewals.includes(s.id) ? 'RENEW' : 'SIGN'} · ${sponsorDuration(s.tier)} musim · +$${(s.upfrontUsd / 1_000_000).toFixed(0)}M</button></div>
                     </div>`,
                   )
                   .join('')}
@@ -4224,6 +5189,21 @@ export function createGameMenu(opts: GameMenuOptions) {
       <polygon fill="${accent}33" stroke="${accent}" stroke-width="2" points="${poly}"/>
       ${labels}
     </svg>`;
+  }
+
+  function renderReplacementBanner(): string {
+    return Object.entries(state.raceReplacements).map(([regular, sub]) => {
+      if (sub.seat === undefined) return '';
+      const label = (id: string) => {
+        const db = getDriverDbById(id);
+        return renderDriverLink(id, esc(db ? driverDisplayName(db) : id));
+      };
+      return `<div class="hm-card hm-row-card" role="status" style="border-left:4px solid #ffb454;margin-bottom:10px">
+        <div><span class="hm-ovr-pill">R${state.currentRound} · Car #${sub.seat + 1}</span>
+          <strong>${label(regular)} → ${label(sub.driverId)}</strong>
+          <small>${esc(sub.reason)} · ${sub.driverId === state.activeSeats.reserveDriverId ? 'Reserve' : 'Darurat · $400k'} · 1 GP</small>
+        </div></div>`;
+    }).join('');
   }
 
   function renderDriverProfileModal(): string {
@@ -4355,13 +5335,14 @@ export function createGameMenu(opts: GameMenuOptions) {
       <div class="hm-help-modal hm-dp-modal">
         <div class="hm-dp-hero" style="border-left:4px solid ${accent}">
           <div class="hm-dp-hero-left">
-            ${makeDriverPortraitSvg(accent, '#0f172a', db.number)}
+            ${freshHub() ? face(db.id, accent, 'driver') : makeDriverPortraitSvg(accent, '#0f172a', db.number)}
             <div>
               <div class="hm-dp-badges">
                 <span class="hm-dp-num" style="color:${accent}">#${db.number}</span>
                 <span class="hm-dp-pill">${esc(db.nationality)}</span>
                 <span class="hm-dp-pill">${esc(activeTeam || db.tier.replace('_', ' '))}</span>
                 <span class="hm-dp-pill">${prog.age} thn</span>
+                <span class="hm-dp-pill" title="Super Licence · Penalty Points" style="color:${penaltyPointTotal(state, db.id) >= 9 ? '#ff9f80' : '#8be7fa'}">⚑ ${penaltyPointTotal(state, db.id)}/12${state.activeRaceBan[db.id] ? ' · BAN 1 GP' : ''}</span>
                 ${allTime.wdcTitles > 0 ? `<span class="hm-dp-wdc-pill">🏆 ${allTime.wdcTitles}× WDC</span>` : ''}
               </div>
               <strong class="hm-dp-name">${esc(driverDisplayName(db))}</strong>
@@ -4726,7 +5707,10 @@ export function createGameMenu(opts: GameMenuOptions) {
     }
     const res = continueDays(state, 14);
     lastContinueReason = res.stoppedReason;
-    lastContinueLog = res.stoppedReason === 'preSeasonTesting' ? res.events.slice(-6) : res.events.slice(0, 6);
+    lastContinueLog = res.stoppedReason === 'preSeasonTesting' || res.stoppedReason === 'carLaunchConcept'
+      ? res.events.slice(-6)
+      : res.events.slice(0, 6);
+    if (res.stoppedReason === 'carLaunchConcept') launchModalOpen = true;
     save();
     render();
     if (res.stoppedReason === 'raceWeekend' && !state.raceCompletedThisRound) {
@@ -4772,7 +5756,16 @@ export function createGameMenu(opts: GameMenuOptions) {
     if (ensureGreyAreaState(state)) careerMutated = true;
     // TASK-20: merge-safe state tekanan Board & target finis pre-race (save lama → default aman).
     if (ensurePressureState(state)) careerMutated = true;
+    // V3-13: merge-safe paddock dilemmas, gala & launch concept (idempotent).
+    if (ensurePaddockEvents(state)) careerMutated = true;
     if (careerMutated) saveCareerState(state);
+    const galaPending = Boolean(state.paddockEvents?.gala?.pending);
+    const launchPending = isLaunchConceptPending(state);
+    if (launchPending && !galaPending && autoLaunchSeasonShown !== state.seasonYear) {
+      autoLaunchSeasonShown = state.seasonYear;
+      launchModalOpen = true;
+    }
+    if (!launchPending) launchModalOpen = false;
     syncPracticeProfiles();
 
     const meta = TAB_META[activeTab];
@@ -4817,8 +5810,16 @@ export function createGameMenu(opts: GameMenuOptions) {
     document.getElementById('hub-stat-date')!.textContent = `📅 ${fmtDate(state.currentDateIso)} · RACE ${getRaceStartTime(round)}`;
 
     const contentEl = document.getElementById('hub-content')!;
+    // Isi tab diganti utuh; ingat posisi gulir selama halaman yang dilihat masih sama.
+    const viewKey = [activeTab, carsSub, driversSub, staffSub, finSub, standingsSub, negotiationOpen ? negTargetId : ''].join('|');
+    const keepScroll = viewKey === lastViewKey ? contentEl.scrollTop : 0;
+    const noticeBefore = contentEl.querySelector<HTMLElement>(':scope > .hm-ot-notice')?.offsetHeight ?? 0;
+    lastViewKey = viewKey;
     const wizardScroll = contentEl.querySelector('#hm-newcareer-backdrop .hm-help-modal')?.scrollTop ?? 0;
-    if (activeTab === 'home') contentEl.innerHTML = renderHome();
+    const oldList = contentEl.querySelector<HTMLElement>('#hm-newcareer-backdrop [data-keep-scroll]');
+    const listKey = oldList?.dataset.keepScroll;
+    const listScroll = oldList?.scrollTop ?? 0;
+    if (activeTab === 'home') contentEl.innerHTML = renderReplacementBanner() + renderHome();
     else if (activeTab === 'inbox') contentEl.innerHTML = renderInbox();
     else if (activeTab === 'calendar') contentEl.innerHTML = renderCalendarOrCircuits(true);
     else if (activeTab === 'circuits') contentEl.innerHTML = renderCalendarOrCircuits(false);
@@ -4881,19 +5882,173 @@ export function createGameMenu(opts: GameMenuOptions) {
     if (newCareerModalOpen) {
       contentEl.insertAdjacentHTML('beforeend', renderNewCareerWizard());
       contentEl.querySelector('#hm-newcareer-backdrop .hm-help-modal')!.scrollTop = wizardScroll;
+      const list = contentEl.querySelector<HTMLElement>('#hm-newcareer-backdrop [data-keep-scroll]');
+      if (list && list.dataset.keepScroll === listKey) list.scrollTop = listScroll;
+    }
+    if (saveSlotsModalOpen) {
+      contentEl.insertAdjacentHTML('beforeend', renderSaveSlotsModal());
     }
     if (selectedDriverProfileId) {
       contentEl.insertAdjacentHTML('beforeend', renderDriverProfileModal());
+    }
+    if (galaPending) {
+      contentEl.insertAdjacentHTML('beforeend', renderPaddockGalaModal());
+    } else if (launchModalOpen && launchPending) {
+      contentEl.insertAdjacentHTML('beforeend', renderLaunchConceptModal());
     }
     attachDynamicListeners(contentEl);
     if (!previewMobile && mobileHub.matches && activeTab === 'cars' && carsSub === 'DEV') {
       development(contentEl);
     }
+    if (!previewMobile) {
+      simplifyHub(contentEl, {
+        tab: activeTab,
+        tip: meta.tip,
+        todos: activeTab === 'home' ? collectHubTodos() : [],
+        preSeasonOpen: Boolean(preSeasonTestDay(state)),
+        openTab: (tab) => {
+          contentEl.scrollTop = 0;
+          activeTab = tab as HubTab;
+          render();
+        },
+        rerender: render,
+        clearNotice: () => {
+          otNotice = '';
+        },
+      });
+    }
+    const noticeAfter = contentEl.querySelector<HTMLElement>(':scope > .hm-ot-notice')?.offsetHeight ?? 0;
+    contentEl.scrollTop = keepScroll > 0 ? keepScroll + noticeAfter - noticeBefore : 0;
+  }
+
+  /** Daftar "menunggu keputusanmu" di Beranda (tampilan sederhana, hubSimple.ts). */
+  function collectHubTodos(): HubTodo[] {
+    const todos: HubTodo[] = [];
+    if (state.pressureAndTargets.pendingOffers.length > 0) {
+      todos.push({ title: 'Tawaran tim menunggu jawaban', detail: 'Lihat kontrak yang ditawarkan', tab: 'board' });
+    }
+    for (const u of activeExitUltimatums(state)) {
+      const db = getDriverDbById(u.driverId);
+      todos.push({ title: `${db ? driverDisplayName(db) : u.driverId} ingin keluar`, detail: 'Jawab sebelum akhir pekan GP berikutnya', tab: 'drivers', target: '[data-exit-ultimatum]' });
+    }
+    for (const d of state.paddockEvents?.active ?? []) {
+      todos.push({ title: d.title, detail: d.subject, panel: 3, target: `[data-paddock-choice="${CSS.escape(d.id)}"]` });
+    }
+    if (!state.raceCompletedThisRound) {
+      const missing = ([0, 1] as const).filter((seat) => !getPreRaceTargetPick(state, seat));
+      if (missing.length > 0) {
+        todos.push({
+          title: 'Target finis belum dipilih',
+          detail: missing.map((seat) => driverLabelForSeat(seat)).join(' dan '),
+          panel: 2,
+          target: '[data-target-seat]',
+        });
+      }
+    }
+    const lowSpare = getLowSpareAlerts(state).length;
+    if (lowSpare > 0) {
+      todos.push({ title: 'Part cadangan hampir habis', detail: `${lowSpare} jenis part perlu diproduksi`, tab: 'cars' });
+    }
+    const votes = ensureRegulationVoting(state).proposals.filter((p) => p.status === 'OPEN' && p.playerVote === 'PENDING').length;
+    if (votes > 0) {
+      todos.push({ title: 'Voting aturan FIA terbuka', detail: `${votes} usulan menunggu suaramu`, tab: 'board', target: '[data-reg-vote]' });
+    }
+    for (const ob of state.pendingObligations) {
+      if (ob.resolved !== 'PENDING') continue;
+      todos.push({ title: ob.title, detail: `Acara sponsor, paling lambat ${fmtDate(ob.dueIso)}`, tab: 'finances' });
+    }
+    return todos;
   }
   let standingsPage=0;
   function attachDynamicListeners(contentEl: HTMLElement) {
+    // ===== V3-13: Paddock Dilemmas, FIA Prize Giving Gala & Next-Year Car Launch Concept =====
+    contentEl.querySelectorAll<HTMLButtonElement>('[data-paddock-choice]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const dilemmaId = btn.dataset.paddockChoice;
+        const choiceId = btn.dataset.paddockPick;
+        if (!dilemmaId || !choiceId) return;
+        const res = resolvePaddockDilemma(state, dilemmaId, choiceId);
+        if (res.ok) otNotice = res.message;
+        save();
+        render();
+      });
+    });
+    contentEl.querySelectorAll<HTMLButtonElement>('[data-launch-open]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        launchModalOpen = true;
+        render();
+      });
+    });
+    contentEl.querySelectorAll<HTMLButtonElement>('[data-launch-close]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        launchModalOpen = false;
+        render();
+      });
+    });
+    contentEl.querySelectorAll<HTMLButtonElement>('[data-launch-pick]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.launchPick as LaunchConceptId | undefined;
+        if (!id || !applyLaunchConcept(state, id)) return;
+        launchModalOpen = false;
+        otNotice = `CAR LAUNCH · ${LAUNCH_CONCEPTS[id].label} · ${state.nextSeasonResearchPts} research pts allocated`;
+        save();
+        render();
+      });
+    });
+    const launchBackdrop = contentEl.querySelector<HTMLElement>('#hm-launch-backdrop');
+    if (launchBackdrop) {
+      launchBackdrop.addEventListener('click', (e) => {
+        if ((e.target as HTMLElement).id === 'hm-launch-backdrop') {
+          launchModalOpen = false;
+          render();
+        }
+      });
+    }
+    contentEl.querySelectorAll<HTMLButtonElement>('[data-gala-close]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const season = state.paddockEvents?.gala?.season ?? state.seasonYear;
+        if (!dismissPaddockGala(state)) return;
+        otNotice = `FIA PRIZE GIVING GALA · ${season} closed`;
+        save();
+        render();
+      });
+    });
+    const galaBackdrop = contentEl.querySelector<HTMLElement>('#hm-gala-backdrop');
+    if (galaBackdrop) {
+      galaBackdrop.addEventListener('click', (e) => {
+        if ((e.target as HTMLElement).id === 'hm-gala-backdrop') {
+          if (dismissPaddockGala(state)) {
+            save();
+            render();
+          }
+        }
+      });
+    }
+    contentEl.querySelectorAll<HTMLButtonElement>('[data-renew-contract]').forEach(btn => {
+      btn.onclick = () => {
+        otNotice = renewContract(state, btn.dataset.renewContract!);
+        save();
+        render();
+      };
+    });
     contentEl.querySelectorAll<HTMLButtonElement>('[data-staff-profile]').forEach(btn => {
       btn.onclick = e => { e.stopPropagation(); renderStaffProfileModal(btn.dataset.staffProfile!); };
+    });
+    contentEl.querySelectorAll<HTMLButtonElement>('[data-exit-ultimatum]').forEach(btn => {
+      btn.onclick = () => {
+        const result = resolveExitUltimatum(state, btn.dataset.exitUltimatum!, btn.dataset.retain === '1');
+        otNotice = result.message;
+        if (result.ok) save();
+        render();
+      };
+    });
+    contentEl.querySelectorAll<HTMLButtonElement>('[data-promote-engineer]').forEach(btn => {
+      btn.onclick = () => {
+        const result = promoteInternalEngineer(state, btn.dataset.promoteEngineer as 'HEAD_OF_AERO' | 'CHIEF_DESIGNER');
+        otNotice = result.message;
+        if (result.ok) save();
+        render();
+      };
     });
     contentEl.querySelectorAll<HTMLButtonElement>('[data-staff-bid]').forEach(btn => {
       btn.onclick = () => {
@@ -5008,6 +6163,7 @@ export function createGameMenu(opts: GameMenuOptions) {
     });
     contentEl.querySelectorAll<HTMLButtonElement>('[data-pst-run]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        if (isLaunchConceptPending(state)) return;
         const id = (btn.dataset.pstRun as PreSeasonProgram | undefined) ?? preSeasonProgram;
         if (!opts.onPreSeasonTestDay) return;
         otNotice = opts.onPreSeasonTestDay(id);
@@ -5019,6 +6175,31 @@ export function createGameMenu(opts: GameMenuOptions) {
       btn.addEventListener('click', () => {
         wizardTesting = btn.dataset.pstWizard === 'ON';
         render();
+      });
+    });
+    // ===== V4-18: Audio Mixer 3-kanal (in-place slider update, tanpa full re-render) =====
+    contentEl.querySelectorAll<HTMLButtonElement>('[data-audio-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const on = opts.onToggleAudio?.() ?? false;
+        btn.textContent = on ? 'AUDIO: ON' : 'AUDIO: OFF';
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-pressed', String(on));
+      });
+    });
+    contentEl.querySelectorAll<HTMLButtonElement>('[data-audio-test]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        opts.onTestAudioSfx?.();
+      });
+    });
+    contentEl.querySelectorAll<HTMLInputElement>('input[data-audio-mix]').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const key = inp.dataset.audioMix as 'engineVol' | 'sfxVol' | 'voiceVol' | undefined;
+        if (!key) return;
+        const val = Number(inp.value);
+        const next = opts.onAudioMixerChange?.({ [key]: val });
+        const shown = next ? next[key] : val;
+        const badge = contentEl.querySelector<HTMLElement>(`[data-audio-val="${key}"]`);
+        if (badge) badge.textContent = `${shown}%`;
       });
     });
     document.getElementById('hm-hide-tips')?.addEventListener('click', () => {
@@ -5078,10 +6259,125 @@ export function createGameMenu(opts: GameMenuOptions) {
       newCareerModalOpen = true;
       render();
     });
+    // ===== V4-19: Multi-Slot Save Hub listeners (Settings card & modal) =====
+    document.getElementById('hm-open-saveslots')?.addEventListener('click', () => {
+      pendingSlotDeleteId = null;
+      saveSlotNotice = null;
+      saveSlotsModalOpen = true;
+      render();
+    });
+    document.getElementById('hm-close-saveslots')?.addEventListener('click', () => {
+      pendingSlotDeleteId = null;
+      saveSlotsModalOpen = false;
+      render();
+    });
+    document.getElementById('hm-saveslots-backdrop')?.addEventListener('click', (e) => {
+      if ((e.target as HTMLElement).id === 'hm-saveslots-backdrop') {
+        pendingSlotDeleteId = null;
+        saveSlotsModalOpen = false;
+        render();
+      }
+    });
+    contentEl.querySelectorAll<HTMLButtonElement>('[data-hm-slot-play]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const slotId = btn.dataset.hmSlotPlay as SaveSlotId | undefined;
+        if (!slotId) return;
+        const slot = listSaveSlots().find((s) => s.slotId === slotId);
+        pendingSlotDeleteId = null;
+        saveSlotNotice = null;
+        saveSlotsModalOpen = false;
+        opts.onActivateSaveSlot?.(slotId, { wasEmpty: !slot?.occupied });
+      });
+    });
+    contentEl.querySelectorAll<HTMLButtonElement>('[data-hm-slot-dup]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const slotId = btn.dataset.hmSlotDup as SaveSlotId | undefined;
+        if (!slotId) return;
+        pendingSlotDeleteId = null;
+        const res = duplicateSlot(slotId);
+        saveSlotNotice = res.ok
+          ? { tone: 'ok', text: `Slot disalin ke ${res.meta?.label ?? res.targetSlotId}.` }
+          : { tone: 'err', text: res.error ?? 'Gagal menduplikasi slot.' };
+        if (res.ok) opts.onSaveSlotMutated?.(slotId, 'duplicate');
+        render();
+      });
+    });
+    contentEl.querySelectorAll<HTMLButtonElement>('[data-hm-slot-del]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const slotId = btn.dataset.hmSlotDel as SaveSlotId | undefined;
+        if (!slotId) return;
+        if (pendingSlotDeleteId !== slotId) {
+          pendingSlotDeleteId = slotId;
+          saveSlotNotice = { tone: 'err', text: `Klik "YAKIN?" lagi untuk menghapus permanen ${slotId.toUpperCase()}.` };
+          render();
+          return;
+        }
+        pendingSlotDeleteId = null;
+        const res = deleteSlot(slotId);
+        saveSlotNotice = res.ok
+          ? { tone: 'ok', text: `${slotId.toUpperCase()} dihapus.` }
+          : { tone: 'err', text: res.error ?? 'Gagal menghapus slot.' };
+        if (res.ok) {
+          opts.onSaveSlotMutated?.(slotId, 'delete', {
+            deletedActive: res.deletedActive,
+            nextActiveSlotId: res.nextActiveSlotId,
+          });
+        }
+        render();
+      });
+    });
+    contentEl.querySelectorAll<HTMLButtonElement>('[data-hm-slot-exp]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const slotId = btn.dataset.hmSlotExp as SaveSlotId | undefined;
+        if (!slotId) return;
+        pendingSlotDeleteId = null;
+        const res = exportSlotJson(slotId);
+        if (!res.ok || !res.json || !res.filename) {
+          saveSlotNotice = { tone: 'err', text: res.error ?? 'Gagal mengekspor slot.' };
+        } else {
+          triggerSaveSlotDownload(res.filename, res.json);
+          saveSlotNotice = { tone: 'ok', text: `Backup diekspor: ${res.filename}` };
+        }
+        render();
+      });
+    });
+    contentEl.querySelectorAll<HTMLButtonElement>('[data-hm-slot-imp]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const slotId = btn.dataset.hmSlotImp as SaveSlotId | undefined;
+        if (!slotId) return;
+        pendingSlotDeleteId = null;
+        pendingSlotImportId = slotId;
+        const picker = document.createElement('input');
+        picker.type = 'file';
+        picker.accept = '.json,application/json';
+        picker.onchange = () => {
+          const targetSlot = pendingSlotImportId;
+          pendingSlotImportId = null;
+          const file = picker.files?.[0];
+          if (!targetSlot || !file) return;
+          file.text().then(
+            (text) => {
+              const res = importSlotJson(targetSlot, text);
+              saveSlotNotice = res.ok
+                ? { tone: 'ok', text: `Backup diimpor ke ${res.meta?.label ?? targetSlot} (${res.meta?.teamName ?? ''}).` }
+                : { tone: 'err', text: `Import ditolak: ${res.error ?? 'JSON tidak valid.'}` };
+              if (res.ok) opts.onSaveSlotMutated?.(targetSlot, 'import');
+              render();
+            },
+            () => {
+              saveSlotNotice = { tone: 'err', text: 'Gagal membaca file backup.' };
+              render();
+            },
+          );
+        };
+        picker.click();
+      });
+    });
     for (const closeId of ['hm-close-newcareer', 'hm-newcareer-cancel']) {
       document.getElementById(closeId)?.addEventListener('click', () => {
         discardTeamEditDraft();
         newCareerModalOpen = false;
+        claimCareerSlot();
         render();
       });
     }
@@ -5089,6 +6385,7 @@ export function createGameMenu(opts: GameMenuOptions) {
       if ((e.target as HTMLElement).id === 'hm-newcareer-backdrop') {
         discardTeamEditDraft();
         newCareerModalOpen = false;
+        claimCareerSlot();
         render();
       }
     });
@@ -5099,7 +6396,13 @@ export function createGameMenu(opts: GameMenuOptions) {
         if (!mode) return;
         newCareerWizardMode = mode;
         newCareerWizardStep = mode;
+        setupUi = createSetupUiState();
         discardTeamEditDraft();
+        if (mode === 'MODE_A') {
+          const preferred = TEAMS_DATABASE.find((t) => t.short === (newCareerTeamDraft ?? state.playerTeamId)) ?? TEAMS_DATABASE[0];
+          newCareerTeamDraft = preferred.short;
+          syncTeamEditDraftFromBase(preferred);
+        }
         newCareerError = '';
         render();
       });
@@ -5116,6 +6419,7 @@ export function createGameMenu(opts: GameMenuOptions) {
       btn.addEventListener('click', () => {
         const short = btn.dataset.teamPick as TeamShort | undefined;
         if (!short) return;
+        if (newCareerTeamDraft !== short) setupUi = createSetupUiState();
         newCareerTeamDraft = short;
         newCareerProfileDraft = null;
         syncTeamEditDraftFromBase(getTeamById(short));
@@ -5190,6 +6494,13 @@ export function createGameMenu(opts: GameMenuOptions) {
       d.avatar=((d.avatar??0)+1)%4;
       document.getElementById('nc-avatar')!.innerHTML=principalAvatar(d.avatar,d.color);
     });
+    contentEl.querySelector<HTMLInputElement>('#nc-name')?.addEventListener('input',e=>{
+      const d=newCareerProfileDraft!, field=e.target as HTMLInputElement;
+      d.principalName=field.value;d.principalEdited=true;field.dataset.sgPrincipal='manual';
+    });
+    contentEl.querySelector<HTMLInputElement>('#nc-country')?.addEventListener('input',e=>{
+      newCareerProfileDraft!.country=(e.target as HTMLInputElement).value;
+    });
     document.getElementById('nc-person')?.addEventListener('submit',e=>{
       e.preventDefault();
       const d=newCareerProfileDraft!;
@@ -5199,6 +6510,7 @@ export function createGameMenu(opts: GameMenuOptions) {
         field.value=field.value.trim();
         if(!field.reportValidity())return;
       }
+      if(name.value!==getLocalProfileName())d.principalEdited=true;
       d.principalName=name.value;d.country=country.value;d.reviewed=true;
       render();
     });
@@ -5231,11 +6543,77 @@ export function createGameMenu(opts: GameMenuOptions) {
         const id = btn.dataset.ctPreset as CustomTeamPresetId | undefined;
         if (!id) return;
         newCareerPreset = id;
+        // Pilihan mesin yang tidak lagi terjangkau / berlaku kembali ke bawaan skenario.
+        const isWorks = CUSTOM_TEAM_PRESETS[id].puStatus === 'WORKS';
+        if (isWorks || !quotePowertrainSetup(customPresetTeamEntry(id), setupUi.pu).ok) setupUi.pu = null;
+        setupUi.notice = '';
         render();
       });
     });
     contentEl.querySelectorAll<HTMLButtonElement>('[data-ct-page]').forEach(btn=>btn.onclick=()=>{
       customPage=Number(btn.dataset.ctPage);
+      newCareerWizardStep='MODE_B';
+      newCareerProfileDraft=null;
+      newCareerError='';
+      render();
+    });
+    contentEl.querySelector<HTMLButtonElement>('[data-ct-profile]')?.addEventListener('click', () => {
+      if (newCareerWizardStep === 'MODE_B') return openCustomProfile();
+      if (newCareerProfileDraft?.reviewed) {
+        newCareerProfileDraft.reviewed = false;
+        render();
+      }
+    });
+    document.getElementById('ct-next-page')?.addEventListener('click', () => {
+      const error = customPage === 0 ? validateCustomTeamInput(newCareerCustomDraft) : null;
+      newCareerError = error ?? '';
+      if (!error) customPage += 1;
+      render();
+    });
+    const onPick = <T extends string>(attr: string, apply: (value: T) => void) => {
+      contentEl.querySelectorAll<HTMLButtonElement>(`[${attr}]`).forEach((btn) => {
+        btn.addEventListener('click', () => {
+          apply(btn.getAttribute(attr) as T);
+          render();
+        });
+      });
+    };
+    onPick<PuSupplierId | 'IN_HOUSE'>('data-setup-pu', (id) => {
+      setupUi.pu = id === 'IN_HOUSE' ? { mode: 'IN_HOUSE' } : { mode: 'CUSTOMER_PU', supplierId: id };
+    });
+    document.getElementById('hm-nc-trc')?.addEventListener('click', () => {
+      setupUi.trc = !setupUi.trc;
+      render();
+    });
+    onPick<DriverSlot>('data-setup-driver-slot', (slot) => { setupUi.driverSlot = slot; });
+    onPick<DriverFilter>('data-setup-driver-filter', (id) => { setupUi.driverFilter = id; });
+    onPick('data-setup-driver', assignSetupDriver);
+    onPick('data-setup-clear-reserve', () => { setupUi.roster!.reserveDriverId = null; });
+    document.getElementById('ct-auto-drivers')?.addEventListener('click', () => {
+      const budget = customBudget();
+      Object.assign(setupUi.roster!, autoPickDrivers(newCareerPreset, budget.remainingUsd + budget.driversUsd));
+      render();
+    });
+    onPick<StaffSlot>('data-setup-staff-slot', (slot) => {
+      setupUi.staffSlot = slot;
+      setupUi.staffMode = 'MANUAL';
+    });
+    onPick<StaffFilter>('data-setup-staff-filter', (id) => { setupUi.staffFilter = id; });
+    onPick<'MANUAL' | 'AUTO'>('data-setup-staff-mode', (id) => { setupUi.staffMode = id; });
+    onPick('data-setup-staff', assignSetupStaff);
+    onPick<StaffAutoCriteria['focus']>('data-setup-focus', (id) => { setupUi.auto.focus = id; });
+    onPick('data-setup-pool', (id) => { setupUi.auto.allowPoach = id === 'POACH'; });
+    onPick<StaffAutoCriteria['budget']>('data-setup-budget', (id) => { setupUi.auto.budget = id; });
+    document.getElementById('ct-auto-staff')?.addEventListener('click', () => {
+      const budget = customBudget();
+      const r = setupUi.roster!;
+      const res = autoPickStaff(setupUi.auto, budget.remainingUsd + budget.staffUsd, [r.car1DriverId, r.car2DriverId]);
+      r.carEngineerIds = res.carEngineerIds;
+      r.raceEngineerIds = res.raceEngineerIds;
+      const fmt = (usd: number) => `$${(usd / 1e6).toFixed(2)}M`;
+      setupUi.notice = res.withinLimit
+        ? `5 staf terisi · total ${fmt(res.totalUsd)} dari batas ${fmt(res.limitUsd)}. Klik jabatan untuk mengganti manual.`
+        : `Batas ${fmt(res.limitUsd)} tidak cukup. Diisi staf termurah, total ${fmt(res.totalUsd)}.`;
       render();
     });
     type CustomDraftField = 'name' | 'short' | 'parodyName' | 'base' | 'primary' | 'secondary' | 'accent';
@@ -5249,39 +6627,9 @@ export function createGameMenu(opts: GameMenuOptions) {
         document.querySelector('.ct-next .hm-ct-error')!.textContent='';
       });
     });
-    document.getElementById('hm-create-custom-team')?.addEventListener('click', () => {
-      const d=newCareerCustomDraft;
-      const name=d.name.trim(),short=d.short.trim().toUpperCase();
-      const error=validateCustomTeamInput({name,short});
-      if(error){newCareerError=error;customPage=0;render();return;}
-      const preset=CUSTOM_TEAM_PRESETS[newCareerPreset];
-      newCareerProfileDraft={
-        source:'MODE_B',teamName:name,shortName:name,teamShort:short as TeamShort,
-        sourceTeamName:preset.label,base:d.base?.trim()||'Silverstone, UK',rating:preset.carRating,
-        powerUnit:'Mercedes M17',color:d.primary,livery:{primary:d.primary,secondary:d.secondary,accent:d.accent},
-        edited:false,principalName:getLocalProfileName()
-      };
-      newCareerWizardStep='PROFILE';
-      render();
-    });
+    document.getElementById('hm-create-custom-team')?.addEventListener('click', openCustomProfile);
 
-    // ===== TASK-04: paket teknis wizard (Customer TRC vs Full Works) + transisi di tab Cars =====
-    contentEl.querySelectorAll<HTMLButtonElement>('[data-trc-choice]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const id = btn.dataset.trcChoice as 'DEFAULT' | TrcSupplyMode | undefined;
-        if (!id) return;
-        newCareerTrcChoice = id;
-        if (id !== 'CUSTOMER_TRC') newCareerTrcSupplier = null;
-        render();
-      });
-    });
-    contentEl.querySelectorAll<HTMLButtonElement>('[data-trc-supplier]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const short = btn.dataset.trcSupplier ?? null;
-        newCareerTrcSupplier = newCareerTrcSupplier === short ? null : short;
-        render();
-      });
-    });
+    // ===== TASK-04: transisi paket teknis di tab Cars =====
     contentEl.querySelectorAll<HTMLButtonElement>('[data-trc-switch]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const [modeRaw, supplierShort] = (btn.dataset.trcSwitch ?? '').split(':');
@@ -5407,13 +6755,16 @@ export function createGameMenu(opts: GameMenuOptions) {
       if(tyres)weekend.append(tyres);
       weekend.prepend(nav);
       const launch=actions.querySelector<HTMLButtonElement>('#hm-go-race-btn')!;
-      if(state.raceCompletedThisRound&&!sessionInHub)launch.textContent='Ronde berikutnya →';
+      if(wkSum.parcFermeReopened)launch.textContent='Lanjut ke Q1 →';
+      else if(state.raceCompletedThisRound&&!sessionInHub)launch.textContent='Ronde berikutnya →';
       else launch.textContent=(sessionInHub?'Kembali ke ':'Masuk ')+wkSum.sessionId+' →';
       const title=prep.querySelector('.hm-prep-title')!;
       const info=document.createElement('span');
       info.textContent='C1 '+wkSum.verSetupPct+'% · C2 '+wkSum.norSetupPct+'%';
       title.append(info);
       prep.querySelector('.hm-wknd-stepper')!.after(actions);
+      const parcBanner=prep.querySelector('.hm-parc-reopen-banner');
+      if(parcBanner)actions.before(parcBanner);
       const selectPage=(index:number)=>{
         weekendPage=index;
         pages.forEach((page,i)=>{
@@ -5577,6 +6928,7 @@ export function createGameMenu(opts: GameMenuOptions) {
     contentEl.querySelectorAll<HTMLButtonElement>('[data-drivers-sub]').forEach((btn) => {
       btn.addEventListener('click', () => {
         driversSub = btn.dataset.driversSub as DriversSub;
+        negotiationOpen = false;
         render();
       });
     });
@@ -5685,6 +7037,11 @@ export function createGameMenu(opts: GameMenuOptions) {
           rdDraft.part = btn.dataset.comparePart as PartType;
           render();
           const part = contentEl.querySelector<HTMLSelectElement>('[data-rd-field="part"]');
+          const desk = contentEl.querySelector('.rd-desk');
+          if (desk) {
+            desk.scrollIntoView({ block: 'start' });
+            return;
+          }
           part?.focus({ preventScroll: true });
           part?.scrollIntoView({ block: 'center' });
         };
@@ -5835,13 +7192,44 @@ export function createGameMenu(opts: GameMenuOptions) {
       });
     });
     // TASK-09: inovasi grey-area / curang, mode Heat, tarik mundur sukarela & protes tim AI.
-    contentEl.querySelectorAll<HTMLButtonElement>('[data-grey-start]').forEach((btn) => {
+    // V4-14: Eureka, Hunt Loophole, Spy Photographer, Technical Query & Political Lobbying.
+    const greyAction = (selector: string, run: (btn: HTMLButtonElement) => { ok: boolean; message: string }): void => {
+      contentEl.querySelectorAll<HTMLButtonElement>(selector).forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const res = run(btn);
+          otNotice = res.message;
+          if (res.ok) save();
+          render();
+        });
+      });
+    };
+    greyAction('[data-eureka]', (btn) => {
+      const pick = btn.dataset.eureka;
+      if (pick === 'FIA') return askFiaClarification(state);
+      if (pick === 'REJECT') return rejectDiscovery(state);
+      return approveSecretPrototype(state, pick === 'FULL_BLAST' ? 'FULL_BLAST' : 'SUBTLE');
+    });
+    greyAction('[data-grey-hunt]', () => huntLoophole(state));
+    greyAction('[data-spy]', (btn) => resolveSpyEvent(state, btn.dataset.spy as GreyAreaSpyChoice));
+    greyAction('[data-grey-query]', (btn) =>
+      sendTechnicalQuery(state, btn.parentElement?.querySelector<HTMLSelectElement>('[data-grey-query-team]')?.value ?? ''),
+    );
+    greyAction('[data-lobby-go]', (btn) => {
+      const id = btn.dataset.lobbyGo ?? '';
+      const teams = [...lobbyPicks].filter((k) => k.startsWith(`${id}:`)).map((k) => k.slice(id.length + 1));
+      const res = lobbyRegulationVote(state, id, teams);
+      if (res.ok) lobbyPicks.clear();
+      return res;
+    });
+    contentEl.querySelectorAll<HTMLButtonElement>('[data-lobby-pick]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const tier = btn.dataset.greyStart as GreyAreaTier | undefined;
-        if (!tier) return;
-        const res = startGreyAreaInnovation(state, tier);
-        otNotice = res.message;
-        if (res.ok) save();
+        const key = btn.dataset.lobbyPick!;
+        const group = key.slice(0, key.lastIndexOf(':') + 1);
+        if (!lobbyPicks.delete(key)) {
+          const same = [...lobbyPicks].filter((k) => k.startsWith(group));
+          if (same.length >= REGULATION_LOBBY_MAX_TEAMS) lobbyPicks.delete(same[0]);
+          lobbyPicks.add(key);
+        }
         render();
       });
     });
@@ -5893,6 +7281,29 @@ export function createGameMenu(opts: GameMenuOptions) {
         if(!select || select.value===btn.dataset.unitId)return;
         select.value=btn.dataset.unitId!;
         select.dispatchEvent(new Event('change',{bubbles:true}));
+      };
+    });
+    contentEl.querySelectorAll<HTMLButtonElement>('[data-stock-pick]').forEach((btn) => {
+      btn.onclick = () => {
+        stockChoice = btn.dataset.stockPick!;
+        render();
+      };
+    });
+    contentEl.querySelectorAll<HTMLButtonElement>('[data-pu-set]').forEach((btn) => {
+      btn.onclick = () => {
+        if (btn.getAttribute('aria-pressed') === 'true') return;
+        const [carKey, type, id] = btn.dataset.puSet!.split(':');
+        const res = swapPuComponent(state, carKey === 'car2' ? 1 : 0, type as PuComponentType, id);
+        otNotice = res.message;
+        if (res.ok) save();
+        render();
+      };
+    });
+    contentEl.querySelectorAll<HTMLButtonElement>('[data-pu-ask]').forEach((btn) => {
+      btn.onclick = () => {
+        const buy = btn.closest('.en-row')!.querySelector<HTMLElement>('.en-buy')!;
+        buy.hidden = !buy.hidden;
+        btn.setAttribute('aria-expanded', String(!buy.hidden));
       };
     });
     contentEl.querySelectorAll<HTMLSelectElement>('[data-pu-swap]').forEach((sel) => {
@@ -6026,6 +7437,8 @@ export function createGameMenu(opts: GameMenuOptions) {
       const comparison=contentEl.querySelector<HTMLElement>('.scout-comparison')!;
       const rows=Array.from(contentEl.querySelectorAll<HTMLElement>('.hm-ot-market-row:has([data-scout-driver])'));
       const refresh=()=>{
+        // Menyusun ulang baris mengosongkan daftar sesaat, jadi posisi gulir dijaga.
+        const top=contentEl.scrollTop;
         const ordered=[...rows];
         if(order.value==='name')ordered.sort((a,b)=>a.innerText.localeCompare(b.innerText));
         if(order.value==='ovr')ordered.sort((a,b)=>(Number(b.querySelector('small:nth-of-type(2)')?.textContent?.match(/OVR (\d+) ·/)?.[1])||0)-(Number(a.querySelector('small:nth-of-type(2)')?.textContent?.match(/OVR (\d+) ·/)?.[1])||0));
@@ -6053,6 +7466,7 @@ export function createGameMenu(opts: GameMenuOptions) {
           const button=row.querySelector<HTMLButtonElement>('[data-scout-favorite]')!;
           button.setAttribute('aria-pressed',String(scoutFavorites.has(button.dataset.scoutFavorite!)));
         });
+        contentEl.scrollTop=top;
       };
       search.oninput=refresh;order.onchange=refresh;
       compare.onclick=()=>{comparison.hidden=!comparison.hidden;refresh();};
@@ -6080,6 +7494,7 @@ export function createGameMenu(opts: GameMenuOptions) {
     contentEl.querySelectorAll<HTMLButtonElement>('[data-neg-select]').forEach((btn) => {
       btn.addEventListener('click', () => {
         negTargetId = btn.dataset.negSelect ?? null;
+        marketScroll = contentEl.scrollTop;
         negotiationOpen = true;
         resetNegDraftForDriver(negTargetId);
         render();
@@ -6099,7 +7514,7 @@ export function createGameMenu(opts: GameMenuOptions) {
       reopen.type='button';reopen.textContent='Buka tawaran ›';reopen.className='neg-reopen';
       reopen.onclick=()=>{negotiationOpen=true;show();};
       market.prepend(reopen);
-      negBack.onclick=()=>{negotiationOpen=false;show();};
+      negBack.onclick=()=>{negotiationOpen=false;render();contentEl.scrollTop=marketScroll;};
       const quick=deal.querySelector<HTMLButtonElement>('[data-neg-target-salary]')!;
       quick.onclick=()=>{
         const salary=deal.querySelector<HTMLInputElement>('[data-neg-field=salary]')!;
@@ -6107,6 +7522,20 @@ export function createGameMenu(opts: GameMenuOptions) {
         salary.dispatchEvent(new Event('change',{bubbles:true}));
       };
       show();
+    }
+    if (freshHub()) {
+      const target = contentEl.querySelector('.hs-deal') && negTargetId ? getDriverDbById(negTargetId) : undefined;
+      wireMarket(contentEl, target && {
+        terms: contractTerms(state, target, negDraft.role, negDraft.offerRole, negDraft.seat),
+        buyoutM: target.currentTeamShort !== null && target.currentTeamShort !== state.playerTeamId ? target.buyoutM : 0,
+        balanceM: state.balanceUsd / 1_000_000,
+      });
+      contentEl.querySelectorAll<HTMLDetailsElement>('.hs-offer').forEach((el) => {
+        el.ontoggle = () => {
+          if (el.open) openStaffOffer = el.dataset.offerId!;
+          else if (openStaffOffer === el.dataset.offerId) openStaffOffer = '';
+        };
+      });
     }
     contentEl.querySelectorAll<HTMLElement>('[data-neg-field]').forEach((fieldEl) => {
       fieldEl.addEventListener('change', () => {
@@ -6233,6 +7662,7 @@ export function createGameMenu(opts: GameMenuOptions) {
       else opts.onStartOrResumeRace();
     });
     document.getElementById('hm-open-setup-btn')?.addEventListener('click', () => opts.onOpenSetupTuner?.());
+    document.getElementById('hm-open-strategy-btn')?.addEventListener('click', () => opts.onOpenStrategyPlanner?.());
     document.getElementById('hm-practice')?.addEventListener('click', openPracticeGarage);
     document.getElementById('hm-open-livery-btn')?.addEventListener('click', () => opts.onOpenCarLivery());
     // TASK-10: panel alokasi ban FIA di Home (pilih Fresh/Scrubbed + Auto-Return Most Worn).
@@ -6242,6 +7672,7 @@ export function createGameMenu(opts: GameMenuOptions) {
           btn.dataset.tyreAction ?? '',
           Number(btn.dataset.tyreCar ?? '0'),
           btn.dataset.tyreSet ?? '',
+          (btn.dataset.tyreTarget || undefined) as WeekendSessionId | undefined,
         );
         render();
       });
@@ -6287,7 +7718,7 @@ export function createGameMenu(opts: GameMenuOptions) {
     function expand(open:boolean) {
       dock.classList.toggle('expanded',open);
       more.setAttribute('aria-expanded',String(open));
-      more.querySelector('small')!.textContent = open ? 'Close' : 'Menu';
+      more.querySelector('small')!.textContent = open ? 'Tutup' : 'Menu';
     }
     more.onclick = () => expand(!dock.classList.contains('expanded'));
     new MutationObserver(() => {
@@ -6306,6 +7737,7 @@ export function createGameMenu(opts: GameMenuOptions) {
           return;
         }
         if (activeTab !== tab) otNotice = '';
+        negotiationOpen = false;
         activeTab = tab as HubTab;
         render();
       });
@@ -6326,8 +7758,13 @@ export function createGameMenu(opts: GameMenuOptions) {
       } else if (e.key === 'Escape' && helpModalOpen) {
         helpModalOpen = false;
         render();
+      } else if (e.key === 'Escape' && saveSlotsModalOpen) {
+        pendingSlotDeleteId = null;
+        saveSlotsModalOpen = false;
+        render();
       } else if (e.key === 'Escape' && newCareerModalOpen) {
         newCareerModalOpen = false;
+        claimCareerSlot();
         render();
       }
     });
@@ -6339,6 +7776,7 @@ export function createGameMenu(opts: GameMenuOptions) {
 
   return {
     isVisible: () => visible,
+    isNewCareerWizardOpen: () => newCareerModalOpen,
     hasLiveSession: () => sessionInHub,
     updateSessionButton,
     show(tab?: HubTab, fromTrack = false) {
@@ -6456,7 +7894,6 @@ export function createGameMenu(opts: GameMenuOptions) {
       const pressureReport = evaluateBoardPressureAfterGP(state);
       if (pressureReport.notice) otNotice = pressureReport.notice;
       adjustTeamReputation(state, racePtsThisRound >= 18 ? 2 : racePtsThisRound > 0 ? 1 : 0);
-      state.balanceUsd += 1_250_000 + racePtsThisRound * 85_000;
       if (damages) applyPostRaceCarDamage(state, damages);
       // TASK-05 Thermal Durability: kurangi tambahan wear pool PU (4 ICE / 3 MGU-K) sesuai R&D mesin.
       const puWearBeforeRace = snapshotPuPoolWear(state);
@@ -6494,7 +7931,7 @@ export function createGameMenu(opts: GameMenuOptions) {
         dnf: d.dnf || d.dsq,
         gridPosition: d.gridPosition,
       }));
-      evaluateWeekendSponsors(state, qualResults, raceResults, fastestPitTeam ?? null);
+      evaluateWeekendSponsors(state, qualResults, raceResults, fastestPitTeam ?? null, isGreyDsq);
       // Phase 4: Race Engineer ↔ driver affinity grows after every Grand Prix (+4%).
       increaseRaceEngineerAffinity(state);
       save();
@@ -6523,7 +7960,6 @@ export function createGameMenu(opts: GameMenuOptions) {
           state.teamPoints[e.teamShort] = (state.teamPoints[e.teamShort] ?? 0) + pts;
         }
       }
-      state.balanceUsd += 350_000;
       if (damages) applyPostRaceCarDamage(state, damages);
       // TASK-05 Thermal Durability: kurangi tambahan wear pool PU saat Sprint.
       const puWearBeforeSprint = snapshotPuPoolWear(state);
@@ -6532,14 +7968,44 @@ export function createGameMenu(opts: GameMenuOptions) {
       save();
       return true;
     },
-    /** Wipes the saved career and restarts at Round 4 Bahrain (used by QA / DEV reset). Opsional: pilih tim F1 2026 (TASK-02). */
-    resetCareer(teamShort: TeamShort = 'APX') {
+    /** Wipes the saved career and restarts at Round 1 Melbourne (used by QA / DEV reset). Opsional: pilih tim F1 2026. */
+    resetCareer(teamShort: TeamShort = DEFAULT_PLAYER_TEAM_SHORT) {
       state = resetCareerState(teamShort);
       resetUiStateForCareer();
       selectedMailId = state.inbox[0]?.id ?? null;
       sessionInHub = false;
       opts.onRoundChanged?.(state.currentRound);
       opts.onSyncCareer?.();
+      render();
+    },
+    /** V4-19: Muat ulang state karier di Hub dari slot aktif (mis. setelah ganti / hapus / import slot). */
+    reloadFromActiveSlot(options?: { openNewCareer?: boolean }) {
+      state = getCareerState();
+      applyStoredTeamLiveryOverrides();
+      resetUiStateForCareer();
+      selectedMailId = state.inbox[0]?.id ?? null;
+      sessionInHub = false;
+      activeTab = 'home';
+      saveSlotsModalOpen = false;
+      pendingSlotDeleteId = null;
+      if (options?.openNewCareer) {
+        wizardTesting = loadPreSeasonTestingState(state.seasonYear).enabled;
+        newCareerWizardStep = 'mode';
+        newCareerError = '';
+        discardTeamEditDraft();
+        newCareerModalOpen = true;
+      }
+      opts.onRoundChanged?.(state.currentRound);
+      opts.onSyncCareer?.();
+      render();
+    },
+    /** V4-19: Buka New Career Wizard secara langsung (mis. setelah reload ke slot kosong). */
+    openNewCareerWizard() {
+      wizardTesting = loadPreSeasonTestingState(state.seasonYear).enabled;
+      newCareerWizardStep = 'mode';
+      newCareerError = '';
+      discardTeamEditDraft();
+      newCareerModalOpen = true;
       render();
     },
     /** Mode A New Career Wizard (TASK-02): mulai karir baru dengan 1 dari 11 tim asli F1 2026. */
@@ -6556,6 +8022,7 @@ export function createGameMenu(opts: GameMenuOptions) {
       newCareerCustomDraft.secondary = input.secondary;
       newCareerCustomDraft.accent = input.accent;
       newCareerPreset = preset;
+      setupUi = createSetupUiState();
       startNewCareerWithCustomTeam();
     },
     /**

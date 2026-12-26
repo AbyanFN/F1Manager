@@ -39,7 +39,7 @@ export function computeEmotionMood(stability: number): DriverEmotionMood {
 }
 export type TyreCompound = 'SOFT' | 'MEDIUM' | 'HARD' | 'INTER' | 'WET';
 export type CameraPreset = 'tv' | 'top' | 'heli' | 'tcam' | 'chase' | 'paddock' | 'inspect';
-export type PitPhase = 'NONE' | 'ENTRY' | 'BOX' | 'EXIT';
+export type PitPhase = 'NONE' | 'ENTRY' | 'BOX' | 'EXIT' | 'GARAGE_EXIT' | 'GARAGE_ENTRY';
 export type QualityPreset = 'ECO' | 'MED' | 'HIGH';
 export type SpeedMultiplier = 0 | 1 | 2 | 4 | 15 | 30;
 export type RaceFlag =

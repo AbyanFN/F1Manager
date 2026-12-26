@@ -1,5 +1,10 @@
 import * as THREE from 'three';
 import type { BahrainTrack } from './bahrainTrack';
+import {
+  buildStylizedDriverRig,
+  createStylizedDriverGeos,
+  type StylizedDriverRig,
+} from './characterModels';
 import { disposeObjectTree } from './disposeUtils';
 import type { LiveryConfig } from '../types';
 
@@ -109,76 +114,16 @@ function makePodiumBannerTex(gpTitle: string, circuitLine: string) {
   ctx.fillText('FORMULA 1 · 2026 WORLD CHAMPIONSHIP', 256, 56);
   ctx.fillStyle = '#ffffff';
   ctx.font = '900 42px Inter, Arial, sans-serif';
-  ctx.fillText(gpTitle, 256, 112);
+  ctx.fillText(gpTitle, 256, 112, 480);
   ctx.fillStyle = '#38bdf8';
   ctx.font = '800 18px Inter, Arial, sans-serif';
-  ctx.fillText(circuitLine, 256, 152);
+  ctx.fillText(circuitLine, 256, 152, 480);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
 
-/** Lollipopman-style joyful celebrating visor (glossy glass + happy ^ ^ eyes + blush). */
-function makeHappyVisorTex() {
-  const c = document.createElement('canvas');
-  c.width = 128;
-  c.height = 64;
-  const ctx = c.getContext('2d')!;
-  const bg = ctx.createLinearGradient(0, 0, 0, 64);
-  bg.addColorStop(0, '#081120');
-  bg.addColorStop(0.5, '#1a3a66');
-  bg.addColorStop(1, '#060c16');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, 128, 64);
-  ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = 7;
-  ctx.lineCap = 'round';
-  for (const ex of [40, 88]) {
-    ctx.beginPath();
-    ctx.arc(ex, 38, 13, Math.PI * 1.12, Math.PI * 1.88);
-    ctx.stroke();
-  }
-  ctx.fillStyle = 'rgba(251, 113, 133, 0.55)';
-  ctx.beginPath();
-  ctx.ellipse(23, 45, 7, 4, 0, 0, Math.PI * 2);
-  ctx.ellipse(105, 45, 7, 4, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = 'rgba(224, 242, 254, 0.30)';
-  ctx.beginPath();
-  ctx.moveTo(12, 0);
-  ctx.lineTo(38, 0);
-  ctx.lineTo(22, 64);
-  ctx.lineTo(0, 64);
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillStyle = 'rgba(224, 242, 254, 0.16)';
-  ctx.beginPath();
-  ctx.moveTo(88, 0);
-  ctx.lineTo(98, 0);
-  ctx.lineTo(84, 64);
-  ctx.lineTo(74, 64);
-  ctx.closePath();
-  ctx.fill();
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-/** Draws the driver's 3-letter code ("VER" style) + accent stripe onto a canvas decal. */
-function drawHelmetCodeDecal(ctx: CanvasRenderingContext2D, code: string, accent: string, ink: string) {
-  const c = ctx.canvas;
-  ctx.clearRect(0, 0, c.width, c.height);
-  ctx.fillStyle = accent;
-  ctx.fillRect(0, 0, c.width, 12);
-  ctx.fillRect(0, c.height - 8, c.width, 8);
-  ctx.fillStyle = ink;
-  ctx.font = '900 50px Inter, Arial, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText((code || 'F1').toUpperCase().slice(0, 3), c.width / 2, c.height / 2 + 4);
-}
-
-// ---------------------------------------------------------------- Lollipopman character rig
+// ---------------------------------------------------------------- Stylized F1 vinyl character rig
 interface LolloJoints {
   bodyPitch: number; bodyRoll: number; bodyYaw: number; bodyYOffset: number;
   headPitch: number; headYaw: number; headRoll: number;
@@ -203,49 +148,7 @@ function smoothJoints(cur: LolloJoints, tgt: LolloJoints, k: number) {
   }
 }
 
-/** Shared lightweight geometries for the 3 Lollipopman podium drivers (~1.5 m tall, giant helmet). */
-function buildLolloGeos() {
-  const torso = new THREE.CapsuleGeometry(0.205, 0.26, 4, 10);
-  const chest = new THREE.BoxGeometry(0.13, 0.3, 0.045);
-  const belt = new THREE.TorusGeometry(0.2, 0.032, 6, 14);
-  belt.rotateX(Math.PI / 2);
-  const collar = new THREE.CylinderGeometry(0.135, 0.165, 0.07, 12);
-  const upperArm = new THREE.CapsuleGeometry(0.062, 0.11, 3, 8);
-  upperArm.translate(0, -0.115, 0);
-  const foreArm = new THREE.CapsuleGeometry(0.056, 0.11, 3, 8);
-  foreArm.translate(0, -0.105, 0);
-  const glove = new THREE.SphereGeometry(0.082, 10, 8);
-  const thigh = new THREE.CapsuleGeometry(0.085, 0.11, 3, 8);
-  thigh.translate(0, -0.1, 0);
-  const shin = new THREE.CapsuleGeometry(0.07, 0.11, 3, 8);
-  shin.translate(0, -0.1, 0);
-  const boot = new THREE.BoxGeometry(0.14, 0.095, 0.25);
-  boot.translate(0, -0.01, 0.05);
-  const helmet = new THREE.SphereGeometry(0.34, 18, 15);
-  const helmetBand = new THREE.BoxGeometry(0.105, 0.045, 0.62);
-  const helmetSpoiler = new THREE.BoxGeometry(0.22, 0.045, 0.12);
-  const visor = new THREE.CylinderGeometry(0.352, 0.352, 0.215, 18, 1, true, -0.95, 1.9);
-  const chin = new THREE.BoxGeometry(0.17, 0.07, 0.1);
-  const codeDecal = new THREE.PlaneGeometry(0.27, 0.125);
-  return { torso, chest, belt, collar, upperArm, foreArm, glove, thigh, shin, boot, helmet, helmetBand, helmetSpoiler, visor, chin, codeDecal };
-}
-type LolloGeos = ReturnType<typeof buildLolloGeos>;
-
-interface LolloDriver {
-  root: THREE.Group;
-  body: THREE.Group;
-  head: THREE.Group;
-  lSh: THREE.Group; rSh: THREE.Group; lEl: THREE.Group; rEl: THREE.Group;
-  lHip: THREE.Group; rHip: THREE.Group; lKnee: THREE.Group; rKnee: THREE.Group;
-  suitMat: THREE.MeshLambertMaterial;
-  stripeMat: THREE.MeshLambertMaterial;
-  accentMat: THREE.MeshPhongMaterial;
-  helmetMat: THREE.MeshPhongMaterial;
-  codeCtx: CanvasRenderingContext2D | null;
-  codeTex: THREE.CanvasTexture | null;
-  trophyMount: THREE.Group;
-  bottleMount: THREE.Group;
-  bottleTip: THREE.Object3D;
+interface LolloDriver extends StylizedDriverRig {
   cur: LolloJoints;
   squash: number;
 }
@@ -253,7 +156,7 @@ interface LolloDriver {
 function applyJoints(d: LolloDriver) {
   const c = d.cur;
   d.body.rotation.set(c.bodyPitch, c.bodyYaw, c.bodyRoll);
-  d.body.position.y = 0.455 + c.bodyYOffset;
+  d.body.position.y = 0.5 + c.bodyYOffset;
   d.head.rotation.set(c.headPitch, c.headYaw, c.headRoll);
   d.lSh.rotation.set(c.lShX, c.lShY, c.lShZ);
   d.rSh.rotation.set(c.rShX, c.rShY, c.rShZ);
@@ -268,127 +171,13 @@ function applyJoints(d: LolloDriver) {
   d.root.scale.set(1 + s * 0.09, 1 - s * 0.13, 1 + s * 0.09);
 }
 
-function buildLollopDriver(g: LolloGeos, visorMat: THREE.Material, darkMat: THREE.Material): LolloDriver {
-  const suitMat = new THREE.MeshLambertMaterial({ color: 0x1e90ff });
-  const stripeMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-  const accentMat = new THREE.MeshPhongMaterial({ color: 0xfacc15, specular: 0xffffff, shininess: 80 });
-  const helmetMat = new THREE.MeshPhongMaterial({ color: 0xe10600, specular: 0xffffff, shininess: 110 });
-
-  const root = new THREE.Group();
-  const body = new THREE.Group();
-  body.position.y = 0.455;
-  root.add(body);
-
-  const torso = new THREE.Mesh(g.torso, suitMat);
-  torso.position.y = 0.25;
-  body.add(torso);
-  const chest = new THREE.Mesh(g.chest, stripeMat);
-  chest.position.set(0, 0.27, 0.178);
-  body.add(chest);
-  const belt = new THREE.Mesh(g.belt, darkMat);
-  belt.position.y = 0.06;
-  body.add(belt);
-  const collar = new THREE.Mesh(g.collar, stripeMat);
-  collar.position.y = 0.56;
-  body.add(collar);
-
-  // Two-segment arms with chunky Lollipopman gloves
-  const lSh = new THREE.Group();
-  lSh.position.set(-0.235, 0.47, 0);
-  const rSh = new THREE.Group();
-  rSh.position.set(0.235, 0.47, 0);
-  body.add(lSh, rSh);
-  lSh.add(new THREE.Mesh(g.upperArm, suitMat));
-  rSh.add(new THREE.Mesh(g.upperArm, suitMat));
-  const lEl = new THREE.Group();
-  lEl.position.set(0, -0.23, 0);
-  lSh.add(lEl);
-  const rEl = new THREE.Group();
-  rEl.position.set(0, -0.23, 0);
-  rSh.add(rEl);
-  const lGlove = new THREE.Mesh(g.glove, accentMat);
-  lGlove.position.set(0, -0.245, 0);
-  const rGlove = new THREE.Mesh(g.glove, accentMat);
-  rGlove.position.set(0, -0.245, 0);
-  lEl.add(new THREE.Mesh(g.foreArm, suitMat), lGlove);
-  rEl.add(new THREE.Mesh(g.foreArm, suitMat), rGlove);
-
-  // Mounts for trophy (left hand) & champagne bottle (right hand)
-  const trophyMount = new THREE.Group();
-  trophyMount.position.set(0, -0.255, 0.02);
-  lEl.add(trophyMount);
-  const bottleMount = new THREE.Group();
-  bottleMount.position.set(0, -0.25, 0.02);
-  rEl.add(bottleMount);
-  const bottleTip = new THREE.Object3D();
-  bottleTip.position.set(0, -0.34, 0);
-  bottleMount.add(bottleTip);
-
-  // Oversized glossy Lollipopman helmet with driver code decal & happy visor
-  const head = new THREE.Group();
-  head.position.set(0, 0.76, 0);
-  body.add(head);
-  const dome = new THREE.Mesh(g.helmet, helmetMat);
-  dome.scale.set(1.02, 0.97, 1.05);
-  head.add(dome);
-  const band = new THREE.Mesh(g.helmetBand, stripeMat);
-  band.position.set(0, 0.3, 0);
-  head.add(band);
-  const chin = new THREE.Mesh(g.chin, darkMat);
-  chin.position.set(0, -0.235, 0.24);
-  head.add(chin);
-  const visor = new THREE.Mesh(g.visor, visorMat);
-  visor.position.set(0, -0.01, 0.012);
-  head.add(visor);
-
-  const codeCanvas = document.createElement('canvas');
-  codeCanvas.width = 128;
-  codeCanvas.height = 64;
-  const codeCtx = codeCanvas.getContext('2d');
-  const codeTex = new THREE.CanvasTexture(codeCanvas);
-  codeTex.colorSpace = THREE.SRGBColorSpace;
-  if (codeCtx) drawHelmetCodeDecal(codeCtx, 'F1', '#ffffff', '#111827');
-  const codeMesh = new THREE.Mesh(g.codeDecal, new THREE.MeshBasicMaterial({ map: codeTex, transparent: true, depthWrite: false }));
-  codeMesh.position.set(0, 0.19, 0.292);
-  codeMesh.rotation.x = -0.58;
-  head.add(codeMesh);
-
-  // Two-segment legs with bright accent boots
-  const lHip = new THREE.Group();
-  lHip.position.set(-0.11, 0.455, 0);
-  const rHip = new THREE.Group();
-  rHip.position.set(0.11, 0.455, 0);
-  root.add(lHip, rHip);
-  lHip.add(new THREE.Mesh(g.thigh, suitMat));
-  rHip.add(new THREE.Mesh(g.thigh, suitMat));
-  const lKnee = new THREE.Group();
-  lKnee.position.set(0, -0.2, 0);
-  lHip.add(lKnee);
-  const rKnee = new THREE.Group();
-  rKnee.position.set(0, -0.2, 0);
-  rHip.add(rKnee);
-  for (const kn of [lKnee, rKnee]) {
-    kn.add(new THREE.Mesh(g.shin, suitMat));
-    const boot = new THREE.Mesh(g.boot, accentMat);
-    boot.position.set(0, -0.2, 0.01);
-    kn.add(boot);
-  }
-
-  return {
-    root, body, head, lSh, rSh, lEl, rEl, lHip, rHip, lKnee, rKnee,
-    suitMat, stripeMat, accentMat, helmetMat,
-    codeCtx, codeTex, trophyMount, bottleMount, bottleTip,
-    cur: makeJoints(), squash: 0,
-  };
-}
-
 /**
  * 2-Phase Post-Race Victory Ceremony:
  *   Phase 1 (0..5.0s): Parc Fermé P1/P2/P3 V-Formation on the Start/Finish straight
  *   Phase 2 (5.0..14.0s): Broadcast Cut -> Lollipopman-style Podium Show:
  *     run-in -> hop onto steps -> P1 golden trophy lift -> champagne spray -> group jump finale.
  */
-export function createPodiumCeremony(parent: THREE.Object3D, track: BahrainTrack): PodiumCeremonySystem {
+export function createPodiumCeremony(parent: THREE.Object3D, track: BahrainTrack, circuitName: string): PodiumCeremonySystem {
   const up = new THREE.Vector3(0, 1, 0);
   const sfPt = track.curve.getPointAt(0.06);
   const sfTan = track.curve.getTangentAt(0.06).normalize();
@@ -447,13 +236,12 @@ export function createPodiumCeremony(parent: THREE.Object3D, track: BahrainTrack
   carpet.position.set(0, 0.03, 0.4);
   podiumGroup.add(carpet);
 
-  const isAustria = track.circuitLabel.toUpperCase().includes('AUSTRIAN');
   const backdrop = new THREE.Mesh(
     new THREE.BoxGeometry(9.6, 3.8, 0.35),
     new THREE.MeshBasicMaterial({
       map: makePodiumBannerTex(
-        isAustria ? 'AUSTRIAN GRAND PRIX' : 'BAHRAIN GRAND PRIX',
-        isAustria ? 'RED BULL RING · SPIELBERG · PODIUM' : 'SAKHIR INTERNATIONAL CIRCUIT · PODIUM',
+        track.circuitLabel.replace(/ GP$/, ' GRAND PRIX'),
+        `${circuitName} · PODIUM`,
       ),
     }),
   );
@@ -488,13 +276,13 @@ export function createPodiumCeremony(parent: THREE.Object3D, track: BahrainTrack
     podiumGroup.add(plaque);
   }
 
-  // ---- 3 Lollipopman Drivers (oversized helmet, big gloves & boots, expressive articulated limbs)
-  const lolloGeos = buildLolloGeos();
-  const happyVisorMat = new THREE.MeshBasicMaterial({ map: makeHappyVisorTex(), side: THREE.DoubleSide });
+  // ---- 3 Stylized F1 Vinyl Drivers (sculpted full-face helmet, iridium visor, slim suit & pointed boots)
+  const driverGeos = createStylizedDriverGeos();
   const lolloDarkMat = new THREE.MeshLambertMaterial({ color: 0x0f172a });
   const lolloDrivers: LolloDriver[] = [];
   for (let i = 0; i < 3; i++) {
-    const d = buildLollopDriver(lolloGeos, happyVisorMat, lolloDarkMat);
+    const rig = buildStylizedDriverRig(driverGeos, lolloDarkMat);
+    const d: LolloDriver = { ...rig, cur: makeJoints(), squash: 0 };
     d.root.visible = false;
     podiumGroup.add(d.root);
     lolloDrivers.push(d);
@@ -937,15 +725,15 @@ export function createPodiumCeremony(parent: THREE.Object3D, track: BahrainTrack
         const d = lolloDrivers[i];
         d.root.visible = Boolean(entry);
         if (!entry) continue;
-        d.suitMat.color.set(entry.livery.primary);
-        d.stripeMat.color.set(entry.livery.secondary);
         const accentCd = entry.livery.accent || entry.teamColor;
-        d.accentMat.color.set(accentCd);
-        d.helmetMat.color.set(accentCd);
-        if (d.codeCtx && d.codeTex) {
-          drawHelmetCodeDecal(d.codeCtx, entry.code, entry.livery.secondary, entry.livery.primary);
-          d.codeTex.needsUpdate = true;
-        }
+        d.applyLivery({
+          seed: `${entry.code}|${entry.teamShort}`,
+          code: entry.code,
+          teamShort: entry.teamShort,
+          primary: entry.livery.primary,
+          secondary: entry.livery.secondary,
+          accent: accentCd,
+        });
         resetDriverForShow(i);
       }
       trophyGroup.scale.setScalar(0.05);

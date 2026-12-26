@@ -12,10 +12,13 @@ import { buildSilverstoneTrackProfile } from '../src/sim/silverstoneGeometry';
 import { buildSpaTrackProfile } from '../src/sim/spaGeometry';
 import { buildHungaroringTrackProfile } from '../src/sim/hungaroringGeometry';
 import { buildZandvoortTrackProfile } from '../src/sim/zandvoortGeometry';
+import { buildMonzaTrackProfile } from '../src/sim/monzaGeometry';
+import { buildMadridTrackProfile } from '../src/sim/madridGeometry';
 import { createRaceAI, type AICarFrame, type AIDecision } from '../src/sim/driverAI';
 import { createF1Physics } from '../src/sim/f1Physics';
 import { createWeatherSystem, getCircuitSurface } from '../src/sim/weather';
 import { evaluateTeamStrategy, chooseRedFlagTyre } from '../src/sim/teamStrategy';
+import { createAiRacePlan, findAiRaceEngineer, type AiRacePlan } from '../src/sim/aiRacePlan';
 import { createRaceRules } from '../src/sim/raceRules';
 import { createRaceDirector } from '../src/sim/raceDirector';
 import { createWeekendController } from '../src/sim/weekend';
@@ -48,6 +51,8 @@ interface AuditCircuitConfig {
   refLapSec: number;
   climateKey: string;
   title: string;
+  /** Average dry stops per car: real 2023-2026 dry races (OpenF1 stints), lowest race - 0.2 .. highest race + 0.3, never below 0.95. */
+  dryStops: [number, number];
   dryFl: [number, number];
   wetFl: [number, number];
   build: () => ReturnType<typeof buildBahrainTrackProfile>;
@@ -58,6 +63,7 @@ const AUDIT_CIRCUITS: Record<string, AuditCircuitConfig> = {
     refLapSec: 97.5,
     climateKey: 'bahrain',
     title: 'BAHRAIN',
+    dryStops: [1.85, 2.95],
     dryFl: [89, 98],
     wetFl: [103, 116],
     build: buildBahrainTrackProfile,
@@ -67,6 +73,7 @@ const AUDIT_CIRCUITS: Record<string, AuditCircuitConfig> = {
     refLapSec: 66.8,
     climateKey: 'austria',
     title: 'AUSTRIA / RED BULL RING',
+    dryStops: [1.75, 3.5],
     dryFl: [61.5, 70.5],
     wetFl: [73, 88],
     build: buildAustriaTrackProfile,
@@ -76,6 +83,7 @@ const AUDIT_CIRCUITS: Record<string, AuditCircuitConfig> = {
     refLapSec: 79.8,
     climateKey: 'melbourne',
     title: 'AUSTRALIA / ALBERT PARK',
+    dryStops: [1.35, 2.35],
     dryFl: [73.5, 85.5],
     wetFl: [86, 106],
     build: buildMelbourneTrackProfile,
@@ -85,6 +93,7 @@ const AUDIT_CIRCUITS: Record<string, AuditCircuitConfig> = {
     refLapSec: 99.5,
     climateKey: 'shanghai',
     title: 'CHINA / SHANGHAI INTERNATIONAL CIRCUIT',
+    dryStops: [1.1, 2.4],
     dryFl: [88, 104],
     wetFl: [115, 145],
     build: buildShanghaiTrackProfile,
@@ -94,6 +103,7 @@ const AUDIT_CIRCUITS: Record<string, AuditCircuitConfig> = {
     refLapSec: 96.5,
     climateKey: 'suzuka',
     title: 'JAPAN / SUZUKA INTERNATIONAL RACING COURSE',
+    dryStops: [0.95, 2.35],
     dryFl: [85, 101],
     wetFl: [106, 138],
     build: buildSuzukaTrackProfile,
@@ -103,6 +113,7 @@ const AUDIT_CIRCUITS: Record<string, AuditCircuitConfig> = {
     refLapSec: 79.5,
     climateKey: 'barcelona',
     title: 'SPAIN / CIRCUIT DE BARCELONA-CATALUNYA',
+    dryStops: [1.9, 3.25],
     dryFl: [72, 83],
     wetFl: [85, 106],
     build: buildBarcelonaTrackProfile,
@@ -112,6 +123,7 @@ const AUDIT_CIRCUITS: Record<string, AuditCircuitConfig> = {
     refLapSec: 95.8,
     climateKey: 'jeddah',
     title: 'SAUDI ARABIA / JEDDAH CORNICHE CIRCUIT',
+    dryStops: [0.95, 1.5],
     dryFl: [86, 98],
     wetFl: [103, 134],
     build: buildJeddahTrackProfile,
@@ -121,16 +133,18 @@ const AUDIT_CIRCUITS: Record<string, AuditCircuitConfig> = {
     refLapSec: 94.8,
     climateKey: 'miami',
     title: 'USA / MIAMI INTERNATIONAL AUTODROME',
+    dryStops: [0.95, 1.7],
     dryFl: [85, 97],
     wetFl: [102, 132],
     build: buildMiamiTrackProfile,
   },
-  monaco: { lengthM: 3337, refLapSec: 77.0, climateKey: 'monaco', title: 'MONACO / CIRCUIT DE MONACO', dryFl: [70, 79], wetFl: [85, 108], build: buildMonacoTrackProfile },
+  monaco: { lengthM: 3337, refLapSec: 77.0, climateKey: 'monaco', title: 'MONACO / CIRCUIT DE MONACO', dryStops: [0.95, 2.35], dryFl: [70, 79], wetFl: [85, 108], build: buildMonacoTrackProfile },
   montreal: {
     lengthM: 4361,
     refLapSec: 78.0,
     climateKey: 'montreal',
     title: 'CANADA / CIRCUIT GILLES VILLENEUVE',
+    dryStops: [1.35, 2.1],
     dryFl: [70, 81],
     wetFl: [84, 108],
     build: buildMontrealTrackProfile,
@@ -140,6 +154,7 @@ const AUDIT_CIRCUITS: Record<string, AuditCircuitConfig> = {
     refLapSec: 93.5,
     climateKey: 'silverstone',
     title: 'UK / SILVERSTONE CIRCUIT',
+    dryStops: [1.15, 2.5],
     dryFl: [84, 96],
     wetFl: [102, 134],
     build: buildSilverstoneTrackProfile,
@@ -149,6 +164,7 @@ const AUDIT_CIRCUITS: Record<string, AuditCircuitConfig> = {
     refLapSec: 110.5,
     climateKey: 'spa',
     title: 'BELGIUM / CIRCUIT DE SPA-FRANCORCHAMPS',
+    dryStops: [1.15, 2.3],
     dryFl: [99, 114],
     wetFl: [120, 158],
     build: buildSpaTrackProfile,
@@ -158,6 +174,7 @@ const AUDIT_CIRCUITS: Record<string, AuditCircuitConfig> = {
     refLapSec: 83.2,
     climateKey: 'hungaroring',
     title: 'HUNGARY / HUNGARORING',
+    dryStops: [1.25, 2.45],
     dryFl: [75, 86],
     wetFl: [91, 118],
     build: buildHungaroringTrackProfile,
@@ -167,9 +184,30 @@ const AUDIT_CIRCUITS: Record<string, AuditCircuitConfig> = {
     refLapSec: 76.0,
     climateKey: 'zandvoort',
     title: 'NETHERLANDS / CIRCUIT ZANDVOORT',
+    dryStops: [1.1, 3.55],
     dryFl: [67, 78],
     wetFl: [83, 103],
     build: buildZandvoortTrackProfile,
+  },
+  monza: {
+    lengthM: 5793,
+    refLapSec: 84.7,
+    climateKey: 'monza',
+    title: 'ITALY / AUTODROMO NAZIONALE MONZA',
+    dryStops: [0.95, 1.9],
+    dryFl: [79, 88],
+    wetFl: [95, 128],
+    build: buildMonzaTrackProfile,
+  },
+  madrid: {
+    lengthM: 5414,
+    refLapSec: 100.1,
+    climateKey: 'madrid',
+    title: 'SPAIN / MADRID STREET CIRCUIT',
+    dryStops: [1.0, 1.5],
+    dryFl: [90, 104],
+    wetFl: [112, 142],
+    build: buildMadridTrackProfile,
   },
 };
 const circuitFlag = process.argv.find((a) => a.startsWith('--circuit='))?.slice('--circuit='.length);
@@ -186,8 +224,8 @@ const AUDIT_ID =
 const ACTIVE_AUDIT = AUDIT_CIRCUITS[AUDIT_ID];
 const TRACK_LEN = ACTIVE_AUDIT.lengthM;
 const REF_LAP_SEC = ACTIVE_AUDIT.refLapSec;
-const WEAR_SCALE = (97.5 / REF_LAP_SEC) * getCircuitSurface(CLIMATE_KEY).abrasionMult; // per-second tyre wear calibrated to circuit lap & real asphalt abrasiveness
 const CLIMATE_KEY = ACTIVE_AUDIT.climateKey;
+const WEAR_SCALE = (97.5 / REF_LAP_SEC) * getCircuitSurface(CLIMATE_KEY).abrasionMult; // per-second tyre wear calibrated to circuit lap & real asphalt abrasiveness
 const TRACK_TITLE = ACTIVE_AUDIT.title;
 const track = ACTIVE_AUDIT.build();
 const TOTAL_LAPS = computeRaceLaps(TRACK_LEN, ACTIVE_REGULATIONS);
@@ -204,28 +242,28 @@ const ch = (isStar: boolean, ego: number, commSkill: number, temperament: Driver
 
 function create22Drivers(): DriverState[] {
   const specs: [string, string, number, number, TyreCompound, DriverPersonality, DriverCharacter][] = [
-    ['VER', 'APX', 1, 2, 'SOFT', p(0.95, 0.91, 0.88, 0.85, 0.72, 0.9, 0.35), ch(true, 0.92, 0.72, 'FIERY')],
-    ['NOR', 'APX', 4, 4, 'MEDIUM', p(0.89, 0.91, 0.7, 0.72, 0.84, 0.82, 0.15), ch(false, 0.66, 0.86, 'CALCULATED')],
-    ['LEC', 'FER', 16, 1, 'SOFT', p(0.92, 0.85, 0.84, 0.78, 0.76, 0.94, 0.25), ch(true, 0.84, 0.8, 'FIERY')],
-    ['HAM', 'FER', 44, 5, 'SOFT', p(0.9, 0.92, 0.72, 0.82, 0.8, 0.85, 0.45), ch(true, 0.86, 0.9, 'CALCULATED')],
-    ['PIA', 'MCL', 81, 3, 'MEDIUM', p(0.87, 0.89, 0.66, 0.75, 0.68, 0.8, -0.05), ch(false, 0.62, 0.92, 'ICEMAN')],
-    ['BOR', 'MCL', 5, 11, 'MEDIUM', p(0.79, 0.84, 0.7, 0.7, 0.66, 0.76, 0.1), ch(false, 0.44, 0.78, 'TEAM_PLAYER')],
-    ['RUS', 'MER', 63, 6, 'MEDIUM', p(0.86, 0.88, 0.74, 0.74, 0.72, 0.82, -0.15), ch(true, 0.78, 0.88, 'CALCULATED')],
-    ['ANT', 'MER', 12, 10, 'SOFT', p(0.82, 0.8, 0.82, 0.72, 0.7, 0.84, 0.2), ch(false, 0.56, 0.74, 'FIERY')],
-    ['TSU', 'RBR', 22, 8, 'SOFT', p(0.82, 0.81, 0.86, 0.72, 0.65, 0.88, -0.2), ch(false, 0.68, 0.56, 'FIERY')],
-    ['LAW', 'RBR', 30, 12, 'MEDIUM', p(0.79, 0.8, 0.84, 0.76, 0.62, 0.82, -0.1), ch(false, 0.64, 0.7, 'FIERY')],
-    ['ALO', 'AST', 14, 7, 'HARD', p(0.86, 0.93, 0.76, 0.95, 0.92, 0.88, 0.5), ch(true, 0.9, 0.84, 'FIERY')],
-    ['STR', 'AST', 18, 15, 'HARD', p(0.72, 0.75, 0.7, 0.64, 0.5, 0.76, -0.3), ch(false, 0.52, 0.62, 'ICEMAN')],
-    ['SAI', 'WIL', 55, 9, 'MEDIUM', p(0.84, 0.88, 0.68, 0.82, 0.78, 0.78, 0.1), ch(false, 0.72, 0.94, 'CALCULATED')],
-    ['ALB', 'WIL', 23, 13, 'MEDIUM', p(0.81, 0.86, 0.66, 0.78, 0.74, 0.76, 0.05), ch(false, 0.54, 0.88, 'TEAM_PLAYER')],
-    ['GAS', 'ALP', 10, 14, 'SOFT', p(0.8, 0.84, 0.74, 0.75, 0.7, 0.78, -0.15), ch(false, 0.68, 0.78, 'CALCULATED')],
-    ['DOO', 'ALP', 7, 19, 'MEDIUM', p(0.73, 0.78, 0.72, 0.66, 0.6, 0.72, -0.2), ch(false, 0.45, 0.76, 'TEAM_PLAYER')],
-    ['OCO', 'HAA', 31, 16, 'HARD', p(0.79, 0.84, 0.78, 0.84, 0.68, 0.76, 0.0), ch(false, 0.74, 0.72, 'FIERY')],
-    ['BEA', 'HAA', 87, 18, 'MEDIUM', p(0.77, 0.79, 0.8, 0.68, 0.64, 0.78, 0.15), ch(false, 0.5, 0.8, 'TEAM_PLAYER')],
-    ['HUL', 'AUD', 27, 17, 'MEDIUM', p(0.81, 0.87, 0.68, 0.78, 0.76, 0.8, 0.25), ch(false, 0.6, 0.86, 'ICEMAN')],
-    ['BOT', 'AUD', 77, 20, 'HARD', p(0.78, 0.89, 0.58, 0.72, 0.72, 0.76, 0.1), ch(false, 0.48, 0.88, 'TEAM_PLAYER')],
+    ['RUS', 'MER', 63, 2, 'MEDIUM', p(0.91, 0.91, 0.76, 0.78, 0.76, 0.84, -0.1), ch(true, 0.8, 0.88, 'CALCULATED')],
+    ['ANT', 'MER', 12, 1, 'SOFT', p(0.93, 0.88, 0.84, 0.8, 0.78, 0.88, 0.25), ch(true, 0.72, 0.82, 'FIERY')],
+    ['LEC', 'FER', 16, 4, 'SOFT', p(0.91, 0.86, 0.84, 0.78, 0.76, 0.92, 0.25), ch(true, 0.84, 0.8, 'FIERY')],
+    ['HAM', 'FER', 44, 5, 'SOFT', p(0.9, 0.92, 0.72, 0.82, 0.8, 0.86, 0.45), ch(true, 0.86, 0.9, 'CALCULATED')],
+    ['VER', 'RBR', 3, 3, 'SOFT', p(0.95, 0.92, 0.88, 0.86, 0.72, 0.9, 0.35), ch(true, 0.92, 0.72, 'FIERY')],
+    ['HAD', 'RBR', 6, 8, 'MEDIUM', p(0.82, 0.81, 0.82, 0.72, 0.66, 0.8, -0.05), ch(false, 0.62, 0.7, 'FIERY')],
+    ['NOR', 'MCL', 1, 6, 'MEDIUM', p(0.92, 0.91, 0.74, 0.76, 0.84, 0.84, 0.15), ch(true, 0.74, 0.88, 'CALCULATED')],
+    ['PIA', 'MCL', 81, 7, 'MEDIUM', p(0.88, 0.9, 0.68, 0.76, 0.7, 0.8, -0.05), ch(false, 0.64, 0.92, 'ICEMAN')],
+    ['LAW', 'RBS', 30, 9, 'MEDIUM', p(0.81, 0.82, 0.82, 0.76, 0.66, 0.8, -0.1), ch(false, 0.62, 0.72, 'FIERY')],
+    ['LIN', 'RBS', 41, 10, 'SOFT', p(0.79, 0.79, 0.8, 0.7, 0.68, 0.82, 0.15), ch(false, 0.52, 0.76, 'FIERY')],
+    ['GAS', 'ALP', 10, 11, 'SOFT', p(0.81, 0.84, 0.74, 0.76, 0.7, 0.78, -0.15), ch(false, 0.68, 0.78, 'CALCULATED')],
+    ['COL', 'ALP', 43, 12, 'MEDIUM', p(0.78, 0.79, 0.76, 0.7, 0.64, 0.76, -0.1), ch(false, 0.5, 0.78, 'TEAM_PLAYER')],
+    ['OCO', 'HAA', 31, 13, 'HARD', p(0.79, 0.84, 0.78, 0.84, 0.68, 0.76, 0.0), ch(false, 0.74, 0.72, 'FIERY')],
+    ['BEA', 'HAA', 87, 14, 'MEDIUM', p(0.78, 0.8, 0.8, 0.68, 0.66, 0.78, 0.15), ch(false, 0.5, 0.8, 'TEAM_PLAYER')],
+    ['HUL', 'AUD', 27, 15, 'MEDIUM', p(0.81, 0.87, 0.68, 0.78, 0.76, 0.8, 0.25), ch(false, 0.6, 0.86, 'ICEMAN')],
+    ['BOR', 'AUD', 5, 16, 'MEDIUM', p(0.78, 0.84, 0.7, 0.7, 0.66, 0.76, 0.1), ch(false, 0.44, 0.78, 'TEAM_PLAYER')],
+    ['SAI', 'WIL', 55, 17, 'MEDIUM', p(0.84, 0.88, 0.68, 0.82, 0.78, 0.78, 0.1), ch(false, 0.72, 0.94, 'CALCULATED')],
+    ['ALB', 'WIL', 23, 18, 'MEDIUM', p(0.81, 0.86, 0.66, 0.78, 0.74, 0.76, 0.05), ch(false, 0.54, 0.88, 'TEAM_PLAYER')],
+    ['ALO', 'AST', 14, 19, 'HARD', p(0.85, 0.92, 0.76, 0.94, 0.92, 0.86, 0.5), ch(true, 0.9, 0.84, 'FIERY')],
+    ['STR', 'AST', 18, 20, 'HARD', p(0.72, 0.75, 0.7, 0.64, 0.5, 0.76, -0.3), ch(false, 0.52, 0.62, 'ICEMAN')],
     ['PER', 'CAD', 11, 21, 'HARD', p(0.8, 0.84, 0.7, 0.86, 0.78, 0.78, 0.3), ch(false, 0.62, 0.82, 'TEAM_PLAYER')],
-    ['HAD', 'CAD', 6, 22, 'SOFT', p(0.75, 0.77, 0.8, 0.68, 0.62, 0.76, -0.1), ch(false, 0.58, 0.66, 'FIERY')],
+    ['BOT', 'CAD', 77, 22, 'HARD', p(0.78, 0.88, 0.58, 0.72, 0.72, 0.76, 0.1), ch(false, 0.48, 0.88, 'TEAM_PLAYER')],
   ];
   return specs.map(([code, teamShort, num, gPos, tyre, pers, chara], id) => ({
     id,
@@ -307,7 +345,7 @@ function runFull57LapAudit(
     });
   }
 
-  const weather = createWeatherSystem(CLIMATE_KEY);
+  const weather = createWeatherSystem(CLIMATE_KEY, REF_LAP_SEC);
   if (mode === 'DRY') {
     for (let lp = 0; lp < 65; lp += 15) weather.setForcedCondition('CLEAR', lp);
     weather.setForcedCondition('CLEAR', 1);
@@ -317,23 +355,29 @@ function runFull57LapAudit(
   } else {
     for (let lp = 0; lp < 65; lp += 15) weather.setForcedCondition('CLEAR', lp);
     weather.setForcedCondition('CLEAR', 1);
+    // Dry -> rain -> storm -> dry at laps 16/24/35/42 (scaled for shorter races). Only the timeline is
+    // scripted: the track wets and dries at its natural pace and the radar sees each front coming.
+    weather.setForcedCondition('LIGHT_RAIN', Math.min(16, Math.round(TOTAL_LAPS * 0.28)), true);
+    weather.setForcedCondition('HEAVY_RAIN', Math.min(24, Math.round(TOTAL_LAPS * 0.42)), true);
+    weather.setForcedCondition('CLOUDY', Math.min(35, Math.round(TOTAL_LAPS * 0.61)), true);
+    weather.setForcedCondition('CLEAR', Math.min(42, Math.round(TOTAL_LAPS * 0.74)), true);
   }
 
   const initWx = weather.getSnapshot(1);
+  const racePlans: AiRacePlan[] = [];
   for (let i = 0; i < n; i++) {
     const gPos = drivers[i].gridPosition;
+    const mate = drivers.find((o) => o.id < i && o.teamShort === drivers[i].teamShort);
+    racePlans[i] = createAiRacePlan(
+      drivers[i], gPos, findAiRaceEngineer(drivers[i].code, drivers[i].teamShort)?.ratings.strategyCalls,
+      `${CLIMATE_KEY}:${mode}`, false, mate && racePlans[mate.id].template,
+    );
     drivers[i].tyre =
       initWx.recommendedTyre === 'WET'
         ? 'WET'
         : initWx.recommendedTyre === 'INTER'
           ? 'INTER'
-          : gPos >= 17 || gPos === 7 || gPos === 11
-            ? gPos % 2 === 0
-              ? 'MEDIUM'
-              : 'HARD'
-            : gPos <= 5 || gPos === 10 || gPos === 14
-              ? 'SOFT'
-              : 'MEDIUM';
+          : racePlans[i].startCompound;
     drivers[i].usedCompounds = [drivers[i].tyre];
   }
 
@@ -454,32 +498,10 @@ function runFull57LapAudit(
 
   const h = 0.1; // 10Hz synchronized simulation step (fast enough to run 4 full 57-lap races in ~4s!)
   let tSec = 0;
-  let mixedPhase = 0;
 
   while (Math.max(...carLaps) <= TOTAL_LAPS && tSec < 9000) {
     tSec += h;
     const leaderLap = Math.max(...carLaps);
-
-    // Scripted realistic mixed weather timeline for Scenario 2 (16/24/35/42 on >=57-lap races; scaled for <57-lap races like 44-lap Spa)
-    if (mode === 'MIXED_CROSSOVER') {
-      const l1 = Math.min(16, Math.round(TOTAL_LAPS * 0.28));
-      const l2 = Math.min(24, Math.round(TOTAL_LAPS * 0.42));
-      const l3 = Math.min(35, Math.round(TOTAL_LAPS * 0.61));
-      const l4 = Math.min(42, Math.round(TOTAL_LAPS * 0.74));
-      if (leaderLap >= l1 && mixedPhase === 0) {
-        weather.setForcedCondition('LIGHT_RAIN', leaderLap);
-        mixedPhase = 1;
-      } else if (leaderLap >= l2 && mixedPhase === 1) {
-        weather.setForcedCondition('HEAVY_RAIN', leaderLap);
-        mixedPhase = 2;
-      } else if (leaderLap >= l3 && mixedPhase === 2) {
-        weather.setForcedCondition('CLOUDY', leaderLap);
-        mixedPhase = 3;
-      } else if (leaderLap >= l4 && mixedPhase === 3) {
-        weather.setForcedCondition('CLEAR', leaderLap);
-        mixedPhase = 4;
-      }
-    }
 
     if (scRestartBoostTimer > 0) scRestartBoostTimer = Math.max(0, scRestartBoostTimer - h);
     rules.tick(h, h, leaderLap, false);
@@ -534,9 +556,9 @@ function runFull57LapAudit(
       const phys = physics.getCar(i);
       const inStraight = track.isStraightAt(carT[i]);
 
-      // Track wrong-tyre duration (e.g. slicks in >= 1.2mm standing water or wets on dry < 0.25mm)
+      // Wrong-tyre duration: slicks well past the crossover, or wets on a dry line
       const isWetT = d.tyre === 'INTER' || d.tyre === 'WET';
-      if ((!isWetT && wx.waterDepthMm >= 1.2) || (isWetT && wx.waterDepthMm < 0.2)) {
+      if ((!isWetT && wx.waterDepthMm >= 1.0) || (isWetT && wx.waterDepthMm < 0.2)) {
         wrongTyreTicks += h;
       }
 
@@ -581,6 +603,10 @@ function runFull57LapAudit(
         mustUseSecondDry: !rules.checkMandatoryTyres(d.usedCompounds),
         isBusyInPit: d.inPit || d.pitRequested,
         scRestartBoost: scRestartBoostTimer > 0,
+        racePlan: racePlans[i],
+        lapsToPitEntry: (((0.98 - carT[i]) % 1) + 1) % 1,
+        lapSec: REF_LAP_SEC,
+        pitLossSec: 22.5,
       });
       d.ersMode = strat.ersMode;
       d.paceMode = strat.paceMode;
@@ -796,7 +822,9 @@ function runFull57LapAudit(
   if (mode === 'FULL_WET' && (fastestLapSec < wetFlMin || fastestLapSec > wetFlMax))
     anomalies.push(`PACE: Wet FL ${fastestLapSec.toFixed(2)}s outside realistic window ${wetFlMin}-${wetFlMax}s`);
   if (totalPits / n > 4.2) anomalies.push(`STRATEGY: Excessive pit stops avg=${(totalPits / n).toFixed(1)}/car (max=${Math.max(...pitCounts)})`);
-  if (mode === 'DRY' && totalPits / n < 1.2) anomalies.push(`STRATEGY: Too few dry pit stops avg=${(totalPits / n).toFixed(1)}/car`);
+  const [dryStopsMin, dryStopsMax] = ACTIVE_AUDIT.dryStops;
+  if (mode === 'DRY' && (totalPits / n < dryStopsMin || totalPits / n > dryStopsMax))
+    anomalies.push(`STRATEGY: Dry stops avg=${(totalPits / n).toFixed(2)}/car outside real-race window ${dryStopsMin}-${dryStopsMax}`);
   // Wrong-compound time is judged in SECONDS (equivalent ~2 laps on Bahrain), not laps: a short
   // 66 s Red Bull Ring lap means the same 2.5 min dry-line crossover window naturally spans more laps.
   if (wrongTyreTicks / n > Math.max(REF_LAP_SEC * 1.95, 180))

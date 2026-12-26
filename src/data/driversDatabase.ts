@@ -15,8 +15,8 @@ export interface DriverDbEntry {
   nationality: string; // ISO 3, mis. 'NED', 'GBR', 'IDN', dll.
   age: number; // usia pada musim 2026
   tier: DriverTier;
-  currentSeries: string; // mis. 'F1 · Apex GP', 'FIA F2 · Invicta', 'Italian F4 · Prema'
-  currentTeamShort: string | null; // mis. 'APX', 'FER', null jika free agent / feeder non-F1
+  currentSeries: string; // mis. 'F1 · Mercedes-AMG', 'FIA F2 · Invicta', 'Italian F4 · Prema'
+  currentTeamShort: string | null; // mis. 'MER', 'FER', null jika free agent / feeder non-F1
   academy: string | null; // mis. 'Red Bull Junior', 'Ferrari Driver Academy', 'Mercedes Junior', dll.
   number: number;
   ovr: number; // 45..95
@@ -162,48 +162,48 @@ function buildDriver(row: DriverRaw, idx: number): DriverDbEntry {
 }
 
 const DRIVERS_RAW: DriverRaw[] = [
-  // ===== 1. F1 ACTIVE GRID (22 drivers — 1:1 with src/main.ts) =====
-  // APX — Apex GP Racing (Player Team)
-  ['max_verstappen', 'VER', 'Max Verstappen', 'NED', 28, 'F1', 'F1 · Apex GP', 'APX', null, 1, 92, 95, 95, 92, 90, 94, 52, 45, 2028, 120],
-  ['lando_norris', 'NOR', 'Lando Norris', 'GBR', 26, 'F1', 'F1 · Apex GP', 'APX', null, 4, 89, 93, 90, 88, 89, 90, 50, 24, 2027, 72],
-  // FER — Scuderia Ferrari
-  ['charles_leclerc', 'LEC', 'Charles Leclerc', 'MON', 28, 'F1', 'F1 · Scuderia Ferrari', 'FER', null, 16, 90, 94, 93, 87, 86, 92, 50, 32, 2029, 110],
-  ['lewis_hamilton', 'HAM', 'Lewis Hamilton', 'GBR', 41, 'F1', 'F1 · Scuderia Ferrari', 'FER', null, 44, 89, 90, 88, 92, 91, 96, 58, 38, 2027, 60],
-  // MCL — McLaren F1 Team
-  ['oscar_piastri', 'PIA', 'Oscar Piastri', 'AUS', 25, 'F1', 'F1 · McLaren F1 Team', 'MCL', null, 81, 87, 93, 87, 88, 88, 84, 46, 14, 2028, 60],
-  ['gabriel_bortoleto', 'BOR', 'Gabriel Bortoleto', 'BRA', 21, 'F1', 'F1 · McLaren F1 Team', 'MCL', null, 5, 81, 90, 82, 80, 81, 76, 42, 4, 2028, 20],
-  // MER — Mercedes-AMG
-  ['george_russell', 'RUS', 'George Russell', 'GBR', 28, 'F1', 'F1 · Mercedes-AMG', 'MER', null, 63, 86, 90, 87, 85, 86, 82, 46, 18, 2027, 50],
-  ['kimi_antonelli', 'ANT', 'Kimi Antonelli', 'ITA', 19, 'F1', 'F1 · Mercedes-AMG', 'MER', null, 12, 82, 92, 85, 80, 79, 78, 42, 5, 2029, 60],
-  // RBR — Red Bull Racing
-  ['yuki_tsunoda', 'TSU', 'Yuki Tsunoda', 'JPN', 26, 'F1', 'F1 · Red Bull Racing', 'RBR', null, 22, 82, 86, 83, 81, 79, 74, 43, 7, 2026, 18],
-  ['liam_lawson', 'LAW', 'Liam Lawson', 'NZL', 24, 'F1', 'F1 · Red Bull Racing', 'RBR', null, 30, 80, 88, 81, 82, 78, 72, 42, 5, 2027, 20],
-  // AST — Aston Martin
-  ['fernando_alonso', 'ALO', 'Fernando Alonso', 'ESP', 44, 'F1', 'F1 · Aston Martin', 'AST', null, 14, 88, 88, 85, 95, 90, 88, 56, 20, 2026, 45],
-  ['lance_stroll', 'STR', 'Lance Stroll', 'CAN', 27, 'F1', 'F1 · Aston Martin', 'AST', null, 18, 78, 82, 78, 77, 76, 68, 45, 9, 2027, 25],
-  // WIL — Williams Racing
-  ['carlos_sainz', 'SAI', 'Carlos Sainz', 'ESP', 31, 'F1', 'F1 · Williams Racing', 'WIL', null, 55, 85, 88, 85, 86, 87, 80, 49, 15, 2027, 45],
-  ['alexander_albon', 'ALB', 'Alexander Albon', 'THA', 30, 'F1', 'F1 · Williams Racing', 'WIL', null, 23, 83, 87, 83, 84, 85, 78, 46, 10, 2027, 32],
-  // ALP — Alpine F1 Team
-  ['pierre_gasly', 'GAS', 'Pierre Gasly', 'FRA', 30, 'F1', 'F1 · Alpine F1 Team', 'ALP', null, 10, 82, 86, 82, 83, 82, 78, 45, 11, 2027, 35],
-  ['jack_doohan', 'DOO', 'Jack Doohan', 'AUS', 23, 'F1', 'F1 · Alpine F1 Team', 'ALP', null, 7, 77, 86, 78, 76, 77, 70, 41, 3, 2026, 8],
+  // ===== 1. F1 ACTIVE GRID (22 drivers — 1:1 with real 2026 F1 grid & src/main.ts) =====
+  // MER — Mercedes-AMG Petronas F1 Team
+  ['george_russell', 'RUS', 'George Russell', 'GBR', 28, 'F1', 'F1 · Mercedes-AMG', 'MER', null, 63, 91, 93, 92, 90, 90, 86, 48, 22, 2028, 68],
+  ['kimi_antonelli', 'ANT', 'Kimi Antonelli', 'ITA', 19, 'F1', 'F1 · Mercedes-AMG', 'MER', null, 12, 92, 96, 94, 91, 89, 88, 44, 14, 2029, 75],
+  // FER — Scuderia Ferrari HP
+  ['charles_leclerc', 'LEC', 'Charles Leclerc', 'MON', 28, 'F1', 'F1 · Scuderia Ferrari', 'FER', null, 16, 90, 94, 93, 88, 87, 92, 50, 32, 2029, 110],
+  ['lewis_hamilton', 'HAM', 'Lewis Hamilton', 'GBR', 41, 'F1', 'F1 · Scuderia Ferrari', 'FER', null, 44, 90, 90, 89, 92, 92, 96, 58, 38, 2027, 60],
+  // RBR — Oracle Red Bull Racing
+  ['max_verstappen', 'VER', 'Max Verstappen', 'NED', 28, 'F1', 'F1 · Red Bull Racing', 'RBR', null, 3, 93, 95, 95, 94, 91, 95, 52, 48, 2028, 120],
+  ['isack_hadjar', 'HAD', 'Isack Hadjar', 'FRA', 21, 'F1', 'F1 · Red Bull Racing', 'RBR', null, 6, 83, 90, 85, 82, 81, 76, 42, 6, 2028, 22],
+  // MCL — McLaren Mastercard F1 Team
+  ['lando_norris', 'NOR', 'Lando Norris', 'GBR', 26, 'F1', 'F1 · McLaren F1 Team', 'MCL', null, 1, 91, 93, 92, 90, 90, 93, 50, 28, 2027, 78],
+  ['oscar_piastri', 'PIA', 'Oscar Piastri', 'AUS', 25, 'F1', 'F1 · McLaren F1 Team', 'MCL', null, 81, 88, 93, 88, 89, 88, 85, 46, 16, 2028, 62],
+  // RBS — Visa Cash App Racing Bulls
+  ['liam_lawson', 'LAW', 'Liam Lawson', 'NZL', 24, 'F1', 'F1 · Racing Bulls', 'RBS', null, 30, 82, 87, 83, 83, 80, 74, 42, 6, 2027, 22],
+  ['arvid_lindblad', 'LIN', 'Arvid Lindblad', 'GBR', 18, 'F1', 'F1 · Racing Bulls', 'RBS', 'Red Bull Junior', 41, 80, 91, 83, 79, 79, 76, 40, 2.5, 2027, 10],
+  // ALP — BWT Alpine F1 Team
+  ['pierre_gasly', 'GAS', 'Pierre Gasly', 'FRA', 30, 'F1', 'F1 · Alpine F1 Team', 'ALP', null, 10, 83, 86, 83, 84, 83, 79, 45, 11, 2027, 35],
+  ['franco_colapinto', 'COL', 'Franco Colapinto', 'ARG', 23, 'F1', 'F1 · Alpine F1 Team', 'ALP', 'Alpine Academy', 43, 80, 87, 82, 80, 80, 84, 42, 3.5, 2027, 12],
   // HAA — Haas F1 Team
-  ['esteban_ocon', 'OCO', 'Esteban Ocon', 'FRA', 29, 'F1', 'F1 · Haas F1 Team', 'HAA', null, 31, 81, 86, 81, 82, 80, 72, 44, 8, 2026, 20],
-  ['oliver_bearman', 'BEA', 'Oliver Bearman', 'GBR', 21, 'F1', 'F1 · Haas F1 Team', 'HAA', null, 87, 79, 90, 81, 78, 79, 74, 42, 3, 2028, 14],
-  // AUD — Audi F1 Factory
-  ['nico_hulkenberg', 'HUL', 'Nico Hülkenberg', 'GER', 38, 'F1', 'F1 · Audi F1 Factory', 'AUD', null, 27, 82, 84, 83, 82, 84, 74, 48, 8, 2026, 16],
-  ['valtteri_bottas', 'BOT', 'Valtteri Bottas', 'FIN', 36, 'F1', 'F1 · Audi F1 Factory', 'AUD', null, 77, 80, 83, 80, 79, 85, 78, 47, 7, 2026, 14],
+  ['esteban_ocon', 'OCO', 'Esteban Ocon', 'FRA', 29, 'F1', 'F1 · Haas F1 Team', 'HAA', null, 31, 81, 85, 81, 82, 81, 73, 44, 8, 2026, 20],
+  ['oliver_bearman', 'BEA', 'Oliver Bearman', 'GBR', 21, 'F1', 'F1 · Haas F1 Team', 'HAA', null, 87, 80, 90, 82, 79, 80, 76, 42, 4, 2028, 16],
+  // AUD — Revolut Audi F1 Team
+  ['nico_hulkenberg', 'HUL', 'Nico Hülkenberg', 'GER', 38, 'F1', 'F1 · Audi F1 Team', 'AUD', null, 27, 82, 84, 83, 82, 84, 75, 48, 8, 2026, 16],
+  ['gabriel_bortoleto', 'BOR', 'Gabriel Bortoleto', 'BRA', 21, 'F1', 'F1 · Audi F1 Team', 'AUD', null, 5, 80, 90, 82, 80, 81, 78, 42, 4, 2028, 20],
+  // WIL — Williams F1 Team
+  ['carlos_sainz', 'SAI', 'Carlos Sainz', 'ESP', 31, 'F1', 'F1 · Williams Racing', 'WIL', null, 55, 85, 88, 85, 86, 87, 82, 49, 15, 2027, 45],
+  ['alexander_albon', 'ALB', 'Alexander Albon', 'THA', 30, 'F1', 'F1 · Williams Racing', 'WIL', null, 23, 83, 87, 83, 84, 85, 79, 46, 10, 2027, 32],
+  // AST — Aston Martin Aramco F1 Team
+  ['fernando_alonso', 'ALO', 'Fernando Alonso', 'ESP', 44, 'F1', 'F1 · Aston Martin', 'AST', null, 14, 87, 88, 85, 94, 90, 88, 56, 20, 2026, 45],
+  ['lance_stroll', 'STR', 'Lance Stroll', 'CAN', 27, 'F1', 'F1 · Aston Martin', 'AST', null, 18, 78, 81, 78, 77, 76, 68, 45, 9, 2027, 25],
   // CAD — Cadillac F1 Team
-  ['sergio_perez', 'PER', 'Sergio Pérez', 'MEX', 36, 'F1', 'F1 · Cadillac F1 Team', 'CAD', null, 11, 81, 84, 80, 83, 86, 85, 46, 10, 2027, 24],
-  ['isack_hadjar', 'HAD', 'Isack Hadjar', 'FRA', 21, 'F1', 'F1 · Cadillac F1 Team', 'CAD', null, 6, 78, 89, 80, 77, 76, 72, 41, 3, 2028, 12],
+  ['sergio_perez', 'PER', 'Sergio Pérez', 'MEX', 36, 'F1', 'F1 · Cadillac F1 Team', 'CAD', null, 11, 81, 83, 80, 83, 86, 85, 46, 10, 2027, 24],
+  ['valtteri_bottas', 'BOT', 'Valtteri Bottas', 'FIN', 36, 'F1', 'F1 · Cadillac F1 Team', 'CAD', null, 77, 80, 82, 80, 79, 85, 78, 47, 7, 2027, 14],
   // ===== 2. F1_RESERVE / FREE AGENTS (10 drivers) =====
-  ['arvid_lindblad', 'LIN', 'Arvid Lindblad', 'GBR', 18, 'F1_RESERVE', 'F1 Reserve · Red Bull Junior', null, 'Red Bull Junior', 17, 78, 90, 82, 76, 78, 76, 40, 1.2, 2026, 4],
-  ['franco_colapinto', 'COL', 'Franco Colapinto', 'ARG', 23, 'F1_RESERVE', 'F1 Reserve · Alpine Academy', null, 'Alpine Academy', 43, 77, 86, 79, 77, 78, 82, 42, 2.0, 2026, 5],
-  ['zhou_guanyu', 'ZHO', 'Zhou Guanyu', 'CHN', 27, 'F1_RESERVE', 'Free Agent · ex-F1', null, null, 24, 76, 82, 77, 77, 79, 85, 46, 1.8, 2026, 4, 'ZHOU'],
-  ['leonardo_fornaroli', 'FOR', 'Leonardo Fornaroli', 'ITA', 21, 'F1_RESERVE', 'F1 Reserve · Ferrari Academy', null, 'Ferrari Driver Academy', 35, 75, 87, 78, 75, 76, 70, 40, 1.0, 2026, 3],
-  ['luke_browning', 'BRO', 'Luke Browning', 'GBR', 24, 'F1_RESERVE', 'F1 Reserve · Alpine Academy', null, 'Alpine Academy', 34, 74, 84, 76, 75, 76, 68, 40, 0.9, 2026, 3],
+  ['yuki_tsunoda', 'TSU', 'Yuki Tsunoda', 'JPN', 26, 'F1_RESERVE', 'F1 Reserve · Red Bull Racing', null, 'Red Bull Junior', 22, 81, 85, 82, 80, 79, 74, 43, 6, 2026, 15],
+  ['jack_doohan', 'DOO', 'Jack Doohan', 'AUS', 23, 'F1_RESERVE', 'Free Agent · ex-Alpine F1', null, null, 7, 77, 85, 78, 76, 77, 70, 41, 2.5, 2026, 6],
+  ['zhou_guanyu', 'ZHO', 'Zhou Guanyu', 'CHN', 27, 'F1_RESERVE', 'F1 Reserve · Cadillac F1 Team', null, null, 24, 76, 82, 77, 77, 79, 85, 46, 1.8, 2026, 4, 'ZHOU'],
+  ['leonardo_fornaroli', 'FOR', 'Leonardo Fornaroli', 'ITA', 21, 'F1_RESERVE', 'F1 Reserve · Ferrari', null, 'Ferrari Driver Academy', 35, 75, 87, 78, 75, 76, 70, 40, 1.0, 2026, 3],
+  ['luke_browning', 'BRO', 'Luke Browning', 'GBR', 24, 'F1_RESERVE', 'F1 Reserve · Williams', null, 'Williams Academy', 34, 74, 84, 76, 75, 76, 68, 40, 0.9, 2026, 3],
   ['jak_crawford', 'CRA', 'Jak Crawford', 'USA', 21, 'F1_RESERVE', 'F1 Reserve · Aston Martin', null, 'Aston Martin Academy', 36, 74, 86, 77, 74, 74, 72, 40, 0.9, 2026, 3],
-  ['felipe_drugovich', 'DRU', 'Felipe Drugovich', 'BRA', 26, 'F1_RESERVE', 'F1 Reserve · Aston Martin', null, 'Aston Martin Academy', 37, 76, 83, 77, 78, 78, 70, 48, 1.5, 2026, 4],
+  ['felipe_drugovich', 'DRU', 'Felipe Drugovich', 'BRA', 26, 'F1_RESERVE', 'Free Agent · ex-Aston Martin', null, null, 37, 76, 83, 77, 78, 78, 70, 48, 1.5, 2026, 4],
   ['pato_oward', 'OWA', "Pato O'Ward", 'MEX', 27, 'F1_RESERVE', 'F1 Reserve · McLaren', null, 'McLaren Academy', 38, 77, 86, 79, 78, 78, 84, 40, 2.2, 2026, 6, "O'WARD"],
   ['ryo_hirakawa', 'HIR', 'Ryo Hirakawa', 'JPN', 32, 'F1_RESERVE', 'F1 Reserve · Haas', null, null, 39, 73, 80, 74, 75, 76, 74, 42, 1.2, 2026, 3],
   ['paul_aron', 'ARO', 'Paul Aron', 'EST', 22, 'F1_RESERVE', 'F1 Reserve · Alpine', null, 'Alpine Academy', 50, 76, 86, 78, 77, 77, 70, 40, 1.0, 2026, 3],
@@ -390,7 +390,9 @@ function buildDriverParody(
 }
 
 const initialDrivers = DRIVERS_RAW.map(buildDriver);
-const activeDrivers = [...initialDrivers];
+/** Salinan bersih agar reset `syncDriverDatabase()` tidak memakai objek yang sudah dimutasi karier lain. */
+const cloneBaseDriver = (d: DriverDbEntry): DriverDbEntry => ({ ...d });
+const activeDrivers: DriverDbEntry[] = initialDrivers.map(cloneBaseDriver);
 export const DRIVERS_DATABASE: readonly DriverDbEntry[] = activeDrivers;
 
 const BY_ID = new Map<string, DriverDbEntry>(DRIVERS_DATABASE.map((d) => [d.id, d]));
@@ -399,8 +401,9 @@ for (const d of DRIVERS_DATABASE) {
   if (!BY_CODE.has(d.code)) BY_CODE.set(d.code, d);
 }
 
-export function syncDriverDatabase(rows: readonly DriverDbEntry[] = initialDrivers): void {
-  activeDrivers.splice(0, activeDrivers.length, ...rows);
+export function syncDriverDatabase(rows?: readonly DriverDbEntry[]): void {
+  const next = rows ? [...rows] : initialDrivers.map(cloneBaseDriver);
+  activeDrivers.splice(0, activeDrivers.length, ...next);
   BY_ID.clear();
   BY_CODE.clear();
   for (const d of activeDrivers) {

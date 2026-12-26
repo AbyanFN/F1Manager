@@ -1,5 +1,12 @@
 import * as THREE from 'three';
-import { createTrackClearanceHelper } from './trackShared';
+import {
+  GARAGE_BAY_SPAN_M,
+  buildTeamGarageBays,
+  createTrackClearanceHelper,
+  createTaperedPitRibbonEdges,
+  makePitFloorProfile,
+  drapeAlongPitRoad,
+} from './trackShared';
 import {
   SHANGHAI_HALF_WIDTH,
   SHANGHAI_KERB_WIDTH,
@@ -26,7 +33,10 @@ const SAMPLES = 1500;
 const SF_T = 0.06;
 // Real pit lane (OSM relation 2094941, ways 107371147 + 107371138): entry after T16 -> exit before T1.
 const PIT_LANE_START_T = 0.9742;
-const PIT_LANE_END_T = 0.1172;
+const PIT_LANE_END_T = 0.1282; // 60 m past the OSM exit so the car is back up to speed when it rejoins
+const PIT_LANE_SPAN = PIT_LANE_END_T + 1 - PIT_LANE_START_T;
+const PIT_TAPER_OPEN = 0.0286 / PIT_LANE_SPAN;
+const PIT_TAPER_CLOSE = 0.1266 / PIT_LANE_SPAN; // closes from t 0.1008, before the ground rises beside the lane
 const PIT_INNER_LAT = 9.6; // pit wall ~9 m from the centreline (satellite measure)
 const PIT_OUTER_LAT = 22.6;
 /** True when `t` falls inside the pit-lane complex (handles wrap across S/F at t = 0). */
@@ -203,31 +213,6 @@ function makeCrowdTexture() {
   return tex;
 }
 
-function makeTeamSignTexture(code: string, fullName: string, hexColor: number) {
-  const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 64;
-  const ctx = c.getContext('2d')!;
-  const col = `#${hexColor.toString(16).padStart(6, '0')}`;
-  ctx.fillStyle = '#0d121d';
-  ctx.fillRect(0, 0, 256, 64);
-  ctx.fillStyle = col;
-  ctx.fillRect(0, 0, 256, 10);
-  ctx.fillRect(0, 56, 256, 8);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = '900 24px Inter, Arial, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(fullName, 128, 33);
-  ctx.fillStyle = col;
-  ctx.font = '900 13px Inter, Arial, sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText(code, 10, 33);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
 function makeBannerTexture(text: string, bg: string, fg: string, accent: string) {
   const c = document.createElement('canvas');
   c.width = 512;
@@ -242,7 +227,7 @@ function makeBannerTexture(text: string, bg: string, fg: string, accent: string)
   ctx.font = '900 34px Inter, Arial, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, 256, 48);
+  ctx.fillText(text, 256, 48, 488);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
@@ -787,7 +772,7 @@ export function createShanghaiTrack(): BahrainTrack {
   const PIT_ENTRY_T = 0.9742;
   const WALL_START_T = 0.99;
   const WALL_END_T = 0.112;
-  const PIT_EXIT_T = 0.1172;
+  const PIT_EXIT_T = 0.1282;
   const GARAGE_FRONT_LAT = 23.2;
 
   const pitAsphaltMat = new THREE.MeshPhongMaterial({
@@ -884,15 +869,15 @@ export function createShanghaiTrack(): BahrainTrack {
   };
 
   // Elevation-following Pit Lane asphalt ribbon (tapers in from the track edge at entry & exit)
-  const PIT_TAPER_OPEN = 0.2;
-  const PIT_TAPER_CLOSE = 0.86;
   const mainStraightHalf = getHalfWidthAt(SF_T);
-  buildTrackSurfaceRibbon(PIT_LANE_START_T, PIT_LANE_END_T, 60, pitAsphaltMat, 0.075, (u) => {
+  buildTrackSurfaceRibbon(PIT_LANE_START_T, PIT_LANE_END_T, 120, pitAsphaltMat, 0.075, (u) => {
     const openU = u < PIT_TAPER_OPEN ? u / PIT_TAPER_OPEN : u > PIT_TAPER_CLOSE ? (1 - u) / (1 - PIT_TAPER_CLOSE) : 1;
     const ease = openU * openU * (3 - 2 * openU);
+    // The gore between track and pit road is paved, so cars never cross grass while they merge
+    const laneT = PIT_LANE_START_T + u * (PIT_LANE_END_T + 1 - PIT_LANE_START_T);
     return [
-      THREE.MathUtils.lerp(mainStraightHalf + 0.05, PIT_INNER_LAT, ease),
-      THREE.MathUtils.lerp(mainStraightHalf + 0.85, PIT_OUTER_LAT, ease),
+      ease < 1 ? getHalfWidthAt(laneT % 1) - 1.2 : PIT_INNER_LAT,
+      THREE.MathUtils.lerp(mainStraightHalf + 2.2, 24.5, ease), // up to the garage doors (24.4 m), no grass strip
     ];
   });
 
@@ -906,10 +891,7 @@ export function createShanghaiTrack(): BahrainTrack {
     () => [17.0, 17.22],
   );
 
-  // Pit speed limit lines (transverse across the pit lane at entry & exit, 80 km/h limit)
-  const pitLineMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide });
-  buildTrackSurfaceRibbon(0.9820, 0.9823, 1, pitLineMat, 0.095, () => [PIT_INNER_LAT, PIT_OUTER_LAT]);
-  buildTrackSurfaceRibbon(0.1055, 0.1058, 1, pitLineMat, 0.095, () => [PIT_INNER_LAT, PIT_OUTER_LAT]);
+  // Pit speed limit lines: painted by pitMarkings.ts at speedLimitStartT / speedLimitEndT
 
   // Sculpted Shanghai Pit Wall ribbon (hugs the elevation between pit entry and exit)
   const pitWallMat = new THREE.MeshLambertMaterial({ color: 0xe8edf4, side: THREE.DoubleSide });
@@ -951,9 +933,14 @@ export function createShanghaiTrack(): BahrainTrack {
   const pitPlinth = new THREE.Mesh(new THREE.BoxGeometry(16, pitDrop + 0.4, 306), pitDarkMat);
   placeAlong(pitPlinth, GARAGE_FRONT_LAT + 14.5, 0, sfPt.y - pitDrop * 0.5 + 0.05);
 
-  // Ground floor garage block (front face at GARAGE_FRONT_LAT 23.2 m)
-  const pitBuildingLower = new THREE.Mesh(new THREE.BoxGeometry(15, 6.2, 310), pitStoneMat);
-  placeAlong(pitBuildingLower, GARAGE_FRONT_LAT + 7.5, 0, sfPt.y + 3.1);
+  // Ground floor garage block (front set back behind the recessed V4-02 garage bays)
+  const BAY_FACADE_LAT = 24.4;
+  const BAY_DEPTH = 7.5;
+  const BAY_BUILDING_BACK = 38.2;
+  const pitLowerFront = BAY_FACADE_LAT + BAY_DEPTH;
+  const pitLowerDepth = BAY_BUILDING_BACK - pitLowerFront;
+  const pitBuildingLower = new THREE.Mesh(new THREE.BoxGeometry(pitLowerDepth, 6.2, 310), pitStoneMat);
+  placeAlong(pitBuildingLower, pitLowerFront + pitLowerDepth * 0.5, 0, sfPt.y + 3.1);
 
   // Upper Paddock Club hospitality floor with panoramic dark-blue glass
   const pitUpperGlass = new THREE.Mesh(new THREE.BoxGeometry(13.8, 4.4, 300), vipGlassMat);
@@ -997,7 +984,7 @@ export function createShanghaiTrack(): BahrainTrack {
 
   // 11 Team Garages & Pit Boxes in the Inner Working Lane + Matching Paddock Pavilions Behind
   const TEAMS: { code: string; name: string; color: number }[] = [
-    { code: 'APX', name: 'APEX GP', color: 0x00d2ff },
+    { code: 'RBS', name: 'RACING BULLS', color: 0x3b82f6 },
     { code: 'FER', name: 'FERRARI', color: 0xdc0000 },
     { code: 'MCL', name: 'McLAREN', color: 0xff8700 },
     { code: 'MER', name: 'MERCEDES', color: 0x00d2be },
@@ -1011,38 +998,49 @@ export function createShanghaiTrack(): BahrainTrack {
   ];
   const teamBoxes: Record<string, number> = {};
   const teamColors: Record<string, number> = {};
-  const bayDoorMat = new THREE.MeshBasicMaterial({ color: 0x0d1119 });
-  const bayGlowMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe });
   const boxMarkMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
-  const rigMat = new THREE.MeshLambertMaterial({ color: 0x334155 });
+
+  // The pit road is not level: the building follows it so every garage door meets its pit box
+  const pitRow = new THREE.Object3D();
+  placeAlong(pitRow, BAY_FACADE_LAT, 0, sfPt.y);
+  const pitFloorY = makePitFloorProfile(
+    curve,
+    pitRow.position,
+    pitRow.rotation.y,
+    BAY_FACADE_LAT,
+    SF_T - 170 / length,
+    SF_T + 170 / length,
+  );
+  drapeAlongPitRoad(
+    [pitPlinth, pitBuildingLower, pitUpperGlass, pitRoofSlab, pitRoofBand, pitRoofGold, roofSign, podiumDeck, podiumBack],
+    pitRow,
+    pitFloorY,
+  );
+
+  // Shared V4-02 garage bay row (real recessed interiors, gantry boom, tyre racks, telemetry, LED strips)
+  const garageRow = buildTeamGarageBays({
+    teams: TEAMS.map((t) => ({ code: t.code, fullName: t.name, color: t.color })),
+    bayZ: TEAMS.map((_, idx) => -130 + idx * 26),
+    bayWidth: 15.8,
+    bayDepth: BAY_DEPTH,
+    bayHeight: 4.1,
+    wallHeight: 6.2,
+    rowMinZ: -155,
+    rowMaxZ: 155,
+    boxLaneDistance: BAY_FACADE_LAT - BOX_LANE_OFFSET,
+    floorY: pitFloorY,
+    stallSpanM: GARAGE_BAY_SPAN_M,
+    nameplateWidth: 22.4,
+    nameplateHeight: 1.9,
+    facadeColor: 0xdbe3ec,
+    namePrefix: 'shanghai_pit',
+  });
+  placeAlong(garageRow, BAY_FACADE_LAT, 0, sfPt.y);
 
   TEAMS.forEach((team, idx) => {
     const along = -130 + idx * 26;
     teamBoxes[team.code] = (SF_T + along / length + 1) % 1;
     teamColors[team.code] = team.color;
-
-    // Crisp illuminated Team Nameplate Fascia above each garage
-    const signTex = makeTeamSignTexture(team.code, team.name, team.color);
-    const fascia = new THREE.Mesh(
-      new THREE.BoxGeometry(0.45, 1.9, 21),
-      new THREE.MeshBasicMaterial({ map: signTex }),
-    );
-    placeAlong(fascia, GARAGE_FRONT_LAT - 0.15, along, sfPt.y + 5.2);
-
-    // Recessed Garage Door Bay + Interior Overhead Fluorescent Strip
-    const bay = new THREE.Mesh(new THREE.BoxGeometry(0.45, 4.1, 15.5), bayDoorMat);
-    placeAlong(bay, GARAGE_FRONT_LAT - 0.15, along, sfPt.y + 2.05);
-    const bayLight = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.22, 12.5), bayGlowMat);
-    placeAlong(bayLight, GARAGE_FRONT_LAT - 0.22, along, sfPt.y + 3.85);
-
-    // Overhead Pit Air-Hose Boom Gantry Arm (spans out over the pit box)
-    const arm = new THREE.Mesh(new THREE.BoxGeometry(6.2, 0.26, 0.42), rigMat);
-    placeAlong(arm, BOX_LANE_OFFSET + 1.4, along, sfPt.y + 4.35);
-    const armLed = new THREE.Mesh(
-      new THREE.BoxGeometry(5.6, 0.1, 0.48),
-      new THREE.MeshBasicMaterial({ color: team.color }),
-    );
-    placeAlong(armLed, BOX_LANE_OFFSET + 1.4, along, sfPt.y + 4.2);
 
     // Painted Pit Box Markings in Inner Working Lane (+20.0 m)
     const boxFront = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 0.36), boxMarkMat);
@@ -1059,6 +1057,8 @@ export function createShanghaiTrack(): BahrainTrack {
     );
     boxAccent.geometry.rotateX(-Math.PI / 2);
     placeAtTrackT(boxAccent, BOX_LANE_OFFSET + 1.55, teamBoxes[team.code], 0.09);
+    boxAccent.userData.garageTeam = team.code;
+    for (const m of [boxFront, boxBack, boxAccent]) m.userData.pitBoxPaint = true;
 
     // Matching Paddock Pavilion & Team Transporter behind Pit Building (anchored to the ground)
     const villa = new THREE.Mesh(new THREE.BoxGeometry(16, 6.2, 17), villaMat);
@@ -1073,6 +1073,7 @@ export function createShanghaiTrack(): BahrainTrack {
       new THREE.MeshBasicMaterial({ color: team.color }),
     );
     placeAlong(villaTrim, GARAGE_FRONT_LAT + 34, along, GROUND_Y + 6.15);
+    villaTrim.userData.garageTeam = team.code;
 
     const truck = new THREE.Mesh(new THREE.BoxGeometry(3.0, 3.8, 12.5), truckMat);
     placeAlong(truck, GARAGE_FRONT_LAT + 52, along, GROUND_Y + 1.9);
@@ -1081,6 +1082,7 @@ export function createShanghaiTrack(): BahrainTrack {
       new THREE.MeshBasicMaterial({ color: team.color }),
     );
     placeAlong(truckStripe, GARAGE_FRONT_LAT + 52, along, GROUND_Y + 2.6);
+    truckStripe.userData.garageTeam = team.code;
   });
 
   // ---- Checkered Start / Finish Line & 22 Staggered Grid Boxes aligned to curve (Art. B5.1.2)
@@ -1521,6 +1523,16 @@ export function createShanghaiTrack(): BahrainTrack {
 
   let visualClock = 0;
 
+  const pitEdges = createTaperedPitRibbonEdges(
+    PIT_LANE_START_T,
+    PIT_LANE_END_T,
+    PIT_INNER_LAT,
+    PIT_OUTER_LAT,
+    mainStraightHalf,
+    PIT_TAPER_OPEN,
+    PIT_TAPER_CLOSE,
+  );
+
   return {
     group,
     curve,
@@ -1536,6 +1548,18 @@ export function createShanghaiTrack(): BahrainTrack {
       exitT: PIT_EXIT_T,
       fastLaneOffset: FAST_LANE_OFFSET,
       boxLaneOffset: BOX_LANE_OFFSET,
+      // 465 m between the lines: estimated from 2026 pit-lane times, no published length found
+      scParkT: (teamBoxes.CAD + 30 / length) % 1, // the working lane narrows further on
+      speedLimitStartT: 0.02685,
+      speedLimitEndT: 0.11215,
+      garageBayOffset: BAY_FACADE_LAT + 0.8,
+      garageBaySpanM: GARAGE_BAY_SPAN_M,
+      laneStartT: PIT_LANE_START_T,
+      laneEndT: PIT_LANE_END_T,
+      pitInnerLat: PIT_INNER_LAT,
+      pitOuterLat: PIT_OUTER_LAT,
+      pitEdgeLeftAt: pitEdges.leftAt,
+      pitEdgeRightAt: pitEdges.rightAt,
       teamBoxes,
       teamColors,
     },

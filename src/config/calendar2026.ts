@@ -298,7 +298,7 @@ export const CALENDAR_2026: readonly CalendarRound2026[] = [
     trackLengthM: 5793,
     timeOfDay: 'DAY',
     climateKey: 'monza',
-    is3dReady: false,
+    is3dReady: true,
   },
   {
     round: 16,
@@ -311,10 +311,10 @@ export const CALENDAR_2026: readonly CalendarRound2026[] = [
     isSprint: false,
     isSaturdayRace: false,
     laps: 57,
-    trackLengthM: 5474,
+    trackLengthM: 5414,
     timeOfDay: 'DAY',
     climateKey: 'madrid',
-    is3dReady: false,
+    is3dReady: true,
   },
   {
     round: 17,

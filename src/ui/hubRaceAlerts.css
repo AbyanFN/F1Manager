@@ -2,12 +2,12 @@
   --signal: #ffca52;
   position: fixed;
   z-index: 10000;
-  bottom: calc(var(--bar, 56px) + env(safe-area-inset-bottom) + 6px);
-  left: 50%;
+  bottom: calc(var(--bar, 56px) + env(safe-area-inset-bottom, 0px) + 6px);
+  left: calc(50% + (env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)) / 2);
   transform: translateX(-50%);
   display: flex;
   width: max-content;
-  max-width: 93vw;
+  max-width: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 16px);
   border-radius: 11px;
   border: 1px solid var(--signal);
   box-shadow: 0 4px 18px #0009;
@@ -36,4 +36,16 @@ body .hub-race-alert button {
 body .hub-race-alert button + button { border-left: 1px solid #ffffff30 }
 body .hub-race-alert .hra-close { font-size: 22px }
 .hub-race-alert svg { flex: none; width: 23px; fill: none; stroke: var(--signal); stroke-width: 2; stroke-linejoin: round }
+.hub-race-alert .hra-return { min-width: 0; }
+.hub-race-alert .hra-return strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hub-race-alert .hra-return span { background: var(--signal); color: #0c1421; padding: 7px 12px; border-radius: 6px; white-space: nowrap }
+@media (orientation: landscape) and (max-height: 430px) {
+  body .hub-race-alert button {
+    min-height: 38px;
+    padding: 3px 8px;
+    gap: 6px;
+  }
+  .hub-race-alert .hra-return span {
+    padding: 5px 9px;
+  }
+}

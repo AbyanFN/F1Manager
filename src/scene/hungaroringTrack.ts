@@ -8,8 +8,10 @@ import type { BahrainTrack, BroadcastCam } from './bahrainTrack';
 import {
   DEFAULT_GARAGE_TEAMS,
   DEFAULT_TEAM_COLORS,
+  GARAGE_BAY_SPAN_M,
   type TrackFrame,
   buildRibbonGeometry,
+  buildTeamGarageBays,
   buildWobbleDiscGeometry,
   createGrandstand,
   createTrackClearanceHelper,
@@ -22,9 +24,10 @@ import {
   makeGroundTexture,
   makeKerbTexture,
   makeRunoffTexture,
-  makeTeamSignTexture,
   sampleTrackFrame,
   validateIndexedGeometries,
+  makePitFloorProfile,
+  drapeAlongPitRoad,
 } from './trackShared';
 
 /**
@@ -34,8 +37,8 @@ import {
  * Mogyorod natural valley elevation +4.00..+42.85 m, variable asphalt width 10.6-15.0 m).
  *
  * Verified against Esri World Imagery z17/z19 satellite overlays:
- *  - RIGHT-hand (+1) F1 Pit Lane (`hungaroringPitLaneEdges`, entry afterSF 3730 m between T13-T14,
- *    exit afterSF 466 m before T1, fast lane +15.0 m, box lane +20.5 m, OSM way 231417580).
+ *  - RIGHT-hand (+1) F1 Pit Lane (`hungaroringPitLaneEdges`, entry afterSF 3840 m between T13-T14,
+ *    exit afterSF 406 m before T1, fast lane +15.0 m, box lane +20.5 m, OSM way 231417580).
  *  - Brand-new 2025/2026 312 m Pit & Paddock Building (OSM way 123905481, front facade at +25.4 m,
  *    11 team garages + Race Control + Paddock Club glass terraces + Podium balcony).
  *  - Brand-new 2025/2026 270 m Super Gold Main Grandstand (OSM way 230979479) with white cantilevered
@@ -53,8 +56,9 @@ import {
 // =====================================================================================
 // Exported pit-lane contract (verified OSM way 231417580 + Esri z19 satellite)
 // =====================================================================================
-export const HUNGARORING_PIT_ENTRY_AFTERSF = 3730;
-export const HUNGARORING_PIT_EXIT_AFTERSF = 466;
+// OSM entry/exit are 3730 / 466 m; both ends are pulled in (110 m / 60 m) to keep a stop within the 34 s pit-road limit.
+export const HUNGARORING_PIT_ENTRY_AFTERSF = 3840;
+export const HUNGARORING_PIT_EXIT_AFTERSF = 406;
 export const HUNGARORING_PIT_FAST_LAT = 15.0;
 export const HUNGARORING_PIT_BOX_LAT = 20.5;
 
@@ -63,11 +67,11 @@ export const HUNGARORING_PIT_BOX_LAT = 20.5;
  * (`u = afterSF + lap` for the exit half `[0..1500)`).
  */
 const PIT_EDGE_KNOTS: readonly (readonly [number, number, number])[] = [
-  [3730, 0, 0],
-  [3760, 2.2, 6.2],
-  [3866, 6.2, 11.4],
-  [3918, 8.6, 14.4],
-  [3965, 11.0, 17.2],
+  [3840, 0, 0],
+  [3862, 2.2, 6.2],
+  [3902, 6.2, 11.4],
+  [3935, 8.6, 14.4],
+  [3970, 11.0, 17.2],
   [4020, 15.8, 22.0],
   [4080, 18.4, 24.8],
   [4142, 18.4, 25.0],
@@ -75,10 +79,10 @@ const PIT_EDGE_KNOTS: readonly (readonly [number, number, number])[] = [
   [4238, 10.45, 25.0],
   [4551, 10.45, 25.0],
   [4575, 11.4, 18.4],
-  [4615, 8.8, 14.4],
-  [4665, 4.2, 9.4],
-  [4760, 2.0, 6.2],
-  [4847, 0, 0],
+  [4608, 8.8, 14.4],
+  [4650, 4.2, 9.4],
+  [4725, 2.0, 6.2],
+  [4787, 0, 0],
 ];
 
 let LAP_LENGTH_CACHE = 0;
@@ -89,7 +93,7 @@ function lapLength(): number {
 
 /**
  * Authoritative pit-lane corridor edges at `afterSF` metres (wrapped 0..lap or unwrapped
- * `u = afterSF + lap` for the exit half). Returns `{ left: 0, right: 0 }` outside `[3730 .. 4847]`.
+ * `u = afterSF + lap` for the exit half). Returns `{ left: 0, right: 0 }` outside `[3840 .. 4787]`.
  */
 export function hungaroringPitLaneEdges(afterSF: number): { left: number; right: number } {
   const u = afterSF < 1500 ? afterSF + lapLength() : afterSF;
@@ -105,6 +109,29 @@ export function hungaroringPitLaneEdges(afterSF: number): { left: number; right:
     }
   }
   return { left: 0, right: 0 };
+}
+
+/**
+ * Zero-allocation scalar variant of {@link hungaroringPitLaneEdges}: left edge when
+ * `wantRight = false`, right edge when `wantRight = true` (signed lateral m at afterSF m).
+ */
+export function hungaroringPitLaneEdgeAt(afterSF: number, wantRight: boolean): number {
+  const u = afterSF < 1500 ? afterSF + lapLength() : afterSF;
+  const knots = PIT_EDGE_KNOTS;
+  const first = knots[0];
+  const last = knots[knots.length - 1];
+  if (!(u >= first[0]) || u > last[0]) return 0;
+  for (let i = 0; i < knots.length - 1; i++) {
+    const a = knots[i];
+    const b = knots[i + 1];
+    if (u <= b[0]) {
+      const f = b[0] === a[0] ? 0 : (u - a[0]) / (b[0] - a[0]);
+      const from = wantRight ? a[2] : a[1];
+      const to = wantRight ? b[2] : b[1];
+      return from + (to - from) * f;
+    }
+  }
+  return 0;
 }
 
 // =====================================================================================
@@ -245,6 +272,11 @@ export function createHungaroringTrack(): BahrainTrack {
   const inPitLaneZone = (t: number): boolean => {
     const e = hungaroringPitLaneEdges(afterSFAt(t));
     return e.right - e.left > 0.05;
+  };
+  /** Outer edge of the paved surface on the right: at the pit exit it never drops inside the track edge. */
+  const pavedRightAt = (t: number): number => {
+    const e = hungaroringPitLaneEdges(afterSFAt(t));
+    return e.right - e.left > 0.05 ? Math.max(e.right, hwAt(t) + 1.0) : hwAt(t) + KERB_WIDTH + APRON_WIDTH;
   };
   const inPitWallZone = (t: number): boolean => {
     const tt = wrap01(t);
@@ -532,20 +564,12 @@ export function createHungaroringTrack(): BahrainTrack {
       samples: SAMPLES,
       lengthM: length,
       uvLenM: 32,
-      latLeft: (t) => {
-        const e = hungaroringPitLaneEdges(afterSFAt(t));
-        return e.right - e.left > 0.05 ? e.right : hwAt(t) + KERB_WIDTH + APRON_WIDTH;
-      },
-      latRight: (t) => {
-        const e = hungaroringPitLaneEdges(afterSFAt(t));
-        const inner = e.right - e.left > 0.05 ? e.right : hwAt(t) + KERB_WIDTH + APRON_WIDTH;
-        return inner + SKIRT_WIDTH;
-      },
+      latLeft: pavedRightAt,
+      latRight: (t) => pavedRightAt(t) + SKIRT_WIDTH,
       yLeft: () => -0.04,
       yRight: (t) => {
         const f = frames[Math.floor(wrap01(t) * SAMPLES) % SAMPLES];
-        const e = hungaroringPitLaneEdges(afterSFAt(t));
-        const lat = (e.right - e.left > 0.05 ? e.right : hwAt(t) + KERB_WIDTH + APRON_WIDTH) + SKIRT_WIDTH;
+        const lat = pavedRightAt(t) + SKIRT_WIDTH;
         return fastTerrainY(f.pos.x + f.right.x * lat, f.pos.z + f.right.z * lat) - f.pos.y - 2.0;
       },
       frames,
@@ -567,7 +591,7 @@ export function createHungaroringTrack(): BahrainTrack {
       },
       latRight: (t) => {
         const e = hungaroringPitLaneEdges(afterSFAt(t));
-        return e.right - e.left > 0.05 ? e.right : hwAt(t);
+        return e.right - e.left > 0.05 ? pavedRightAt(t) : hwAt(t);
       },
       yLeft: () => PIT_Y - 0.02,
       yRight: () => PIT_Y,
@@ -683,10 +707,14 @@ export function createHungaroringTrack(): BahrainTrack {
   const gantryBannerTex = makeBannerTexture('HUNGARORING · HUNGARIAN GP', '#111827', '#f8fafc', '#ce2939');
   const gantryBanner = new THREE.Mesh(
     new THREE.PlaneGeometry(gantrySpan - 2.0, 1.3),
-    new THREE.MeshBasicMaterial({ map: gantryBannerTex, side: THREE.DoubleSide }),
+    new THREE.MeshBasicMaterial({ map: gantryBannerTex }),
   );
-  gantryBanner.position.set(0, 7.6, -0.75);
-  gantry.add(gantryBanner);
+  // One readable banner per face (a double-sided plane shows mirrored text from behind)
+  gantryBanner.position.set(0, 7.6, 0.75);
+  const gantryBannerBack = gantryBanner.clone();
+  gantryBannerBack.position.z = -0.75;
+  gantryBannerBack.rotation.y = Math.PI;
+  gantry.add(gantryBanner, gantryBannerBack);
 
   const startLightMats: THREE.MeshBasicMaterial[] = [];
   const lightPodGeo = new THREE.BoxGeometry(0.95, 1.15, 0.45);
@@ -730,13 +758,19 @@ export function createHungaroringTrack(): BahrainTrack {
   pitPlinth.position.set(0, -pitPlinthDrop * 0.5 + 0.1, 0);
   pitGroup.add(pitPlinth);
 
-  // Ground-floor garage block (5.2 m tall)
-  const groundBlock = new THREE.Mesh(
-    new THREE.BoxGeometry(PIT_BLDG_DEPTH, 5.2, PIT_BLDG_LEN),
+  // Ground-floor garage block (5.2 m tall), front set back behind real V4-02 recessed garage bays.
+  const BAY_FACADE_X = pitFrontX; // 8.75 local => lat +26.2 m
+  const BAY_DEPTH = 7.2;
+  const BAY_HEIGHT = 4.0;
+  const WALL_HEIGHT = 5.2;
+  const GARAGE_FACADE_LAT = PIT_BLDG_FRONT_LAT; // 26.2 m
+  const lowerBackFrontX = BAY_FACADE_X - BAY_DEPTH - 0.15;
+  const groundBlockBack = new THREE.Mesh(
+    new THREE.BoxGeometry(lowerBackFrontX + BAY_FACADE_X, WALL_HEIGHT, PIT_BLDG_LEN),
     concreteMat,
   );
-  groundBlock.position.set(0, 2.6, 0);
-  pitGroup.add(groundBlock);
+  groundBlockBack.position.set((lowerBackFrontX - BAY_FACADE_X) * 0.5, WALL_HEIGHT * 0.5, 0);
+  pitGroup.add(groundBlockBack);
 
   // Upper 3-level Paddock Club & VIP terrace block (modern 2025/2026 white/glass facade)
   const upperBlock = new THREE.Mesh(
@@ -824,31 +858,47 @@ export function createHungaroringTrack(): BahrainTrack {
   podiumBanner.position.set(pitFrontX + 3.25, 6.8, -16);
   pitGroup.add(podiumBanner);
 
-  // 11 Team Garages (even spacing along 242 m centered on pit building)
+  // The pit road is not level: floors, walls and roof lines follow it so every garage door meets its pit box
+  const pitFloorY = makePitFloorProfile(
+    curve,
+    pitGroup.position,
+    pitGroup.rotation.y,
+    PIT_BLDG_FRONT_LAT,
+    tAtAfterSF(PIT_BLDG_CENTER_AFTERSF) - (PIT_BLDG_LEN * 0.5 + 15) / length,
+    tAtAfterSF(PIT_BLDG_CENTER_AFTERSF) + (PIT_BLDG_LEN * 0.5 + 15) / length,
+  );
+  drapeAlongPitRoad(pitGroup.children, pitGroup, pitFloorY);
+
+  // 11 team pit boxes + shared V4-02 garage bay row (recessed interiors, gantry, tyre racks, telemetry)
   const teamBoxes: Record<string, number> = {};
-  const bayGeo = new THREE.PlaneGeometry(15.5, 3.3);
-  const signGeo = new THREE.PlaneGeometry(16.0, 1.85);
   const bayStep = 22.0;
-  const bayStartZ = -((DEFAULT_GARAGE_TEAMS.length - 1) * bayStep) * 0.5;
-
+  const bayZ: number[] = [];
   DEFAULT_GARAGE_TEAMS.forEach((team, idx) => {
-    const zLocal = bayStartZ + idx * bayStep;
-    const bay = new THREE.Mesh(bayGeo, garageDarkMat);
-    bay.rotation.y = Math.PI / 2;
-    bay.position.set(pitFrontX + 0.06, 1.75, zLocal);
-    pitGroup.add(bay);
-
-    const signMat = new THREE.MeshBasicMaterial({
-      map: makeTeamSignTexture(team.code, team.fullName, team.color),
-    });
-    const sign = new THREE.Mesh(signGeo, signMat);
-    sign.rotation.y = Math.PI / 2;
-    sign.position.set(pitFrontX + 0.14, 4.35, zLocal);
-    pitGroup.add(sign);
-
+    const zLocal = -((DEFAULT_GARAGE_TEAMS.length - 1) * bayStep) * 0.5 + idx * bayStep;
+    bayZ.push(zLocal);
     // Exact track parameter `t` for this team's pit box
     teamBoxes[team.code] = tAtAfterSF(PIT_BLDG_CENTER_AFTERSF + zLocal);
   });
+  const garageRow = buildTeamGarageBays({
+    teams: DEFAULT_GARAGE_TEAMS,
+    bayZ,
+    bayWidth: 15.5,
+    bayDepth: BAY_DEPTH,
+    bayHeight: BAY_HEIGHT,
+    wallHeight: WALL_HEIGHT,
+    rowMinZ: -PIT_BLDG_LEN * 0.5,
+    rowMaxZ: PIT_BLDG_LEN * 0.5,
+    boxLaneDistance: GARAGE_FACADE_LAT - HUNGARORING_PIT_BOX_LAT,
+    floorY: pitFloorY,
+    stallSpanM: GARAGE_BAY_SPAN_M,
+    nameplateWidth: 18.0,
+    nameplateHeight: 0.95,
+    nameplateY: 4.64,
+    facadeColor: 0xdbe0e6,
+    namePrefix: 'hungaroring_pit',
+  });
+  garageRow.position.x = BAY_FACADE_X - 0.18;
+  pitGroup.add(garageRow);
   group.add(pitGroup);
 
   // Paddock concrete apron behind Pit Building (verified clear of T2 Hamilton behind it!)
@@ -1000,10 +1050,11 @@ export function createHungaroringTrack(): BahrainTrack {
     bg.add(deck);
 
     const bTex = makeBannerTexture(bannerText, '#0f172a', '#ffffff', accentHex);
-    const bMat = new THREE.MeshBasicMaterial({ map: bTex, side: THREE.DoubleSide });
+    const bMat = new THREE.MeshBasicMaterial({ map: bTex });
     for (const sz of [-deckW * 0.5 - 0.06, deckW * 0.5 + 0.06]) {
       const sign = new THREE.Mesh(new THREE.PlaneGeometry(span - 2, 1.9), bMat);
       sign.position.set(0, 8.3, sz);
+      if (sz < 0) sign.rotation.y = Math.PI; // readable from both driving directions
       bg.add(sign);
     }
 
@@ -1378,6 +1429,9 @@ export function createHungaroringTrack(): BahrainTrack {
     pitAsphaltMat.color.setHex(0x8a909a).multiplyScalar(THREE.MathUtils.lerp(1.0, 0.62, w));
   };
 
+  const pitEdgeLeftAt = (t: number): number => hungaroringPitLaneEdgeAt(afterSFAt(t), false);
+  const pitEdgeRightAt = (t: number): number => hungaroringPitLaneEdgeAt(afterSFAt(t), true);
+
   return {
     group,
     curve,
@@ -1390,9 +1444,20 @@ export function createHungaroringTrack(): BahrainTrack {
       entryT,
       wallStartT,
       wallEndT,
+      scParkT: (teamBoxes.CAD + 26 / length) % 1, // the working lane narrows from +42 m
       exitT,
       fastLaneOffset: HUNGARORING_PIT_FAST_LAT,
       boxLaneOffset: HUNGARORING_PIT_BOX_LAT,
+      speedLimitStartT: 0.02211,
+      speedLimitEndT: 0.12481,
+      garageBayOffset: GARAGE_FACADE_LAT + 0.8,
+      garageBaySpanM: GARAGE_BAY_SPAN_M,
+      laneStartT: entryT,
+      laneEndT: exitT,
+      pitInnerLat: 10.45,
+      pitOuterLat: 25.0,
+      pitEdgeLeftAt,
+      pitEdgeRightAt,
       teamBoxes,
       teamColors: { ...DEFAULT_TEAM_COLORS },
     },

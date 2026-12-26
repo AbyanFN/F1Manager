@@ -9,7 +9,9 @@ import type { BahrainTrack, BroadcastCam } from './bahrainTrack';
 import {
   DEFAULT_GARAGE_TEAMS,
   DEFAULT_TEAM_COLORS,
+  GARAGE_BAY_SPAN_M,
   buildRibbonGeometry,
+  buildTeamGarageBays,
   createGrandstand,
   createTrackClearanceHelper,
   makeAsphaltTexture,
@@ -21,9 +23,10 @@ import {
   makeGroundTexture,
   makeKerbTexture,
   makeRunoffTexture,
-  makeTeamSignTexture,
   sampleTrackFrame,
   validateIndexedGeometries,
+  makePitFloorProfile,
+  drapeAlongPitRoad,
 } from './trackShared';
 
 /**
@@ -41,9 +44,12 @@ const SKIRT_WIDTH = 34;
 const GROUND_Y = -2.2;
 const SAMPLES = 1300;
 const SF_T = 0.06;
-// Real pit lane (OSM ways 33742214 + 178416729 + 178416733): right-hand side (+1), entry before T14 -> exit after T1
-const PIT_LANE_START_T = 0.9661;
-const PIT_LANE_END_T = 0.1931;
+// Pit lane on the right-hand side (+1). OSM ways 33742214 + 178416729 + 178416733 span t 0.9661 -> 0.1931 (1057 m);
+// shortened by 75 m at the entry and 175 m at the exit so a stop stays within the 34 s pit-road limit.
+const PIT_LANE_START_T = 0.9822;
+const PIT_LANE_END_T = 0.1555;
+const PIT_WALL_START_T = 0.9985; // ~76 m after the entry line, so cars reach the fast lane first
+const PIT_WALL_END_T = 0.138;
 const PIT_INNER_LAT = 8.4;
 const PIT_OUTER_LAT = 21.4;
 const inPitLaneZone = (t: number) => t >= PIT_LANE_START_T || t <= PIT_LANE_END_T;
@@ -217,7 +223,7 @@ export function createBarcelonaTrack(): BahrainTrack {
     new THREE.MeshBasicMaterial({ map: makeCheckeredLineTexture() }),
   );
   sfLine.rotation.x = -Math.PI / 2;
-  sfLine.rotation.z = -Math.atan2(sfFrame.tan.x, sfFrame.tan.z);
+  sfLine.rotation.z = Math.atan2(sfFrame.tan.x, sfFrame.tan.z);
   sfLine.position.set(sfFrame.pos.x, sfFrame.pos.y + 0.09, sfFrame.pos.z);
   group.add(sfLine);
 
@@ -229,12 +235,12 @@ export function createBarcelonaTrack(): BahrainTrack {
     const lat = slot % 2 === 0 ? -2.6 : 2.6;
     const mark = new THREE.Mesh(gridBoxGeo, lineMat);
     mark.rotation.x = -Math.PI / 2;
-    mark.rotation.z = -Math.atan2(gf.tan.x, gf.tan.z);
+    mark.rotation.z = Math.atan2(gf.tan.x, gf.tan.z);
     mark.position.set(gf.pos.x + gf.right.x * lat, gf.pos.y + 0.09, gf.pos.z + gf.right.z * lat);
     group.add(mark);
   }
 
-  // ---- Pit Lane Complex (Right-hand side +1, real OSM span 0.9661 -> 0.1931)
+  // ---- Pit Lane Complex (Right-hand side +1)
   const pitGeo = buildRibbonGeometry(curve, {
     samples: SAMPLES,
     lengthM: length,
@@ -257,7 +263,7 @@ export function createBarcelonaTrack(): BahrainTrack {
     yRight: () => 1.1,
     skip: (t) => {
       const tt = ((t % 1) + 1) % 1;
-      return !(tt >= 0.992 || tt <= 0.155);
+      return !(tt >= PIT_WALL_START_T || tt <= PIT_WALL_END_T);
     },
   });
   group.add(new THREE.Mesh(pitWallGeo, concreteMat));
@@ -266,7 +272,6 @@ export function createBarcelonaTrack(): BahrainTrack {
   const garageBoxSpanStart = 0.008;
   const garageBoxSpanEnd = 0.125;
   const teamBoxes: Record<string, number> = {};
-  const garageWidth = 11;
   const pitMidT = (garageBoxSpanStart + garageBoxSpanEnd) * 0.5;
   const pitMidFrame = sampleTrackFrame(curve, pitMidT);
   const pitYaw = Math.atan2(pitMidFrame.tan.x, pitMidFrame.tan.z);
@@ -277,20 +282,26 @@ export function createBarcelonaTrack(): BahrainTrack {
   const pbPlinth = new THREE.Mesh(new THREE.BoxGeometry(17.2, pbDrop + 0.4, pbLen + 2), steelMat);
   pbPlinth.position.set(0, -pbDrop * 0.5 + 0.1, 0);
   pitBuilding.add(pbPlinth);
-  const pbCore = new THREE.Mesh(new THREE.BoxGeometry(16, 10.5, pbLen), concreteMat);
-  pbCore.position.set(0, 5.25, 0);
-  pitBuilding.add(pbCore);
-  // Local +X = -right = track-facing facade (fixed from -8.1 which faced backwards!)
+  // Local +X = -right = track-facing facade; ground floor set back for real V4-02 garage recesses.
+  const BAY_FACADE_X = 8.1;
+  const BAY_DEPTH = 7.2;
+  const BAY_HEIGHT = 4.05;
+  const WALL_HEIGHT = 5.7;
+  const GARAGE_FACADE_LAT = PIT_OUTER_LAT + 13.5 - BAY_FACADE_X;
+  const lowerBackBackX = -8;
+  const lowerBackFrontX = BAY_FACADE_X - BAY_DEPTH;
+  const pbLower = new THREE.Mesh(
+    new THREE.BoxGeometry(lowerBackFrontX - lowerBackBackX, WALL_HEIGHT, pbLen),
+    concreteMat,
+  );
+  pbLower.position.set((lowerBackFrontX + lowerBackBackX) * 0.5, WALL_HEIGHT * 0.5, 0);
+  pitBuilding.add(pbLower);
+  const pbUpper = new THREE.Mesh(new THREE.BoxGeometry(16, 10.5 - WALL_HEIGHT, pbLen), concreteMat);
+  pbUpper.position.set(0, WALL_HEIGHT + (10.5 - WALL_HEIGHT) * 0.5, 0);
+  pitBuilding.add(pbUpper);
   const pbGlass = new THREE.Mesh(new THREE.BoxGeometry(0.6, 3.8, pbLen - 4), glassMat);
   pbGlass.position.set(8.1, 7.6, 0);
   pitBuilding.add(pbGlass);
-  const garageDarkMat = new THREE.MeshLambertMaterial({ color: 0x111827 });
-  for (let g = 0; g < DEFAULT_GARAGE_TEAMS.length; g++) {
-    const gz = -pbLen * 0.42 + (pbLen * 0.84 * g) / (DEFAULT_GARAGE_TEAMS.length - 1);
-    const door = new THREE.Mesh(new THREE.BoxGeometry(0.55, 3.3, 9.4), garageDarkMat);
-    door.position.set(8.05, 1.65, gz);
-    pitBuilding.add(door);
-  }
   const pbStripe = new THREE.Mesh(new THREE.BoxGeometry(16.6, 0.9, pbLen + 0.6), catRedMat);
   pbStripe.position.set(0, 10.2, 0);
   pitBuilding.add(pbStripe);
@@ -313,24 +324,49 @@ export function createBarcelonaTrack(): BahrainTrack {
   );
   pitBuilding.rotation.y = pitYaw;
   group.add(pitBuilding);
+  // The pit road is not level: floors, walls and roof lines follow it so every garage door meets its pit box
+  const pitFloorY = makePitFloorProfile(
+    curve,
+    pitBuilding.position,
+    pitBuilding.rotation.y,
+    GARAGE_FACADE_LAT,
+    pitMidT - (pbLen * 0.5 + 15) / length,
+    pitMidT + (pbLen * 0.5 + 15) / length,
+  );
+  drapeAlongPitRoad(pitBuilding.children, pitBuilding, pitFloorY);
 
+  const bayZ: number[] = [];
+  const boxPt = new THREE.Vector3();
+  const boxTan = new THREE.Vector3();
+  const boxRight = new THREE.Vector3();
   DEFAULT_GARAGE_TEAMS.forEach((team, idx) => {
     const frac = idx / (DEFAULT_GARAGE_TEAMS.length - 1);
     const tBox = garageBoxSpanStart + frac * (garageBoxSpanEnd - garageBoxSpanStart);
     teamBoxes[team.code] = tBox;
-    const bf = sampleTrackFrame(curve, tBox);
-    const sign = new THREE.Mesh(
-      new THREE.PlaneGeometry(garageWidth, 2.3),
-      new THREE.MeshBasicMaterial({ map: makeTeamSignTexture(team.code, team.fullName, team.color) }),
-    );
-    sign.position.set(
-      bf.pos.x + bf.right.x * (PIT_OUTER_LAT + 1.0),
-      bf.pos.y + 4.3,
-      bf.pos.z + bf.right.z * (PIT_OUTER_LAT + 1.0),
-    );
-    sign.rotation.y = Math.atan2(-bf.right.x, -bf.right.z);
-    group.add(sign);
+    // The straight building meets the slightly curved pit road: every bay goes where its box really is
+    curve.getPointAt(tBox, boxPt);
+    curve.getTangentAt(tBox, boxTan);
+    boxPt.addScaledVector(boxRight.set(-boxTan.z, 0, boxTan.x).normalize(), GARAGE_FACADE_LAT).sub(pitBuilding.position);
+    bayZ.push(boxPt.x * Math.sin(pitBuilding.rotation.y) + boxPt.z * Math.cos(pitBuilding.rotation.y));
   });
+  const garageRow = buildTeamGarageBays({
+    teams: DEFAULT_GARAGE_TEAMS,
+    bayZ,
+    bayWidth: 15.0,
+    bayDepth: BAY_DEPTH,
+    bayHeight: BAY_HEIGHT,
+    wallHeight: WALL_HEIGHT,
+    rowMinZ: -pbLen * 0.5,
+    rowMaxZ: pbLen * 0.5,
+    boxLaneDistance: GARAGE_FACADE_LAT - 18.0,
+    floorY: pitFloorY,
+    stallSpanM: GARAGE_BAY_SPAN_M,
+    nameplateWidth: 15.2,
+    facadeColor: 0xd1d5db,
+    namePrefix: 'barcelona_pit',
+  });
+  garageRow.position.x = BAY_FACADE_X;
+  pitBuilding.add(garageRow);
 
   // ---- Start/Finish Gantry & 5 Red Start Lights (legs strictly outside white lines & pit lane!)
   const gantry = new THREE.Group();
@@ -578,11 +614,24 @@ export function createBarcelonaTrack(): BahrainTrack {
     minimapPoints,
     pitLaneInfo: {
       entryT: PIT_LANE_START_T,
-      wallStartT: 0.992,
-      wallEndT: 0.155,
+      wallStartT: PIT_WALL_START_T,
+      wallEndT: PIT_WALL_END_T,
       exitT: PIT_LANE_END_T,
       fastLaneOffset: 12.2,
       boxLaneOffset: 18.0,
+      speedLimitStartT: 0.00582,
+      speedLimitEndT: 0.10244,
+      // The 11 boxes span 545 m, more than one 450 m zone: the rest of the working lane keeps the same limit
+      workLaneStartT: 0.00582,
+      workLaneEndT: 0.12607,
+      garageBayOffset: GARAGE_FACADE_LAT + 0.8,
+      garageBaySpanM: GARAGE_BAY_SPAN_M,
+      laneStartT: PIT_LANE_START_T,
+      laneEndT: PIT_LANE_END_T,
+      pitInnerLat: PIT_INNER_LAT,
+      pitOuterLat: PIT_OUTER_LAT,
+      pitEdgeLeftAt: () => PIT_INNER_LAT - 0.8,
+      pitEdgeRightAt: () => PIT_OUTER_LAT + 0.8,
       teamBoxes,
       teamColors: { ...DEFAULT_TEAM_COLORS },
     },

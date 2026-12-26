@@ -5,9 +5,11 @@ import { MONACO_OSM } from './monacoOsmFeatures';
 import {
   DEFAULT_GARAGE_TEAMS,
   DEFAULT_TEAM_COLORS,
+  GARAGE_BAY_SPAN_M,
   type TrackFrame,
   buildDatePalmCanopyGeometry,
   buildRibbonGeometry,
+  indexedVertexNormals,
   canvasTex,
   createGrandstand,
   createTrackClearanceHelper,
@@ -16,7 +18,7 @@ import {
   makeCheckeredLineTexture,
   makeCrowdTexture,
   makeKerbTexture,
-  makeTeamSignTexture,
+  buildTeamGarageBays,
   sampleTrackFrame,
   validateIndexedGeometries,
 } from './trackShared';
@@ -47,26 +49,213 @@ const PIT_REJOIN_T = 0.068;
 const PIT_EXIT_START_T = 0.112;
 const WALL_START_T = 0.976;
 const WALL_END_T = 0.057;
+/** Metres of surveyed way at the start / end replaced by one round bend; reach of the bend handles (x chord). */
+const PIT_ROAD_BENDS_M = [86, 60] as const;
+const PIT_EXIT_BENDS_M = [34, 34] as const;
+const PIT_BEND_ROUNDING = 0.4;
 const FAST = 20;
-const BOX = 17.5;
+const BOX = FAST - 4.85;
+/** Garage doors: metres left of the pit fast lane; bays are 7.2 m deep like at the other circuits. */
+const GARAGE_FRONT = FAST - BOX + 3.1;
+const GARAGE_DEPTH = 7.2;
+const GARAGE_WALL_H = 4.2;
+const FIRST_BOX_T = 0.981;
+const BOX_STEP_T = 0.0056;
+/** Low wall between pit road and harbour side (m right of the fast lane). */
+const PIT_FAST_SHIFT = 1.05;
+const PIT_WALL_REL = 3.35 - PIT_FAST_SHIFT;
 const GROUND_Y = -0.5;
 const QUAY_Y = 4.05;
-const SAMPLES = 1100;
+const SAMPLES = 800;
 const APRON = 1.1;
 const wrap = (t: number) => ((t % 1) + 1) % 1;
+
+/**
+ * Same frames as `sampleTrackFrame()`, for thousands of samples on one closed centripetal curve: the polynomial of
+ * each curve segment is worked out once instead of three times per frame.
+ */
+function buildUniformFrames(curve: THREE.CatmullRomCurve3, count: number): TrackFrame[] {
+  const pts = curve.points;
+  const n = pts.length;
+  const poly = new Float64Array(n * 9);
+  const ready = new Uint8Array(n);
+  const up = new THREE.Vector3(0, 1, 0);
+  const build = (s: number) => {
+    const p0 = pts[(s - 1 + n) % n];
+    const p1 = pts[s];
+    const p2 = pts[(s + 1) % n];
+    const p3 = pts[(s + 2) % n];
+    let dt0 = Math.pow(p0.distanceToSquared(p1), 0.25);
+    let dt1 = Math.pow(p1.distanceToSquared(p2), 0.25);
+    let dt2 = Math.pow(p2.distanceToSquared(p3), 0.25);
+    if (dt1 < 1e-4) dt1 = 1;
+    if (dt0 < 1e-4) dt0 = dt1;
+    if (dt2 < 1e-4) dt2 = dt1;
+    for (let a = 0; a < 3; a++) {
+      const x0 = p0.getComponent(a);
+      const x1 = p1.getComponent(a);
+      const x2 = p2.getComponent(a);
+      const x3 = p3.getComponent(a);
+      const t1 = ((x1 - x0) / dt0 - (x2 - x0) / (dt0 + dt1) + (x2 - x1) / dt1) * dt1;
+      const t2 = ((x2 - x1) / dt1 - (x3 - x1) / (dt1 + dt2) + (x3 - x2) / dt2) * dt1;
+      poly[s * 9 + a * 3] = t1;
+      poly[s * 9 + a * 3 + 1] = -3 * x1 + 3 * x2 - 2 * t1 - t2;
+      poly[s * 9 + a * 3 + 2] = 2 * x1 - 2 * x2 + t1 + t2;
+    }
+    ready[s] = 1;
+  };
+  const point = (u: number, out: THREE.Vector3): THREE.Vector3 => {
+    const p = n * u;
+    const whole = Math.floor(p);
+    const w = p - whole;
+    const s = whole % n;
+    if (ready[s] === 0) build(s);
+    const w2 = w * w;
+    const w3 = w2 * w;
+    const c = pts[s];
+    const k = s * 9;
+    return out.set(
+      c.x + poly[k] * w + poly[k + 1] * w2 + poly[k + 2] * w3,
+      c.y + poly[k + 3] * w + poly[k + 4] * w2 + poly[k + 5] * w3,
+      c.z + poly[k + 6] * w + poly[k + 7] * w2 + poly[k + 8] * w3,
+    );
+  };
+  const arcLengths = curve.getLengths();
+  const totalLen = arcLengths[arcLengths.length - 1];
+  const divCount = arcLengths.length - 1;
+  const frames: TrackFrame[] = new Array(count);
+  const tmpA = new THREE.Vector3();
+  let seg = 0;
+  for (let i = 0; i < count; i++) {
+    const targetLen = (i / count) * totalLen;
+    while (seg < divCount - 1 && arcLengths[seg + 1] < targetLen) seg++;
+    const l0 = arcLengths[seg];
+    const l1 = arcLengths[seg + 1];
+    const frac = l1 > l0 ? (targetLen - l0) / (l1 - l0) : 0;
+    const u = (seg + frac) / divCount;
+    const pos = point(u, new THREE.Vector3());
+    const tan = point(Math.min(1, u + 0.0001), new THREE.Vector3());
+    tan.sub(point(Math.max(0, u - 0.0001), tmpA)).normalize();
+    const right = new THREE.Vector3().crossVectors(tan, up);
+    if (right.lengthSq() < 1e-6) right.set(1, 0, 0);
+    else right.normalize();
+    frames[i] = { pos, tan, right };
+  }
+  return frames;
+}
+
+/** Fast indexed vertical prism matching THREE.ExtrudeGeometry(shape, { depth: height, bevelEnabled: false }). */
+function buildPrismGeometry(points: number[][], height: number): THREE.BufferGeometry {
+  let n = points.length;
+  // Drop consecutive duplicate vertices (including closing duplicate if present)
+  const contour: THREE.Vector2[] = [];
+  for (let i = 0; i < n; i++) {
+    const x = points[i][0] * 1.005;
+    const y = -points[i][1] * 1.005;
+    if (contour.length > 0) {
+      const prev = contour[contour.length - 1];
+      if (Math.abs(x - prev.x) < 1e-6 && Math.abs(y - prev.y) < 1e-6) continue;
+    }
+    contour.push(new THREE.Vector2(x, y));
+  }
+  if (contour.length > 1) {
+    const first = contour[0];
+    const last = contour[contour.length - 1];
+    if (Math.abs(first.x - last.x) < 1e-6 && Math.abs(first.y - last.y) < 1e-6) contour.pop();
+  }
+  n = contour.length;
+  // Ensure counter-clockwise winding for outward side normals (matches ExtrudeGeometry)
+  let signedArea = 0;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    signedArea += contour[j].x * contour[i].y - contour[i].x * contour[j].y;
+  }
+  if (signedArea < 0) contour.reverse();
+
+  const faces = THREE.ShapeUtils.triangulateShape(contour, []);
+  const totalVerts = n + n * 4;
+  const pos = new Float32Array(totalVerts * 3);
+  const nrm = new Float32Array(totalVerts * 3);
+  const idxCount = faces.length * 3 + n * 6;
+  const idx = totalVerts < 65535 ? new Uint16Array(idxCount) : new Uint32Array(idxCount);
+
+  // Top cap (+Z normal maps to +Y world when rotated -PI/2 around X)
+  for (let i = 0; i < n; i++) {
+    const p = contour[i];
+    const o = i * 3;
+    pos[o] = p.x;
+    pos[o + 1] = p.y;
+    pos[o + 2] = height;
+    nrm[o] = 0;
+    nrm[o + 1] = 0;
+    nrm[o + 2] = 1;
+  }
+  let ip = 0;
+  for (let f = 0; f < faces.length; f++) {
+    const tri = faces[f];
+    idx[ip++] = tri[0];
+    idx[ip++] = tri[1];
+    idx[ip++] = tri[2];
+  }
+
+  // Side walls with crisp flat outward normals (CCW contour -> outward normal is (dy, -dx, 0))
+  let vOff = n;
+  for (let i = 0; i < n; i++) {
+    const a = contour[i];
+    const b = contour[(i + 1) % n];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const inv = 1 / (Math.hypot(dx, dy) || 1);
+    const nx = dy * inv;
+    const ny = -dx * inv;
+
+    const p0 = vOff * 3;
+    pos[p0] = a.x; pos[p0 + 1] = a.y; pos[p0 + 2] = 0;
+    pos[p0 + 3] = b.x; pos[p0 + 4] = b.y; pos[p0 + 5] = 0;
+    pos[p0 + 6] = b.x; pos[p0 + 7] = b.y; pos[p0 + 8] = height;
+    pos[p0 + 9] = a.x; pos[p0 + 10] = a.y; pos[p0 + 11] = height;
+    for (let k = 0; k < 4; k++) {
+      const no = (vOff + k) * 3;
+      nrm[no] = nx;
+      nrm[no + 1] = ny;
+      nrm[no + 2] = 0;
+    }
+    idx[ip++] = vOff;
+    idx[ip++] = vOff + 1;
+    idx[ip++] = vOff + 2;
+    idx[ip++] = vOff;
+    idx[ip++] = vOff + 2;
+    idx[ip++] = vOff + 3;
+    vOff += 4;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  return geo;
+}
 
 /** Seamless shimmering Mediterranean azure sea canvas texture (zero tile seams). */
 function makeMediterraneanSeaTexture(): THREE.CanvasTexture {
   const tex = canvasTex(512, 512, (ctx) => {
     ctx.fillStyle = '#0e5e8a';
     ctx.fillRect(0, 0, 512, 512);
-    for (let i = 0; i < 1100; i++) {
+    ctx.fillStyle = 'rgba(170,230,255,0.12)';
+    for (let i = 0; i < 550; i += 3) {
       const x = (i * 173 + ((i * 29) % 17)) % 512;
       const y = (i * 97 + ((i * 19) % 13)) % 512;
-      const w = 10 + (i % 16);
-      ctx.fillStyle = i % 3 === 0 ? 'rgba(170,230,255,0.12)' : 'rgba(5,40,66,0.10)';
+      const w = 14 + (i % 18);
       ctx.fillRect(x, y, w, 1.5);
-      if (x + w > 512) ctx.fillRect(x - 512, y, w, 1.5); // wrap seamlessly across tile edge!
+      if (x + w > 512) ctx.fillRect(x - 512, y, w, 1.5);
+    }
+    ctx.fillStyle = 'rgba(5,40,66,0.10)';
+    for (let i = 0; i < 550; i++) {
+      if (i % 3 === 0) continue;
+      const x = (i * 173 + ((i * 29) % 17)) % 512;
+      const y = (i * 97 + ((i * 19) % 13)) % 512;
+      const w = 14 + (i % 18);
+      ctx.fillRect(x, y, w, 1.5);
+      if (x + w > 512) ctx.fillRect(x - 512, y, w, 1.5);
     }
   });
   tex.repeat.set(24, 24);
@@ -141,18 +330,38 @@ function makePoolTexture(): THREE.CanvasTexture {
 
 /** Sleek pointed-bow Mediterranean superyacht hull geometry (centered, +Z = bow). */
 function buildYachtHullGeometry(): THREE.BufferGeometry {
-  const shape = new THREE.Shape();
-  shape.moveTo(-0.46, -0.5); // stern left
-  shape.lineTo(0.46, -0.5);  // stern right
-  shape.lineTo(0.5, 0.14);   // midship right
-  shape.lineTo(0.24, 0.40);  // bow flare right
-  shape.lineTo(0.0, 0.56);   // sharp pointed bow
-  shape.lineTo(-0.24, 0.40); // bow flare left
-  shape.lineTo(-0.5, 0.14);  // midship left
-  shape.closePath();
-  const geo = new THREE.ExtrudeGeometry(shape, { depth: 1.0, bevelEnabled: false });
+  const hullPts: number[][] = [
+    [-0.46 / 1.005, 0.5 / 1.005],
+    [0.46 / 1.005, 0.5 / 1.005],
+    [0.5 / 1.005, -0.14 / 1.005],
+    [0.24 / 1.005, -0.4 / 1.005],
+    [0.0, -0.56 / 1.005],
+    [-0.24 / 1.005, -0.4 / 1.005],
+    [-0.5 / 1.005, -0.14 / 1.005],
+  ];
+  const geo = buildPrismGeometry(hullPts, 1.0);
   geo.rotateX(-Math.PI / 2);
   return geo;
+}
+
+function setInstY(
+  arr: Float32Array,
+  idx: number,
+  x: number,
+  y: number,
+  z: number,
+  ang: number,
+  sx = 1,
+  sy = 1,
+  sz = 1,
+): void {
+  const c = Math.cos(ang);
+  const s = Math.sin(ang);
+  const o = idx * 16;
+  arr[o] = c * sx; arr[o + 1] = 0; arr[o + 2] = -s * sx; arr[o + 3] = 0;
+  arr[o + 4] = 0; arr[o + 5] = sy; arr[o + 6] = 0; arr[o + 7] = 0;
+  arr[o + 8] = s * sz; arr[o + 9] = 0; arr[o + 10] = c * sz; arr[o + 11] = 0;
+  arr[o + 12] = x; arr[o + 13] = y; arr[o + 14] = z; arr[o + 15] = 1;
 }
 
 export function createMonacoTrack(): BahrainTrack {
@@ -175,13 +384,15 @@ export function createMonacoTrack(): BahrainTrack {
   const glassMat = new THREE.MeshLambertMaterial({ color: 0x52a8cf, transparent: true, opacity: 0.62 });
   const teakMat = new THREE.MeshLambertMaterial({ color: 0x9e7448 });
   const gardenMat = new THREE.MeshLambertMaterial({ color: 0x3b7a3e });
+  const asphaltTex = makeAsphaltTexture('#2e3238', 0.09);
   const asphaltMat = new THREE.MeshStandardMaterial({
-    map: makeAsphaltTexture('#2e3238', 0.09),
+    map: asphaltTex,
     roughness: 0.78,
     metalness: 0.08,
   });
   const pitAsphaltMat = new THREE.MeshStandardMaterial({
-    map: makeAsphaltTexture('#252930', 0.075),
+    map: asphaltTex,
+    color: 0xd0d6de,
     roughness: 0.80,
     metalness: 0.06,
   });
@@ -206,44 +417,54 @@ export function createMonacoTrack(): BahrainTrack {
   sea.name = 'monaco_sea';
   group.add(sea);
 
-  // ---- Precompute Frames & Clearance Helper
-  const cachedFrames = new Map<number, TrackFrame[]>();
-  const getFrames = (n: number): TrackFrame[] => {
-    let arr = cachedFrames.get(n);
-    if (!arr) {
-      arr = Array.from({ length: n }, (_, i) => sampleTrackFrame(curve, i / n));
-      cachedFrames.set(n, arr);
-    }
-    return arr;
-  };
-  const clearance = createTrackClearanceHelper(curve, hw, MONACO_KERB_WIDTH, undefined, 950);
+  // ---- Precompute Frames & Clearance Helper (build once, subsample for all ribbons/checks)
+  const f1100 = buildUniformFrames(curve, SAMPLES);
+  const f550 = f1100.filter((_, i) => i % 2 === 0);
+  const f250 = f1100.filter((_, i) => i % 4 === 0);
+  const refFrames = f1100.filter((_, i) => i % 10 === 0);
+  const clearance = createTrackClearanceHelper(curve, hw, MONACO_KERB_WIDTH, undefined, f550.length, f550);
 
   // ---- OSM Coastline Polygon & Land Containment Check
   const landPoly = [...MONACO_OSM.coast, [1850, -1850], [-1850, -1850], [-1850, 1650]];
-  const landScaled = landPoly.map(([x, z]) => [x * 1.005, z * 1.005]);
+  const landN = landPoly.length;
+  const landX = Float64Array.from(landPoly, (p) => p[0] * 1.005);
+  const landZ = Float64Array.from(landPoly, (p) => p[1] * 1.005);
+  // Coast edges by 40 m z-band, so a containment test only visits the few edges that can cross its z
+  const LAND_Z0 = -1880;
+  const LAND_BAND = 40;
+  const landBands: number[][] = Array.from({ length: 90 }, () => []);
+  const landBandOf = (z: number) => Math.max(0, Math.min(89, Math.floor((z - LAND_Z0) / LAND_BAND)));
+  for (let i = 0, j = landN - 1; i < landN; j = i++) {
+    const last = landBandOf(Math.max(landZ[i], landZ[j]));
+    for (let b = landBandOf(Math.min(landZ[i], landZ[j])); b <= last; b++) landBands[b].push(i);
+  }
   const onLand = (x: number, z: number): boolean => {
     let inside = false;
-    for (let i = 0, j = landScaled.length - 1; i < landScaled.length; j = i++) {
-      const a = landScaled[i];
-      const b = landScaled[j];
-      if ((a[1] > z) !== (b[1] > z) && x < ((b[0] - a[0]) * (z - a[1])) / (b[1] - a[1]) + a[0]) {
-        inside = !inside;
-      }
+    const band = landBands[landBandOf(z)];
+    for (let k = 0; k < band.length; k++) {
+      const i = band[k];
+      const j = i === 0 ? landN - 1 : i - 1;
+      const az = landZ[i];
+      const bz = landZ[j];
+      if (az > z !== bz > z && x < ((landX[j] - landX[i]) * (z - az)) / (bz - az) + landX[i]) inside = !inside;
     }
     return inside;
   };
 
   // Helper to extrude an OSM polygon upward from baseY
   const polygon = (name: string, points: number[][], y: number, mat: THREE.Material, height = 0) => {
-    const shape = new THREE.Shape();
-    points.forEach((p, i) => {
-      if (i === 0) shape.moveTo(p[0] * 1.005, -p[1] * 1.005);
-      else shape.lineTo(p[0] * 1.005, -p[1] * 1.005);
-    });
-    shape.closePath();
-    const geo = height
-      ? new THREE.ExtrudeGeometry(shape, { depth: height, bevelEnabled: false })
-      : new THREE.ShapeGeometry(shape);
+    let geo: THREE.BufferGeometry;
+    if (height) {
+      geo = buildPrismGeometry(points, height);
+    } else {
+      const shape = new THREE.Shape();
+      points.forEach((p, i) => {
+        if (i === 0) shape.moveTo(p[0] * 1.005, -p[1] * 1.005);
+        else shape.lineTo(p[0] * 1.005, -p[1] * 1.005);
+      });
+      shape.closePath();
+      geo = new THREE.ShapeGeometry(shape);
+    }
     const mesh = new THREE.Mesh(geo, mat);
     mesh.rotation.x = -Math.PI / 2;
     mesh.position.y = y;
@@ -256,30 +477,54 @@ export function createMonacoTrack(): BahrainTrack {
   polygon('monaco_land', landPoly, GROUND_Y, limestoneMat, QUAY_Y - GROUND_Y);
 
   // ---- CONTINUOUS FRENCH RIVIERA HILLSIDE TERRAIN (Eliminates floating viaducts & beige desert!)
-  const refTrack = getFrames(220).map((f) => ({ x: f.pos.x, y: f.pos.y, z: f.pos.z }));
+  const refN = refFrames.length;
+  const refX = Float64Array.from(refFrames, (f) => f.pos.x);
+  const refY = Float64Array.from(refFrames, (f) => f.pos.y);
+  const refZ = Float64Array.from(refFrames, (f) => f.pos.z);
+  let refX0 = Infinity;
+  let refX1 = -Infinity;
+  let refZ0 = Infinity;
+  let refZ1 = -Infinity;
+  for (let i = 0; i < refN; i++) {
+    refX0 = Math.min(refX0, refX[i]);
+    refX1 = Math.max(refX1, refX[i]);
+    refZ0 = Math.min(refZ0, refZ[i]);
+    refZ1 = Math.max(refZ1, refZ[i]);
+  }
+  /** Lower bound for the distance to the circuit (distance to its bounding box). */
+  const boxDist = (x: number, z: number): number => {
+    const dx = Math.max(0, refX0 - x, x - refX1);
+    const dz = Math.max(0, refZ0 - z, z - refZ1);
+    return Math.sqrt(dx * dx + dz * dz);
+  };
+  // Callers pass points that are on land
+  let lastHillDist = Infinity;
   const computeHillY = (x: number, z: number): number => {
-    if (!onLand(x, z)) return GROUND_Y - 1.2;
     let minNearY = Infinity;
     let minD2 = Infinity;
     let wSum = 0;
     let ySum = 0;
-    for (let i = 0; i < refTrack.length; i++) {
-      const p = refTrack[i];
-      const dx = x - p.x;
-      const dz = z - p.z;
+    // Beyond 315 m the track no longer shapes the hill (farMix = 1), so the exact distance is not needed
+    const far = boxDist(x, z);
+    if (far >= 316) minD2 = far * far;
+    for (let i = 0; far < 316 && i < refN; i++) {
+      const py = refY[i];
+      const dx = x - refX[i];
+      const dz = z - refZ[i];
       const d2 = dx * dx + dz * dz;
       if (d2 < minD2) minD2 = d2;
-      if (d2 < 46 * 46 && p.y < minNearY) minNearY = p.y;
+      if (d2 < 46 * 46 && py < minNearY) minNearY = py;
       if (d2 < 420 * 420) {
         const w = 1 / (d2 + 450);
         wSum += w;
-        ySum += p.y * w;
+        ySum += py * w;
       }
     }
     const dist = Math.sqrt(minD2);
+    lastHillDist = dist;
     // Dramatic Riviera coastal mountains rising behind Monte Carlo toward NW/N (-x, -z) & Le Rocher (SW)
     const inlandRise = Math.max(0, (-z - 160) * 0.14 + (-x - 160) * 0.08);
-    const rocherLift = Math.max(0, 36 - Math.hypot(x + 420, z - 560) * 0.12);
+    const rocherLift = Math.max(0, 36 - Math.sqrt((x + 420) * (x + 420) + (z - 560) * (z - 560)) * 0.12);
     const mountainBase =
       QUAY_Y +
       inlandRise +
@@ -306,14 +551,14 @@ export function createMonacoTrack(): BahrainTrack {
   const T_X1 = 1880;
   const T_Z0 = -1880;
   const T_Z1 = 1680;
-  const T_NX = 82;
-  const T_NZ = 82;
-  const terrainPos: number[] = [];
-  const terrainCols: number[] = [];
-  const terrainIdx: number[] = [];
+  const T_NX = 52;
+  const T_NZ = 52;
+  const terrainPos = new Float32Array((T_NX + 1) * (T_NZ + 1) * 3);
+  const terrainCols = new Float32Array((T_NX + 1) * (T_NZ + 1) * 3);
+  const terrainIdxBuf = new Uint16Array(T_NX * T_NZ * 6);
+  let tip = 0;
   const terrainGrid = new Float32Array((T_NX + 1) * (T_NZ + 1));
   const terrainLand = new Uint8Array((T_NX + 1) * (T_NZ + 1));
-  const tmpCol = new THREE.Color();
 
   for (let j = 0; j <= T_NZ; j++) {
     const z = T_Z0 + ((T_Z1 - T_Z0) * j) / T_NZ;
@@ -324,18 +569,17 @@ export function createMonacoTrack(): BahrainTrack {
       terrainLand[idx] = land ? 1 : 0;
       const y = land ? computeHillY(x, z) : GROUND_Y - 1.2;
       terrainGrid[idx] = y;
-      terrainPos.push(x, y, z);
+      terrainPos[idx * 3] = x;
+      terrainPos[idx * 3 + 1] = y;
+      terrainPos[idx * 3 + 2] = z;
 
       // Mediterranean vertex coloring: warm limestone plaza near harbor/streets -> lush Riviera pine-olive hills higher up!
       const elevMix = THREE.MathUtils.clamp((y - 12) / 55, 0, 1);
-      const cityNear = clearance.clearanceAt(x, z) < 55 ? 1 : 0;
+      const cityNear = land && lastHillDist < 60 ? 1 : 0;
       const greenAmt = cityNear ? elevMix * 0.35 : Math.min(1, 0.25 + elevMix * 0.75);
-      tmpCol.setRGB(
-        THREE.MathUtils.lerp(0.79, 0.27, greenAmt),
-        THREE.MathUtils.lerp(0.76, 0.46, greenAmt),
-        THREE.MathUtils.lerp(0.69, 0.24, greenAmt),
-      );
-      terrainCols.push(tmpCol.r, tmpCol.g, tmpCol.b);
+      terrainCols[idx * 3] = 0.79 + (0.27 - 0.79) * greenAmt;
+      terrainCols[idx * 3 + 1] = 0.76 + (0.46 - 0.76) * greenAmt;
+      terrainCols[idx * 3 + 2] = 0.69 + (0.24 - 0.69) * greenAmt;
     }
   }
   const cols = T_NX + 1;
@@ -349,14 +593,20 @@ export function createMonacoTrack(): BahrainTrack {
       if (!terrainLand[a] || !terrainLand[b] || !terrainLand[c] || !terrainLand[d]) continue;
       if (terrainGrid[a] < QUAY_Y + 0.15 && terrainGrid[b] < QUAY_Y + 0.15 && terrainGrid[c] < QUAY_Y + 0.15 && terrainGrid[d] < QUAY_Y + 0.15)
         continue;
-      terrainIdx.push(a, c, b, b, c, d);
+      terrainIdxBuf[tip++] = a;
+      terrainIdxBuf[tip++] = c;
+      terrainIdxBuf[tip++] = b;
+      terrainIdxBuf[tip++] = b;
+      terrainIdxBuf[tip++] = c;
+      terrainIdxBuf[tip++] = d;
     }
   }
+  const terrainIdx = terrainIdxBuf.subarray(0, tip);
   const terrainGeo = new THREE.BufferGeometry();
-  terrainGeo.setAttribute('position', new THREE.Float32BufferAttribute(terrainPos, 3));
-  terrainGeo.setAttribute('color', new THREE.Float32BufferAttribute(terrainCols, 3));
-  terrainGeo.setIndex(terrainIdx);
-  terrainGeo.computeVertexNormals();
+  terrainGeo.setAttribute('position', new THREE.BufferAttribute(terrainPos, 3));
+  terrainGeo.setAttribute('color', new THREE.BufferAttribute(terrainCols, 3));
+  terrainGeo.setIndex(new THREE.BufferAttribute(terrainIdx, 1));
+  terrainGeo.setAttribute('normal', new THREE.BufferAttribute(indexedVertexNormals(terrainPos, terrainIdx), 3));
   const terrainMesh = new THREE.Mesh(terrainGeo, new THREE.MeshLambertMaterial({ vertexColors: true }));
   terrainMesh.name = 'monaco_terrain';
   group.add(terrainMesh);
@@ -376,6 +626,7 @@ export function createMonacoTrack(): BahrainTrack {
   };
 
   // ---- MAIN TRACK RIBBONS, SIDEWALKS, RED/WHITE KERBS & STONE RETAINING SKIRTS
+  const hw550 = Float32Array.from({ length: f550.length }, (_, i) => hw(i / f550.length));
   const addRibbon = (
     name: string,
     mat: THREE.Material,
@@ -384,59 +635,78 @@ export function createMonacoTrack(): BahrainTrack {
     yL: (t: number) => number,
     yR = yL,
     skip?: (t: number) => boolean,
-    samples = 800,
+    frames: readonly TrackFrame[] = f550,
+    tMin?: number,
+    tMax?: number,
+    flatUpNormals = false,
+    skipUpCheck = false,
   ) => {
-    const frames = getFrames(samples);
     const mesh = new THREE.Mesh(
-      buildRibbonGeometry(curve, { samples, lengthM: length, uvLenM: 12, latLeft: left, latRight: right, yLeft: yL, yRight: yR, skip, frames }),
+      buildRibbonGeometry(curve, { samples: frames.length, lengthM: length, uvLenM: 12, latLeft: left, latRight: right, yLeft: yL, yRight: yR, skip, frames, tMin, tMax, flatUpNormals, skipUpCheck }),
       mat,
     );
     mesh.name = name;
     group.add(mesh);
   };
 
-  addRibbon('monaco_asphalt', asphaltMat, (t) => -hw(t), hw, () => 0.05, undefined, undefined, SAMPLES);
+  addRibbon('monaco_asphalt', asphaltMat, (t) => -hw(t), hw, () => 0.05, undefined, undefined, f1100);
   const inPitAccess = (t: number) => (t >= 0.95 && t <= 0.98) || (t >= 0.045 && t <= 0.072) || (t >= 0.108 && t <= 0.145);
+  const retainingDoubleMat = retainingMat.clone();
+  retainingDoubleMat.side = THREE.DoubleSide;
+  const hw550At = (t: number) => hw550[Math.floor(wrap(t) * hw550.length) % hw550.length];
   for (const side of [-1, 1] as const) {
     const skip = (t: number) => side === 1 && inPitAccess(t);
-    addRibbon('monaco_edge', edgeMat, (t) => side * hw(t) - 0.12, (t) => side * hw(t) + 0.12, () => 0.08, undefined, skip);
+    addRibbon('monaco_edge', edgeMat, (t) => side * hw550At(t) - 0.12, (t) => side * hw550At(t) + 0.12, () => 0.08, undefined, skip, f550, undefined, undefined, true, true);
     addRibbon(
       'monaco_kerb',
       kerbMat,
-      (t) => (side === 1 ? hw(t) + 0.14 : -hw(t) - MONACO_KERB_WIDTH),
-      (t) => (side === 1 ? hw(t) + MONACO_KERB_WIDTH : -hw(t) - 0.14),
+      (t) => (side === 1 ? hw550At(t) + 0.14 : -hw550At(t) - MONACO_KERB_WIDTH),
+      (t) => (side === 1 ? hw550At(t) + MONACO_KERB_WIDTH : -hw550At(t) - 0.14),
       () => 0.095,
       undefined,
-      (t) => skip(t) || Math.abs(profile.getCurvatureAt(t)) < 0.06,
+      (t) => skip(t) || Math.abs(profile.curvatureProfile[Math.floor(wrap(t) * 480) % 480]) < 0.06,
+      f550,
+      undefined,
+      undefined,
+      true,
+      true,
     );
     addRibbon(
       'monaco_apron',
       limestoneMat,
-      (t) => (side === 1 ? hw(t) : -hw(t) - APRON),
-      (t) => (side === 1 ? hw(t) + APRON : -hw(t)),
+      (t) => (side === 1 ? hw550At(t) : -hw550At(t) - APRON),
+      (t) => (side === 1 ? hw550At(t) + APRON : -hw550At(t)),
       () => 0.025,
+      undefined,
+      undefined,
+      f550,
+      undefined,
+      undefined,
+      true,
+      true,
     );
     // Solid limestone retaining walls supporting elevated Riviera streets down to quay level (zero floating sky-barriers!)
-    const f600 = getFrames(600);
-    const retainingDoubleMat = retainingMat.clone();
-    retainingDoubleMat.side = THREE.DoubleSide;
     addRibbon(
       'monaco_retaining',
       retainingDoubleMat,
-      (t) => (side === 1 ? hw(t) + APRON : -hw(t) - APRON - 0.5),
-      (t) => (side === 1 ? hw(t) + APRON + 0.5 : -hw(t) - APRON),
+      (t) => (side === 1 ? hw550At(t) + APRON : -hw550At(t) - APRON - 0.5),
+      (t) => (side === 1 ? hw550At(t) + APRON + 0.5 : -hw550At(t) - APRON),
       (t) => {
         if (side === 1) return 0;
-        const f = f600[Math.floor(wrap(t) * 600) % 600];
+        const f = f250[Math.floor(wrap(t) * f250.length) % f250.length];
         return Math.min(-1.8, QUAY_Y - 1.0 - f.pos.y);
       },
       (t) => {
         if (side === -1) return 0;
-        const f = f600[Math.floor(wrap(t) * 600) % 600];
+        const f = f250[Math.floor(wrap(t) * f250.length) % f250.length];
         return Math.min(-1.8, QUAY_Y - 1.0 - f.pos.y);
       },
       undefined,
-      600,
+      f250,
+      undefined,
+      undefined,
+      false,
+      true,
     );
   }
 
@@ -459,13 +729,39 @@ export function createMonacoTrack(): BahrainTrack {
         p.y = THREE.MathUtils.lerp(y0, y1, ds[i] / total);
       });
     }
+    {
+      // Both surveyed ways meet the centreline with a kink at each end: one round bend each, so the nose never jumps
+      const [bendIn, bendOut] = start === ENTRY_T ? PIT_ROAD_BENDS_M : PIT_EXIT_BENDS_M;
+      const raw = new THREE.CatmullRomCurve3(points.map((p) => p.clone()), false, 'centripetal');
+      const rawLen = raw.getLength();
+      const bend = (from: THREE.Vector3, dirA: THREE.Vector3, to: THREE.Vector3, dirB: THREE.Vector3) => {
+        const reach = from.distanceTo(to) * PIT_BEND_ROUNDING;
+        return new THREE.CubicBezierCurve3(
+          from,
+          dirA.multiplyScalar(reach).add(from),
+          dirB.multiplyScalar(-reach).add(to),
+          to,
+        ).getSpacedPoints(20);
+      };
+      const uIn = bendIn / rawLen;
+      const uOut = 1 - bendOut / rawLen;
+      const middle: THREE.Vector3[] = [];
+      const n = Math.ceil((rawLen * (uOut - uIn)) / 6);
+      for (let i = 1; i < n; i++) middle.push(raw.getPointAt(uIn + ((uOut - uIn) * i) / n));
+      const entry = bend(points[0].clone(), curve.getTangentAt(start), raw.getPointAt(uIn), raw.getTangentAt(uIn));
+      const last = points[points.length - 1].clone();
+      const rejoin = bend(raw.getPointAt(uOut), raw.getTangentAt(uOut), last, curve.getTangentAt(end));
+      points.splice(0, points.length, ...entry, ...middle, ...rejoin);
+    }
     const c = new THREE.CatmullRomCurve3(points, false, 'centripetal');
-    c.arcLengthDivisions = 400;
+    c.arcLengthDivisions = 200;
     c.updateArcLengths();
     return c;
   };
   const pit = path(MONACO_OSM.pit, ENTRY_T, PIT_REJOIN_T);
   const exit = path(MONACO_OSM.exit, PIT_EXIT_START_T, EXIT_T);
+  const frameRight = new THREE.Vector3();
+  const frameUp = new THREE.Vector3(0, 1, 0);
   const pitFrame = (t: number, point: THREE.Vector3, tangent: THREE.Vector3) => {
     const along = wrap(t - ENTRY_T);
     const first = wrap(PIT_REJOIN_T - ENTRY_T);
@@ -473,6 +769,10 @@ export function createMonacoTrack(): BahrainTrack {
       const u = along / first;
       pit.getPointAt(u, point);
       pit.getTangentAt(u, tangent);
+      // Use the spare harbour-side metre on the straight, tapering back at both joins.
+      const shift = PIT_FAST_SHIFT * THREE.MathUtils.smoothstep(along, 0, wrap(WALL_START_T - ENTRY_T))
+        * THREE.MathUtils.smoothstep(first - along, 0, PIT_REJOIN_T - WALL_END_T);
+      point.addScaledVector(frameRight.crossVectors(tangent, frameUp).normalize(), shift);
     } else if (t >= PIT_EXIT_START_T && t <= EXIT_T) {
       const u = (t - PIT_EXIT_START_T) / (EXIT_T - PIT_EXIT_START_T);
       exit.getPointAt(u, point);
@@ -483,40 +783,80 @@ export function createMonacoTrack(): BahrainTrack {
       if (t > PIT_REJOIN_T && t < PIT_EXIT_START_T) {
         const u = (t - PIT_REJOIN_T) / (PIT_EXIT_START_T - PIT_REJOIN_T);
         point.addScaledVector(
-          new THREE.Vector3().crossVectors(tangent, new THREE.Vector3(0, 1, 0)).normalize(),
+          frameRight.crossVectors(tangent, frameUp).normalize(),
           2 * Math.sin(Math.PI * u),
         );
       }
     }
   };
 
-  const pitRibbon = (c: THREE.CatmullRomCurve3, left: number, right: number, name: string, withSkirt = false) => {
-    const vertices: number[] = [];
-    const indices: number[] = [];
-    const uv: number[] = [];
-    const n = 220;
+  const pitRibbon = (
+    c: THREE.CatmullRomCurve3,
+    left: number,
+    right: number,
+    name: string,
+    withSkirt = false,
+  ): { xs: Float64Array; zs: Float64Array; count: number } => {
+    const n = withSkirt ? 60 : 140;
+    const count = n + 1;
+    const pos = new Float32Array(count * 6);
+    const uv = new Float32Array(count * 4);
+    const idx = new Uint16Array(n * 6);
+    const sxs = new Float64Array(count);
+    const sys = new Float64Array(count);
+    const szs = new Float64Array(count);
+    const rxs = new Float64Array(count);
+    const rzs = new Float64Array(count);
     const up = new THREE.Vector3(0, 1, 0);
+    const tmpP = new THREE.Vector3();
+    const tmpT = new THREE.Vector3();
+    let pp = 0;
+    let upIdx = 0;
+    let ip = 0;
     for (let i = 0; i <= n; i++) {
       const u = i / n;
-      const p = c.getPointAt(u);
-      const r = c.getTangentAt(u).cross(up).normalize();
+      const cu = c.getUtoTmapping(u, 0);
+      c.getPoint(cu, tmpP);
+      c.getTangent(cu, tmpT);
+      const rx = -tmpT.z;
+      const rz = tmpT.x;
+      const rl = 1 / (Math.hypot(rx, rz) || 1);
+      const rnx = rx * rl;
+      const rnz = rz * rl;
+      sxs[i] = tmpP.x;
+      sys[i] = tmpP.y;
+      szs[i] = tmpP.z;
+      rxs[i] = rnx;
+      rzs[i] = rnz;
       // Smoothly flush pit entry/exit joins into main asphalt so pit exit never juts up at Sainte Devote!
       const endFade = Math.min(u * 6, (1 - u) * 6, 1);
-      const yOff = withSkirt ? -0.025 + 0.055 * endFade : 0.015 + 0.025 * endFade;
-      for (const a of [left, right]) {
-        vertices.push(p.x + r.x * a, p.y + yOff, p.z + r.z * a);
-        uv.push(a / 10, i / 5);
-      }
+      const yOff = withSkirt ? -0.025 + 0.055 * endFade : 0.04;
+      pos[pp++] = tmpP.x + rnx * left;
+      pos[pp++] = tmpP.y + yOff;
+      pos[pp++] = tmpP.z + rnz * left;
+      uv[upIdx++] = left / 10;
+      uv[upIdx++] = i / 5;
+      pos[pp++] = tmpP.x + rnx * right;
+      pos[pp++] = tmpP.y + yOff;
+      pos[pp++] = tmpP.z + rnz * right;
+      uv[upIdx++] = right / 10;
+      uv[upIdx++] = i / 5;
       if (i < n) {
         const a = i * 2;
-        indices.push(a, a + 1, a + 3, a, a + 3, a + 2);
+        idx[ip++] = a;
+        idx[ip++] = a + 1;
+        idx[ip++] = a + 3;
+        idx[ip++] = a;
+        idx[ip++] = a + 3;
+        idx[ip++] = a + 2;
       }
     }
+    void up;
     const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
-    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-    g.setIndex(indices);
-    g.computeVertexNormals();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    g.setIndex(new THREE.BufferAttribute(idx, 1));
+    g.setAttribute('normal', new THREE.BufferAttribute(indexedVertexNormals(pos, idx), 3));
     const m = new THREE.Mesh(g, pitAsphaltMat);
     m.name = name;
     group.add(m);
@@ -524,88 +864,251 @@ export function createMonacoTrack(): BahrainTrack {
     if (withSkirt) {
       // Grounded stone retaining apron under pit exit ramp so it NEVER floats in mid-air at Sainte Devote!
       for (const sideEdge of [left, right]) {
-        const sv: number[] = [];
-        const si: number[] = [];
-        for (let i = 0; i <= 80; i++) {
-          const u = i / 80;
-          const p = c.getPointAt(u);
-          const r = c.getTangentAt(u).cross(up).normalize();
-          const ex = p.x + r.x * sideEdge;
-          const ez = p.z + r.z * sideEdge;
-          const hy = Math.min(p.y - 0.5, fastHillY(ex, ez) - 2.0);
-          sv.push(ex, p.y + 0.01, ez, ex, hy, ez);
-          if (i < 80) {
+        const sv = new Float32Array(count * 6);
+        const si = new Uint16Array(n * 6);
+        let sp = 0;
+        let sip = 0;
+        for (let i = 0; i <= n; i++) {
+          const ex = sxs[i] + rxs[i] * sideEdge;
+          const ez = szs[i] + rzs[i] * sideEdge;
+          const py = sys[i];
+          const hy = Math.min(py - 0.5, fastHillY(ex, ez) - 2.0);
+          sv[sp++] = ex;
+          sv[sp++] = py + 0.01;
+          sv[sp++] = ez;
+          sv[sp++] = ex;
+          sv[sp++] = hy;
+          sv[sp++] = ez;
+          if (i < n) {
             const a = i * 2;
-            if (sideEdge > 0) si.push(a, a + 1, a + 3, a, a + 3, a + 2);
-            else si.push(a, a + 3, a + 1, a, a + 2, a + 3);
+            if (sideEdge > 0) {
+              si[sip++] = a; si[sip++] = a + 1; si[sip++] = a + 3;
+              si[sip++] = a; si[sip++] = a + 3; si[sip++] = a + 2;
+            } else {
+              si[sip++] = a; si[sip++] = a + 3; si[sip++] = a + 1;
+              si[sip++] = a; si[sip++] = a + 2; si[sip++] = a + 3;
+            }
           }
         }
         const sg = new THREE.BufferGeometry();
-        sg.setAttribute('position', new THREE.Float32BufferAttribute(sv, 3));
-        sg.setIndex(si);
-        sg.computeVertexNormals();
+        sg.setAttribute('position', new THREE.BufferAttribute(sv, 3));
+        sg.setIndex(new THREE.BufferAttribute(si, 1));
+        sg.setAttribute('normal', new THREE.BufferAttribute(indexedVertexNormals(sv, si), 3));
         const sm = new THREE.Mesh(sg, retainingMat);
         sm.name = 'monaco_retaining';
         group.add(sm);
       }
     }
+    return { xs: sxs, zs: szs, count };
   };
-  pitRibbon(pit, -4.4, 3.0, 'monaco_pit_lane', false);
-  pitRibbon(exit, -1.9, 1.9, 'monaco_pit_lane', true);
+  // Keep the surveyed fast lane. Extend the working apron under the boxes and SC.
+  const pitPtsData = pitRibbon(pit, BOX - FAST - 1.4, 3.0, 'monaco_pit_lane', false);
+  const exitPtsData = pitRibbon(exit, -1.9, 1.9, 'monaco_pit_lane', true);
 
-  const pitSamples = [
-    ...Array.from({ length: 151 }, (_, i) => pit.getPointAt(i / 150)),
-    ...Array.from({ length: 41 }, (_, i) => exit.getPointAt(i / 40)),
-  ];
-  const pitClear = (x: number, z: number, margin: number) =>
-    pitSamples.every((p) => (x - p.x) ** 2 + (z - p.z) ** 2 >= (margin + 7) ** 2);
+  const pitN = pitPtsData.count + exitPtsData.count;
+  const pitX = new Float64Array(pitN);
+  const pitZ = new Float64Array(pitN);
+  pitX.set(pitPtsData.xs, 0);
+  pitZ.set(pitPtsData.zs, 0);
+  pitX.set(exitPtsData.xs, pitPtsData.count);
+  pitZ.set(exitPtsData.zs, pitPtsData.count);
+  let pitMinX = Infinity;
+  let pitMaxX = -Infinity;
+  let pitMinZ = Infinity;
+  let pitMaxZ = -Infinity;
+  for (let i = 0; i < pitN; i++) {
+    if (pitX[i] < pitMinX) pitMinX = pitX[i];
+    if (pitX[i] > pitMaxX) pitMaxX = pitX[i];
+    if (pitZ[i] < pitMinZ) pitMinZ = pitZ[i];
+    if (pitZ[i] > pitMaxZ) pitMaxZ = pitZ[i];
+  }
+  const pitClear = (x: number, z: number, margin: number) => {
+    const pad = margin + 7;
+    if (x < pitMinX - pad || x > pitMaxX + pad || z < pitMinZ - pad || z > pitMaxZ + pad) return true;
+    const min2 = pad * pad;
+    for (let i = 0; i < pitN; i++) {
+      const dx = x - pitX[i];
+      const dz = z - pitZ[i];
+      if (dx * dx + dz * dz < min2) return false;
+    }
+    return true;
+  };
 
   // ---- MULTI-TIER MONACO F1 PIT BUILDING & PADDOCK CLUB (OSM way 1029383901)
   const teamBoxes: Record<string, number> = {};
   for (let i = 0; i < DEFAULT_GARAGE_TEAMS.length; i++) {
-    teamBoxes[DEFAULT_GARAGE_TEAMS[i].code] = wrap(0.981 + i * 0.0056);
+    teamBoxes[DEFAULT_GARAGE_TEAMS[i].code] = wrap(FIRST_BOX_T + i * BOX_STEP_T);
   }
   // Ground garage tier (clean white plaster), panoramic glass Paddock Club level, crisp red ACM trim & sleek WHITE roof!
-  polygon('monaco_pit_building', MONACO_OSM.garage, 4.5, whiteMat, 4.2);
-  polygon('monaco_pit_building', MONACO_OSM.garage, 8.7, glassMat, 3.1);
-  polygon('monaco_pit_building_roof', MONACO_OSM.garage, 11.8, redMat, 0.45);
-  polygon('monaco_pit_building_roof', MONACO_OSM.garage, 12.25, whiteMat, 0.65);
+  // Ground tier: front edge set back behind the recessed garage bays, upper floors keep the full OSM outline
+  // (long outline edges are split first, or they would cut straight through the bays on the curved pit road)
+  const garageOutline = MONACO_OSM.garage.flatMap((p, i, all) => {
+    const q = all[(i + 1) % all.length];
+    const parts = Math.max(1, Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1]) / 6));
+    return Array.from({ length: parts }, (_, k) => [p[0] + ((q[0] - p[0]) * k) / parts, p[1] + ((q[1] - p[1]) * k) / parts]);
+  });
+  const garageBack = garageOutline.map((p) => {
+    const x = p[0] * 1.005;
+    const z = p[1] * 1.005;
+    let bestD2 = Infinity;
+    let bx = pitX[0];
+    let bz = pitZ[0];
+    for (let i = 0; i < pitN; i++) {
+      const dx = pitX[i] - x;
+      const dz = pitZ[i] - z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bx = pitX[i];
+        bz = pitZ[i];
+      }
+    }
+    const d = Math.sqrt(bestD2);
+    const want = GARAGE_FRONT + GARAGE_DEPTH + 0.1;
+    if (d >= want) return p;
+    const k = want / d;
+    return [(bx + (x - bx) * k) / 1.005, (bz + (z - bz) * k) / 1.005];
+  });
+  polygon('monaco_pit_building', garageBack, 4.5, whiteMat, GARAGE_WALL_H);
+  const garageUpperGeo = buildPrismGeometry(MONACO_OSM.garage, 1);
+  for (const [name, y, mat, h] of [
+    ['monaco_pit_building', 8.7, glassMat, 3.1],
+    ['monaco_pit_building_roof', 11.8, redMat, 0.45],
+    ['monaco_pit_building_roof', 12.25, whiteMat, 0.65],
+  ] as const) {
+    const m = new THREE.Mesh(garageUpperGeo, mat);
+    m.rotation.x = -Math.PI / 2;
+    m.position.y = y;
+    m.scale.z = h;
+    m.name = name;
+    group.add(m);
+  }
 
-  // 11 Illuminated Team Garage Bays & Overhead Signs along the harbor-facing pit wall of MONACO_OSM.garage!
+  // 11 recessed team garages (same builder and style as Monza / Miami), one bay per box along the curved pit road.
+  // Row frame: every bay sits on the pit route, +X toward the pit lane, so +Z runs against the driving direction.
   const pitPtTmp = new THREE.Vector3();
   const pitTanTmp = new THREE.Vector3();
+  const pitNegTanTmp = new THREE.Vector3();
+  const pitRightTmp = new THREE.Vector3();
   const upVec = new THREE.Vector3(0, 1, 0);
-  DEFAULT_GARAGE_TEAMS.forEach((tm) => {
-    const bt = teamBoxes[tm.code];
-    pitFrame(bt, pitPtTmp, pitTanTmp);
-    pitTanTmp.normalize();
-    const pitRight = new THREE.Vector3().crossVectors(pitTanTmp, upVec).normalize();
-    // Garages sit on LEFT (-pitRight) of the pit fast lane, flush on the East facade of monaco_pit_building
-    const gx = pitPtTmp.x - pitRight.x * 5.6;
-    const gz = pitPtTmp.z - pitRight.z * 5.6;
-    // Verify strictly clear of both pit fast/box corridor and main track!
-    if (clearance.clearanceAt(gx, gz) < 1.2) return;
-    if (pitSamples.some((p) => Math.hypot(p.x - gx, p.z - gz) < 4.0)) return;
-    const gBay = new THREE.Group();
-    gBay.name = 'monaco_pit_building';
-    gBay.position.set(gx, 4.5, gz);
-    gBay.rotation.y = Math.atan2(pitTanTmp.x, pitTanTmp.z);
-    // Local -X faces +pitRight (toward the pit lane & harbor!)
-    const opening = new THREE.Mesh(new THREE.BoxGeometry(0.45, 2.9, 9.2), darkMat);
-    opening.position.set(0, 1.45, 0);
-    opening.name = 'monaco_pit_building';
-    const colMat = new THREE.MeshBasicMaterial({ color: tm.color });
-    const topStrip = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.32, 9.8), colMat);
-    topStrip.position.set(-0.08, 3.05, 0);
-    topStrip.name = 'monaco_pit_building';
-    const signTex = makeTeamSignTexture(tm.code, tm.fullName, tm.color);
-    const sign = new THREE.Mesh(new THREE.PlaneGeometry(9.6, 1.75), new THREE.MeshBasicMaterial({ map: signTex }));
-    sign.rotation.y = -Math.PI / 2;
-    sign.position.set(-0.32, 4.1, 0);
-    sign.name = 'monaco_pit_building';
-    gBay.add(opening, topStrip, sign);
-    group.add(gBay);
+  const pitStepM = (pit.getLength() / wrap(PIT_REJOIN_T - ENTRY_T)) * BOX_STEP_T;
+  const garageRow = buildTeamGarageBays({
+    teams: DEFAULT_GARAGE_TEAMS,
+    bayZ: DEFAULT_GARAGE_TEAMS.map((_, i) => -i * pitStepM),
+    bayWidth: 14,
+    bayDepth: GARAGE_DEPTH,
+    bayHeight: 3.35,
+    wallHeight: GARAGE_WALL_H,
+    rowMinZ: -(DEFAULT_GARAGE_TEAMS.length - 0.5) * pitStepM,
+    rowMaxZ: pitStepM * 0.5,
+    boxLaneDistance: GARAGE_FRONT - (FAST - BOX),
+    gantryY: 3.2,
+    gantryReachM: 1.1,
+    bayFrame: (z, out) => {
+      pitFrame(wrap(FIRST_BOX_T - (z / pitStepM) * BOX_STEP_T), pitPtTmp, pitTanTmp);
+      pitTanTmp.y = 0;
+      pitTanTmp.normalize();
+      pitRightTmp.crossVectors(pitTanTmp, upVec).normalize();
+      pitNegTanTmp.copy(pitTanTmp).negate();
+      out.makeBasis(pitRightTmp, upVec, pitNegTanTmp);
+      pitPtTmp.addScaledVector(pitRightTmp, -GARAGE_FRONT);
+      return out.setPosition(pitPtTmp.x, 4.5, pitPtTmp.z);
+    },
+    stallSpanM: GARAGE_BAY_SPAN_M,
+    nameplateWidth: 14,
+    nameplateHeight: 0.74,
+    nameplateY: 3.78,
+    facadeColor: 0xe8ebef,
+    namePrefix: 'monaco_pit',
   });
+  group.add(garageRow);
+
+  // Concrete working apron between pit road and garage doors, and the pit wall on the harbour side
+  const samplePitStrip = (t0: number, t1: number, n = 64) => {
+    const span = wrap(t1 - t0);
+    const count = n + 1;
+    const xs = new Float64Array(count);
+    const ys = new Float64Array(count);
+    const zs = new Float64Array(count);
+    const rxs = new Float64Array(count);
+    const rzs = new Float64Array(count);
+    for (let i = 0; i <= n; i++) {
+      pitFrame(wrap(t0 + (span * i) / n), pitPtTmp, pitTanTmp);
+      const rx = -pitTanTmp.z;
+      const rz = pitTanTmp.x;
+      const inv = 1 / (Math.hypot(rx, rz) || 1);
+      xs[i] = pitPtTmp.x;
+      ys[i] = pitPtTmp.y;
+      zs[i] = pitPtTmp.z;
+      rxs[i] = rx * inv;
+      rzs[i] = rz * inv;
+    }
+    return { xs, ys, zs, rxs, rzs, n };
+  };
+  const buildPitStrip = (
+    name: string,
+    mat: THREE.Material,
+    sampled: ReturnType<typeof samplePitStrip>,
+    profile: readonly (readonly [number, number])[],
+  ) => {
+    const { xs, ys, zs, rxs, rzs, n } = sampled;
+    const m = profile.length;
+    const pos = new Float32Array((n + 1) * m * 3);
+    const idx = new Uint16Array(n * (m - 1) * 6);
+    let pp = 0;
+    let ip = 0;
+    for (let i = 0; i <= n; i++) {
+      const x = xs[i];
+      const y = ys[i];
+      const z = zs[i];
+      const rx = rxs[i];
+      const rz = rzs[i];
+      for (let k = 0; k < m; k++) {
+        const lat = profile[k][0];
+        const h = profile[k][1];
+        pos[pp++] = x + rx * lat;
+        pos[pp++] = y + h;
+        pos[pp++] = z + rz * lat;
+      }
+      if (i < n) {
+        for (let k = 0; k < m - 1; k++) {
+          const a = i * m + k;
+          idx[ip++] = a;
+          idx[ip++] = a + 1;
+          idx[ip++] = a + m + 1;
+          idx[ip++] = a;
+          idx[ip++] = a + m + 1;
+          idx[ip++] = a + m;
+        }
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setIndex(new THREE.BufferAttribute(idx, 1));
+    geo.setAttribute('normal', new THREE.BufferAttribute(indexedVertexNormals(pos, idx), 3));
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = name;
+    group.add(mesh);
+  };
+  const lastBoxT = FIRST_BOX_T + (DEFAULT_GARAGE_TEAMS.length - 1) * BOX_STEP_T;
+  buildPitStrip(
+    'monaco_pit_lane',
+    new THREE.MeshLambertMaterial({ color: 0x8b929b }),
+    samplePitStrip(FIRST_BOX_T - BOX_STEP_T * 0.5, wrap(lastBoxT + BOX_STEP_T * 0.5)),
+    [[-GARAGE_FRONT - 0.05, 0.03], [BOX - FAST - 1.3, 0.046]],
+  );
+  const pitWallMat = new THREE.MeshLambertMaterial({ color: 0xe5e8ec, side: THREE.DoubleSide });
+  const wallSamples = samplePitStrip(WALL_START_T, WALL_END_T);
+  buildPitStrip('monaco_pit_wall', pitWallMat, wallSamples, [
+    [PIT_WALL_REL - 0.2, -0.3],
+    [PIT_WALL_REL - 0.2, 1.0],
+    [PIT_WALL_REL + 0.2, 1.0],
+    [PIT_WALL_REL + 0.2, -0.3],
+  ]);
+  buildPitStrip('monaco_pit_wall', redMat, wallSamples, [
+    [PIT_WALL_REL - 0.24, 1.02],
+    [PIT_WALL_REL + 0.24, 1.02],
+  ]);
 
   // ---- START/FINISH LINE, 22 GRID BOXES & GROUNDED MONACO ACM START GANTRY
   const sf = sampleTrackFrame(curve, SF_T);
@@ -640,12 +1143,16 @@ export function createMonacoTrack(): BahrainTrack {
   gantry.rotation.y = sfYaw;
   gantry.name = 'monaco_start_gantry';
   const gHalfSpan = hw(SF_T) + MONACO_KERB_WIDTH + 1.45;
-  const gBeam = new THREE.Mesh(new THREE.BoxGeometry(gHalfSpan * 2 + 1.2, 1.35, 1.6), darkMat);
-  gBeam.position.y = 7.2;
-  const gTopRed = new THREE.Mesh(new THREE.BoxGeometry(gHalfSpan * 2 + 1.4, 0.3, 1.75), redMat);
-  gTopRed.position.y = 7.98;
-  const gBotWhite = new THREE.Mesh(new THREE.BoxGeometry(gHalfSpan * 2 + 1.4, 0.2, 1.7), whiteMat);
-  gBotWhite.position.y = 6.48;
+  // The pit road joins right beside the start line: the right leg stands beyond it and the beam spans both roads
+  const gPostRightLat = 11.2;
+  const gSpan = gHalfSpan + 0.6 + gPostRightLat + 0.6;
+  const gMidX = (gHalfSpan + 0.6 - gPostRightLat - 0.6) * 0.5;
+  const gBeam = new THREE.Mesh(new THREE.BoxGeometry(gSpan, 1.35, 1.6), darkMat);
+  gBeam.position.set(gMidX, 7.2, 0);
+  const gTopRed = new THREE.Mesh(new THREE.BoxGeometry(gSpan + 0.2, 0.3, 1.75), redMat);
+  gTopRed.position.set(gMidX, 7.98, 0);
+  const gBotWhite = new THREE.Mesh(new THREE.BoxGeometry(gSpan + 0.2, 0.2, 1.7), whiteMat);
+  gBotWhite.position.set(gMidX, 6.48, 0);
   const gBannerTex = makeBannerTexture('MONACO GP · MONTE CARLO', '#d11f2a', '#ffffff', '#f8fafc');
   const gSignF = new THREE.Mesh(new THREE.PlaneGeometry(11.8, 1.45), new THREE.MeshBasicMaterial({ map: gBannerTex }));
   gSignF.position.set(0, 7.2, 0.86);
@@ -655,7 +1162,7 @@ export function createMonacoTrack(): BahrainTrack {
   const gPostL = new THREE.Mesh(new THREE.BoxGeometry(0.75, 8.2, 0.9), steelMat);
   gPostL.position.set(gHalfSpan + 0.3, 4.1, 0);
   const gPostR = new THREE.Mesh(new THREE.BoxGeometry(0.75, 8.2, 0.9), steelMat);
-  gPostR.position.set(-(gHalfSpan + 0.3), 4.1, 0);
+  gPostR.position.set(-gPostRightLat, 4.1, 0);
   gantry.add(gBeam, gTopRed, gBotWhite, gSignF, gSignB, gPostL, gPostR);
   for (let i = 0; i < 5; i++) {
     const mat = new THREE.MeshBasicMaterial({ color: 0x252b32 });
@@ -672,13 +1179,13 @@ export function createMonacoTrack(): BahrainTrack {
   const skipTunnel = (t: number) => t < 0.492 || t > 0.625;
   const tunnelMat = new THREE.MeshLambertMaterial({ color: 0xc8c2b6, side: THREE.DoubleSide });
   const tunnelRoofTopMat = new THREE.MeshLambertMaterial({ color: 0xd8d2c6 });
-  addRibbon('monaco_tunnel_roof', tunnelMat, (t) => -hw(t) - 1.2, (t) => hw(t) + 1.2, () => 6.0, undefined, skipTunnel, 500);
+  addRibbon('monaco_tunnel_roof', tunnelMat, (t) => -hw(t) - 1.2, (t) => hw(t) + 1.2, () => 6.0, undefined, skipTunnel, f550, 0.49, 0.63);
   // Thick architectural terrace deck on top of tunnel (supports gardens/apartments above Louis II Tunnel)
-  addRibbon('monaco_tunnel_roof', tunnelRoofTopMat, (t) => -hw(t) - 2.6, (t) => hw(t) + 2.6, () => 7.4, undefined, skipTunnel, 400);
+  addRibbon('monaco_tunnel_roof', tunnelRoofTopMat, (t) => -hw(t) - 2.6, (t) => hw(t) + 2.6, () => 7.4, undefined, skipTunnel, f550, 0.49, 0.63);
   // Solid hillside inner wall (LEFT = -1) & sea-side gallery parapet + arched colonnade (RIGHT = +1)
-  addRibbon('monaco_tunnel_wall', tunnelMat, (t) => -(hw(t) + 1.15), (t) => -(hw(t) + 1.25), () => 0.0, () => 7.4, skipTunnel, 500);
-  addRibbon('monaco_tunnel_wall', tunnelMat, (t) => hw(t) + 1.1, (t) => hw(t) + 1.25, () => 0.0, () => 2.2, skipTunnel, 400);
-  addRibbon('monaco_tunnel_wall', tunnelMat, (t) => hw(t) + 1.1, (t) => hw(t) + 1.25, () => 5.6, () => 7.4, skipTunnel, 400);
+  addRibbon('monaco_tunnel_wall', tunnelMat, (t) => -(hw(t) + 1.15), (t) => -(hw(t) + 1.25), () => 0.0, () => 7.4, skipTunnel, f550, 0.49, 0.63);
+  addRibbon('monaco_tunnel_wall', tunnelMat, (t) => hw(t) + 1.1, (t) => hw(t) + 1.25, () => 0.0, () => 2.2, skipTunnel, f550, 0.49, 0.63);
+  addRibbon('monaco_tunnel_wall', tunnelMat, (t) => hw(t) + 1.1, (t) => hw(t) + 1.25, () => 5.6, () => 7.4, skipTunnel, f550, 0.49, 0.63);
   // Sea-side structural colonnade pillars along Louis II Tunnel (creates real sunlit window bays!)
   const pillarCount = 34;
   const tunPillars = new THREE.InstancedMesh(new THREE.BoxGeometry(0.9, 6.4, 1.3), limestoneMat, pillarCount);
@@ -738,16 +1245,19 @@ export function createMonacoTrack(): BahrainTrack {
   group.add(tunnelLights);
 
   // ---- CONTINUOUS MONACO ARMCO BARRIERS WITH RED & WHITE ACM TOP TRIM (Zero obstructions!)
-  const barSteps = 540;
-  const barBaseGeo = new THREE.BoxGeometry(0.36, 0.96, 6.2);
-  const barCapGeo = new THREE.BoxGeometry(0.40, 0.24, 6.2);
+  const barSteps = f550.length;
+  const barBaseGeo = new THREE.BoxGeometry(0.36, 0.96, 8.5);
+  const barCapGeo = new THREE.BoxGeometry(0.40, 0.24, 8.5);
   const barArmco = new THREE.InstancedMesh(barBaseGeo, armcoMat, barSteps * 2);
   const barRed = new THREE.InstancedMesh(barCapGeo, redMat, barSteps);
   const barWhite = new THREE.InstancedMesh(barCapGeo, whiteMat, barSteps);
+  const armArr = barArmco.instanceMatrix.array as Float32Array;
+  const redArr = barRed.instanceMatrix.array as Float32Array;
+  const whtArr = barWhite.instanceMatrix.array as Float32Array;
   let armCount = 0;
   let bRedCount = 0;
   let bWhiteCount = 0;
-  const framesBar = getFrames(barSteps);
+  const framesBar = f550;
   for (let i = 0; i < barSteps; i++) {
     const t = i / barSteps;
     if (t >= 0.490 && t <= 0.627) continue; // Tunnel has its own walls
@@ -755,30 +1265,21 @@ export function createMonacoTrack(): BahrainTrack {
     const ang = Math.atan2(f.tan.x, f.tan.z);
     for (const side of [-1, 1] as const) {
       if (side === 1 && inPitAccess(t)) continue;
-      const lat = side * (hw(t) + MONACO_KERB_WIDTH + 0.72);
+      const lat = side * (hw550[i] + MONACO_KERB_WIDTH + 0.72);
       const bx = f.pos.x + f.right.x * lat;
       const bz = f.pos.z + f.right.z * lat;
       if (
         !pitClear(bx, bz, 0.4) ||
-        Math.min(
-          clearance.clearanceAt(bx + f.tan.x * 3.2, bz + f.tan.z * 3.2),
-          clearance.clearanceAt(bx - f.tan.x * 3.2, bz - f.tan.z * 3.2),
-          clearance.clearanceAt(bx, bz),
-        ) < 0.65
+        clearance.clearanceAt(bx, bz) < 0.65 ||
+        clearance.clearanceAt(bx + f.tan.x * 4.25, bz + f.tan.z * 4.25) < 0.65 ||
+        clearance.clearanceAt(bx - f.tan.x * 4.25, bz - f.tan.z * 4.25) < 0.65
       )
         continue;
-      dummy.position.set(bx, f.pos.y + 0.48, bz);
-      dummy.rotation.set(0, ang, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      barArmco.setMatrixAt(armCount++, dummy.matrix);
-
-      dummy.position.set(bx, f.pos.y + 1.06, bz);
-      dummy.updateMatrix();
+      setInstY(armArr, armCount++, bx, f.pos.y + 0.48, bz, ang);
       if ((i + (side > 0 ? 1 : 0)) % 2 === 0) {
-        if (bRedCount < barSteps) barRed.setMatrixAt(bRedCount++, dummy.matrix);
+        if (bRedCount < barSteps) setInstY(redArr, bRedCount++, bx, f.pos.y + 1.06, bz, ang);
       } else {
-        if (bWhiteCount < barSteps) barWhite.setMatrixAt(bWhiteCount++, dummy.matrix);
+        if (bWhiteCount < barSteps) setInstY(whtArr, bWhiteCount++, bx, f.pos.y + 1.06, bz, ang);
       }
     }
   }
@@ -846,20 +1347,24 @@ export function createMonacoTrack(): BahrainTrack {
     const pediment = new THREE.Mesh(new THREE.BoxGeometry(17.2, 2.2, 24.2), creamMat);
     pediment.position.y = 18.2;
     // Iconic twin oxidized green-copper Beaux-Arts domes!
+    const drumGeo = new THREE.CylinderGeometry(4.6, 5.0, 4.5, 12);
+    const domeGeo = new THREE.SphereGeometry(4.8, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55);
+    const finialGeo = new THREE.CylinderGeometry(0.18, 0.35, 3.2, 6);
     for (const dx of [-13.5, 13.5]) {
-      const drum = new THREE.Mesh(new THREE.CylinderGeometry(4.6, 5.0, 4.5, 12), creamMat);
+      const drum = new THREE.Mesh(drumGeo, creamMat);
       drum.position.set(dx, 15.5, 2.5);
-      const dome = new THREE.Mesh(new THREE.SphereGeometry(4.8, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55), verdigrisDomeMat);
+      const dome = new THREE.Mesh(domeGeo, verdigrisDomeMat);
       dome.position.set(dx, 17.6, 2.5);
-      const finial = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.35, 3.2, 6), verdigrisDomeMat);
+      const finial = new THREE.Mesh(finialGeo, verdigrisDomeMat);
       finial.position.set(dx, 23.0, 2.5);
       cas.add(drum, dome, finial);
     }
     // Grand entrance portico columns & golden lit arch windows facing Casino Square (+Z local)
     const portico = new THREE.Mesh(new THREE.BoxGeometry(14, 1.2, 5.2), whiteMat);
     portico.position.set(0, 6.2, 13.0);
+    const colGeo = new THREE.CylinderGeometry(0.42, 0.48, 6.2, 8);
     for (let k = -2; k <= 2; k++) {
-      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.48, 6.2, 8), whiteMat);
+      const col = new THREE.Mesh(colGeo, whiteMat);
       col.position.set(k * 2.8, 3.1, 14.8);
       cas.add(col);
     }
@@ -988,7 +1493,9 @@ export function createMonacoTrack(): BahrainTrack {
     maxBldgs,
   );
   let bc = 0;
+  const bldgArr = buildings.instanceMatrix.array as Float32Array;
   const rivieraTints = [0xf7eedc, 0xf2dac2, 0xfaf4e8, 0xe8d5c0, 0xefd0b8, 0xe2e8ee];
+  const rivieraCols = rivieraTints.map((c) => new THREE.Color(c));
   for (const [rx, rz, w, d, h] of MONACO_OSM.buildings) {
     const x = rx * 1.005;
     const z = rz * 1.005;
@@ -996,12 +1503,8 @@ export function createMonacoTrack(): BahrainTrack {
     if (!onLand(x, z) || !pitClear(x, z, radius) || clearance.clearanceAt(x, z) < radius + 2.2) continue;
     const y = fastHillY(x, z) - 2.0;
     const bh = h + 2.0;
-    dummy.position.set(x, y + bh * 0.5, z);
-    dummy.rotation.set(0, 0, 0);
-    dummy.scale.set(w, bh, d);
-    dummy.updateMatrix();
-    buildings.setMatrixAt(bc, dummy.matrix);
-    buildings.setColorAt(bc, new THREE.Color(rivieraTints[bc % rivieraTints.length]));
+    setInstY(bldgArr, bc, x, y + bh * 0.5, z, 0, w, bh, d);
+    buildings.setColorAt(bc, rivieraCols[bc % rivieraCols.length]);
     bc++;
   }
   buildings.count = bc;
@@ -1027,15 +1530,13 @@ export function createMonacoTrack(): BahrainTrack {
     highRiseSpecs.length,
   );
   let tc = 0;
+  const twrArr = towers.instanceMatrix.array as Float32Array;
+  const towerCols = [new THREE.Color(0xeef4f8), new THREE.Color(0xf4ece0)];
   for (const [tx, tz, tw, td, th] of highRiseSpecs) {
     if (!onLand(tx, tz) || clearance.clearanceAt(tx, tz) < 35) continue;
     const ty = fastHillY(tx, tz) - 4.0;
-    dummy.position.set(tx, ty + th * 0.5, tz);
-    dummy.rotation.set(0, 0.25, 0);
-    dummy.scale.set(tw, th, td);
-    dummy.updateMatrix();
-    towers.setMatrixAt(tc, dummy.matrix);
-    towers.setColorAt(tc, new THREE.Color(tc % 2 === 0 ? 0xeef4f8 : 0xf4ece0));
+    setInstY(twrArr, tc, tx, ty + th * 0.5, tz, 0.25, tw, th, td);
+    towers.setColorAt(tc, towerCols[tc & 1]);
     tc++;
   }
   towers.count = tc;
@@ -1094,31 +1595,18 @@ export function createMonacoTrack(): BahrainTrack {
   const yGlass = new THREE.InstancedMesh(glassStripGeo, darkMat, validYachts.length);
   const yDecks = new THREE.InstancedMesh(deckGeo, teakMat, validYachts.length);
 
+  const yhArr = yHulls.instanceMatrix.array as Float32Array;
+  const ycArr = yCabins.instanceMatrix.array as Float32Array;
+  const ygArr = yGlass.instanceMatrix.array as Float32Array;
+  const ydArr = yDecks.instanceMatrix.array as Float32Array;
   validYachts.forEach((yt, idx) => {
     const sy = GROUND_Y + 0.1;
-    dummy.position.set(yt.x, sy, yt.z);
-    dummy.rotation.set(0, yt.yaw, 0);
-    dummy.scale.set(yt.beam, yt.h * 0.52, yt.len);
-    dummy.updateMatrix();
-    yHulls.setMatrixAt(idx, dummy.matrix);
-
+    setInstY(yhArr, idx, yt.x, sy, yt.z, yt.yaw, yt.beam, yt.h * 0.52, yt.len);
     const sinY = Math.sin(yt.yaw);
     const cosY = Math.cos(yt.yaw);
-    // Superstructure slightly forward of stern
-    dummy.position.set(yt.x + sinY * yt.len * 0.04, sy + yt.h * 0.78, yt.z + cosY * yt.len * 0.04);
-    dummy.scale.set(yt.beam, yt.h * 0.68, yt.len);
-    dummy.updateMatrix();
-    yCabins.setMatrixAt(idx, dummy.matrix);
-
-    dummy.position.set(yt.x + sinY * yt.len * 0.06, sy + yt.h * 0.84, yt.z + cosY * yt.len * 0.06);
-    dummy.updateMatrix();
-    yGlass.setMatrixAt(idx, dummy.matrix);
-
-    // Warm teak aft deck
-    dummy.position.set(yt.x - sinY * yt.len * 0.28, sy + yt.h * 0.54, yt.z - cosY * yt.len * 0.28);
-    dummy.scale.set(yt.beam, 1.0, yt.len);
-    dummy.updateMatrix();
-    yDecks.setMatrixAt(idx, dummy.matrix);
+    setInstY(ycArr, idx, yt.x + sinY * yt.len * 0.04, sy + yt.h * 0.78, yt.z + cosY * yt.len * 0.04, yt.yaw, yt.beam, yt.h * 0.68, yt.len);
+    setInstY(ygArr, idx, yt.x + sinY * yt.len * 0.06, sy + yt.h * 0.84, yt.z + cosY * yt.len * 0.06, yt.yaw, yt.beam, yt.h * 0.68, yt.len);
+    setInstY(ydArr, idx, yt.x - sinY * yt.len * 0.28, sy + yt.h * 0.54, yt.z - cosY * yt.len * 0.28, yt.yaw, yt.beam, 1.0, yt.len);
   });
   yHulls.name = 'monaco_yachts';
   yCabins.name = 'monaco_yachts_cabins';
@@ -1143,12 +1631,16 @@ export function createMonacoTrack(): BahrainTrack {
   let palmCount = 0;
   let pineCount = 0;
 
+  const ptArr = palmTrunks.instanceMatrix.array as Float32Array;
+  const plArr = palmLeaves.instanceMatrix.array as Float32Array;
+  const pnArr = pineCanopies.instanceMatrix.array as Float32Array;
   // Curated Date Palms lining Casino Square, Jardins du Casino, Boulingrins & Port Hercule promenade!
+  let rng = 0x51a7c3d1;
   for (let seed = 11; (palmCount < maxPalms || pineCount < maxPines) && seed < 14000; seed++) {
-    const rx = Math.sin(seed * 37.913) * 43758.5453;
-    const rz = Math.sin(seed * 19.477) * 19341.1234;
-    const u = rx - Math.floor(rx);
-    const v = rz - Math.floor(rz);
+    rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
+    const u = rng / 4294967296;
+    rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
+    const v = rng / 4294967296;
     const x = -880 + u * 1680;
     const z = -920 + v * 1720;
     if (!onLand(x, z)) continue;
@@ -1169,21 +1661,11 @@ export function createMonacoTrack(): BahrainTrack {
     const sc = 0.85 + ((seed * 17) % 8) * 0.08;
     // Palms near the coast, Casino Square & lower Monte Carlo; cypresses & pines across the Riviera hillsides!
     if (ty < 56 && palmCount < maxPalms && seed % 3 === 0) {
-      dummy.position.set(x, ty + 3.2 * sc, z);
-      dummy.rotation.set(0, seed * 0.6, 0);
-      dummy.scale.set(sc, sc, sc);
-      dummy.updateMatrix();
-      palmTrunks.setMatrixAt(palmCount, dummy.matrix);
-      dummy.position.set(x, ty + 6.4 * sc, z);
-      dummy.updateMatrix();
-      palmLeaves.setMatrixAt(palmCount, dummy.matrix);
+      setInstY(ptArr, palmCount, x, ty + 3.2 * sc, z, seed * 0.6, sc, sc, sc);
+      setInstY(plArr, palmCount, x, ty + 6.4 * sc, z, seed * 0.6, sc, sc, sc);
       palmCount++;
     } else if (pineCount < maxPines) {
-      dummy.position.set(x, ty + 4.0 * sc, z);
-      dummy.rotation.set(0, seed * 0.4, 0);
-      dummy.scale.set(sc * 1.15, sc * 1.1, sc * 1.15);
-      dummy.updateMatrix();
-      pineCanopies.setMatrixAt(pineCount, dummy.matrix);
+      setInstY(pnArr, pineCount, x, ty + 4.0 * sc, z, seed * 0.4, sc * 1.15, sc * 1.1, sc * 1.15);
       pineCount++;
     }
   }
@@ -1247,6 +1729,13 @@ export function createMonacoTrack(): BahrainTrack {
       exitT: EXIT_T,
       fastLaneOffset: FAST,
       boxLaneOffset: BOX,
+      scParkT: 0.056,
+      scParkLane: BOX,
+      speedLimitStartT: 0.96449,
+      speedLimitEndT: 0.08914,
+      // Stall centre 3.45 m behind the garage doors, like the recessed bays on standard pits
+      garageBayOffset: FAST - GARAGE_FRONT - 3.45,
+      garageBaySpanM: GARAGE_BAY_SPAN_M,
       teamBoxes,
       teamColors: { ...DEFAULT_TEAM_COLORS },
       samplePitFrame: pitFrame,

@@ -7,7 +7,7 @@
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
     <meta name="theme-color" content="#0b0e14" />
-    <title>F1 Manager Mobile 3D — Bahrain 2026</title>
+    <title>F1 Manager Mobile 3D</title>
   </head>
   <body>
     <div id="app-shell">
@@ -17,7 +17,7 @@
           <div class="hub-title-group">
             <div class="hub-title-row">
               <h1 id="hub-page-title">Home</h1>
-              <button class="hub-help-pill" id="hub-help-btn" type="button"><b>H</b> Help</button>
+              <button class="hub-help-pill" id="hub-help-btn" type="button"><b>H</b> Panduan</button>
             </div>
             <p id="hub-page-sub">Your team principal dashboard.</p>
           </div>
@@ -35,7 +35,7 @@
 
         <footer class="hub-bottom-wrap">
           <div class="hub-status-strip">
-            <span class="hs-item" id="hub-stat-race">🏁 BAHRAIN GRAND PRIX in 11 days</span>
+            <span class="hs-item" id="hub-stat-race">🏁 RACE WEEKEND</span>
             <span class="hs-item" id="hub-stat-money">💰 $42,598,313</span>
             <span class="hs-item" id="hub-stat-date">📅 7 Mar, 2026</span>
           </div>
@@ -75,10 +75,10 @@
         <div class="timed-session-bar hidden" id="timed-session-bar">
           <span class="tsb-tag" id="tsb-tag">FP1</span>
           <strong class="tsb-clock" id="tsb-clock">30:00</strong>
-          <button class="tsb-btn cyan" id="tsb-ver-btn" type="button">SEND VER</button>
-          <button class="tsb-btn cyan" id="tsb-nor-btn" type="button">SEND NOR</button>
-          <button class="tsb-btn" id="tsb-setup-btn" type="button">⚙ Setup</button>
-          <button class="tsb-btn amber" id="tsb-sim-btn" type="button">⏩ Sim Session</button>
+          <button class="tsb-btn tsb-car-btn cyan" id="tsb-ver-btn" type="button" data-phase="GARAGE"><span class="tsb-code">VER</span><span class="tsb-st">IN GARAGE</span><span class="tsb-act">OUT</span></button>
+          <button class="tsb-btn tsb-car-btn cyan" id="tsb-nor-btn" type="button" data-phase="GARAGE"><span class="tsb-code">NOR</span><span class="tsb-st">IN GARAGE</span><span class="tsb-act">OUT</span></button>
+          <button class="tsb-btn tsb-setup-btn" id="tsb-setup-btn" type="button"><span class="tsb-ico" aria-hidden="true">⚙</span><span class="tsb-lbl">Setup</span><b class="tsb-pct">0%</b></button>
+          <button class="tsb-btn amber tsb-sim-btn" id="tsb-sim-btn" type="button">⏩ Sim<span class="tsb-sim-full"> Session</span></button>
         </div>
 
         <!-- Race Control Incident Toast -->
@@ -164,7 +164,7 @@
           </div>
         </div>
 
-        <!-- TOP-RIGHT: Quick Menu Icons + Weather/Track Card + Bahrain Minimap -->
+        <!-- TOP-RIGHT: Quick Menu Icons + Weather/Track Card + Minimap -->
         <aside class="hud-top-right">
           <div class="top-icon-bar">
             <button class="top-icon-btn" id="hud-menu-btn" type="button" title="Race menu" aria-haspopup="true" aria-expanded="false" aria-controls="hud-menu-panel">☰</button>
@@ -202,7 +202,7 @@
           </div>
 
           <div class="race-view-card">
-            <div class="rv-row"><span>BAHRAIN</span><span class="rv-val" id="rv-weather">CLEAR</span></div>
+            <div class="rv-row"><span id="rv-circuit">—</span><span class="rv-val" id="rv-weather">CLEAR</span></div>
             <div class="rv-row"><span>AIR / TRK</span><span class="rv-val" id="rv-temps">25° / 39°</span></div>
             <div class="rv-row"><span>WIND</span><span class="rv-val" id="rv-wind">19 km/h</span></div>
             <div class="rv-row"><span>GRIP</span><span class="rv-green" id="rv-grip">NORMAL</span></div>
@@ -210,7 +210,7 @@
 
           <!-- 07-minimap: tap/click (or Enter/Space) toggles compact ↔ expanded; the scene draws
                the real circuit geometry, full grid, camera focus, both player cars and SC. -->
-          <canvas id="minimap-canvas" width="90" height="68" role="button" tabindex="0" aria-label="Perbesar peta lintasan" aria-expanded="false" title="Bahrain GP Map · tap to expand"></canvas>
+          <canvas id="minimap-canvas" width="90" height="68" role="button" tabindex="0" aria-label="Perbesar peta lintasan" aria-expanded="false" title="Map · tap to expand"></canvas>
         </aside>
 
         <!-- BOTTOM-CENTER: Compact Transport (Pause + 1x/2x/4x/15x/30x) + Camera & Zoom -->
@@ -617,16 +617,16 @@
 
         <!-- Overlay Drawer for 2026 Car Livery/Sponsors & Team HQ -->
         <!-- FULL-SCREEN 6-MONITOR PITWALL ENGINEERING BAY (Pure Data Room, No 3D Overlay) -->
-        <section class="paddock-overlay hidden" id="paddock-overlay" aria-label="Pitwall Engineering Monitors">
+        <section class="paddock-overlay hidden" id="paddock-overlay" data-pw-view="all" aria-label="Pitwall Engineering Monitors">
           <header class="pw-os-bar">
             <div class="pad-title-wrap">
               <span class="pad-dot"></span>
-              <span class="pad-title">PITWALL BAY // BAHRAIN GP</span>
+              <span class="pad-title">PITWALL BAY</span>
               <span class="pad-drv-badge" id="pad-drv-badge">VER · APX</span>
-              <span class="pw-cam-osd" id="pad-cam-osd">LAP 1/57 · GREEN</span>
+              <span class="pw-cam-osd" id="pad-cam-osd" data-flag="GREEN">LAP 1/57 · GREEN</span>
             </div>
             <div class="pw-spd-strip" aria-label="Pitwall Simulation Speed">
-              <button class="pw-spd-btn" data-spd="0" type="button">||</button>
+              <button class="pw-spd-btn" data-spd="0" type="button" aria-label="Pause">||</button>
               <button class="pw-spd-btn active" data-spd="1" type="button">1x</button>
               <button class="pw-spd-btn" data-spd="2" type="button">2x</button>
               <button class="pw-spd-btn" data-spd="4" type="button">4x</button>
@@ -636,13 +636,20 @@
             <div class="pad-actions">
               <button class="pad-drv-btn active" id="pad-drv-0" type="button">VER #1</button>
               <button class="pad-drv-btn" id="pad-drv-1" type="button">NOR #4</button>
-              <button class="pw-exit-btn" id="pad-close-btn" type="button">← TRACK VIEW</button>
+              <button class="pw-exit-btn" id="pad-close-btn" type="button">← TRACK<span class="pw-exit-full"> VIEW</span></button>
             </div>
           </header>
 
+          <nav class="pw-view-tabs" id="pad-view-tabs" role="tablist" aria-label="Pitwall Monitor Groups">
+            <button class="pw-view-tab" data-pw-view="timing" type="button" role="tab" aria-selected="false">TIMING · RADAR</button>
+            <button class="pw-view-tab" data-pw-view="tel" type="button" role="tab" aria-selected="false">TELEMETRY · CAR</button>
+            <button class="pw-view-tab" data-pw-view="strat" type="button" role="tab" aria-selected="false">WEATHER · STRATEGY</button>
+            <button class="pw-view-tab active" data-pw-view="all" type="button" role="tab" aria-selected="true">ALL 6</button>
+          </nav>
+
           <div class="pw-mon-grid">
             <!-- MON-01: FIA LIVE TIMING TOWER -->
-            <div class="pw-mon">
+            <div class="pw-mon" data-mon="1" data-group="timing">
               <div class="pw-mon-h"><span>MON-01 // FIA TIMING TOWER</span><i class="led">LIVE</i></div>
               <div class="pw-timing-head">
                 <span>P</span><span>+/-</span><span>DRV</span><span>GAP</span><span>INT</span><span>LAST</span><span>TYRE</span><span>ST</span>
@@ -650,8 +657,8 @@
               <div class="pw-timing-body" id="pad-timing-rows"></div>
             </div>
 
-            <!-- MON-02: BAHRAIN TRACK RADAR & PIT REJOIN -->
-            <div class="pw-mon">
+            <!-- MON-02: TRACK RADAR & PIT REJOIN -->
+            <div class="pw-mon" data-mon="2" data-group="timing">
               <div class="pw-mon-h"><span>MON-02 // TRACK RADAR &amp; PIT WINDOW</span><span id="pad-radar-sub">S1·S2·S3</span></div>
               <canvas id="pad-radar-canvas" width="320" height="205"></canvas>
               <div class="pw-radar-foot">
@@ -663,7 +670,7 @@
             </div>
 
             <!-- MON-03: ATLAS TELEMETRY OSCILLOSCOPE -->
-            <div class="pw-mon">
+            <div class="pw-mon" data-mon="3" data-group="tel">
               <div class="pw-mon-h">
                 <span>MON-03 // ATLAS TELEMETRY TRACE</span>
                 <span class="pw-trace-legend">
@@ -685,8 +692,8 @@
             </div>
 
             <!-- MON-04: TYRE THERMODYNAMICS + 2D CAR CONDITION SCHEMATIC -->
-            <div class="pw-mon">
-              <div class="pw-mon-h"><span>MON-04 // TYRES &amp; 2D CAR HEALTH</span><span class="pad-cmpd" id="pad-cmpd">MEDIUM</span></div>
+            <div class="pw-mon" data-mon="4" data-group="tel">
+              <div class="pw-mon-h"><span>MON-04 // TYRES &amp; 2D CAR HEALTH</span><span class="pad-cmpd" id="pad-cmpd" data-cmpd="M">MEDIUM</span></div>
               <div class="pw-mon4-split">
                 <div class="pw-mon4-tyres">
                   <div class="pad-tyre-map">
@@ -735,14 +742,19 @@
                     <rect id="svg-rw" class="dmg-ok" x="28" y="142" width="44" height="12" rx="2" />
                   </svg>
                   <div class="pw-dmg-stat dmg-ok" id="pad-dmg-status">ALL OK 100%</div>
+                  <div class="pw-dmg-chips">
+                    <span class="dmg-ok" id="pad-dmg-fw">FW 100%</span>
+                    <span class="dmg-ok" id="pad-dmg-flr">FLR 100%</span>
+                    <span class="dmg-ok" id="pad-dmg-pu">PU 100%</span>
+                  </div>
                 </div>
               </div>
             </div>
 
             <!-- MON-05: WEATHER FORECAST, AERO & F1 PHENOMENA -->
-            <div class="pw-mon">
+            <div class="pw-mon" data-mon="5" data-group="strat">
               <div class="pw-mon-h"><span>MON-05 // WEATHER &amp; F1 PHENOMENA</span><span id="pad-pos">P1 · LINE</span></div>
-              <div class="pw-wx-bar" id="pad-wx-now">BAHRAIN · CLEAR · 0.0mm · 19km/h</div>
+              <div class="pw-wx-bar" id="pad-wx-now">CLEAR · 0.0mm · 19km/h</div>
               <div class="pw-forecast-strip">
                 <div class="pw-fc-slot" id="pad-fc-0"><span>NOW</span><b>CLR</b><small>4%</small></div>
                 <div class="pw-fc-slot" id="pad-fc-1"><span>+5L</span><b>CLR</b><small>4%</small></div>
@@ -769,9 +781,18 @@
             </div>
 
             <!-- MON-06: TEAM STRATEGY, PIT COMPOUND SELECT & ENGINEER LOG -->
-            <div class="pw-mon">
-              <div class="pw-mon-h"><span>MON-06 // TEAM STRATEGY &amp; BOX</span><span id="pad-pit-strat">STAY OUT</span></div>
-              <div class="pw-strat-line" id="pad-team-strat">APX: ADAPTIVE SPLIT 2-STOP</div>
+            <div class="pw-mon" data-mon="6" data-group="strat">
+              <div class="pw-mon-h">
+                <span>MON-06 // TEAM STRATEGY &amp; BOX</span>
+                <span id="pad-pit-strat">STAY OUT</span>
+              </div>
+              <div class="pw-strat-top">
+                <div class="pw-strat-line" id="pad-team-strat">APX: ADAPTIVE SPLIT 2-STOP</div>
+                <div class="pw-util-btns">
+                  <button class="mini-cycle pw-util-btn" id="pad-cmd-auto" type="button" aria-pressed="false">AUTO</button>
+                  <button class="mini-cycle pw-util-btn cyan" id="pad-cmd-plan" type="button">📊 PLAN</button>
+                </div>
+              </div>
               <div class="pw-cmpd-strip" id="pad-cmpd-strip">
                 <button class="pw-cmpd-btn S" data-cmpd="SOFT" type="button">S</button>
                 <button class="pw-cmpd-btn M active" data-cmpd="MEDIUM" type="button">M</button>
@@ -781,6 +802,7 @@
               </div>
               <div class="pw-cmd-row" id="pad-cmd-row">
                 <button class="mini-cycle" id="pad-cmd-pace" type="button">PACE: STD</button>
+                <button class="mini-cycle" id="pad-cmd-fuel" type="button">FUEL: BAL</button>
                 <button class="mini-cycle" id="pad-cmd-aero" type="button">AERO: AUTO</button>
                 <button class="mini-cycle cyan" id="pad-cmd-ers" type="button">ERS: BAL</button>
                 <button class="mini-cycle pit" id="pad-cmd-box" type="button">BOX</button>
@@ -815,12 +837,12 @@
               </div>
               <span class="rf-countdown" id="rf-countdown">RESTART IN 20s</span>
             </div>
-            <div class="rf-weather-bar" id="rf-weather-bar">BAHRAIN · CLEAR · 0.0mm · REC DRY</div>
+            <div class="rf-weather-bar" id="rf-weather-bar">CLEAR · 0.0mm · REC DRY</div>
             <div class="rf-drivers-grid">
               <div class="rf-drv-box">
                 <div class="rf-drv-head">
                   <span class="rf-pos" id="rf-d0-pos">P2</span>
-                  <strong>VER #1</strong>
+                  <strong id="rf-d0-name">—</strong>
                   <span class="rf-cur" id="rf-d0-cur">S 100%</span>
                 </div>
                 <div class="rf-dmg-line" id="rf-d0-dmg">FW 100% · FLR 100% · PU 100%</div>
@@ -838,7 +860,7 @@
               <div class="rf-drv-box">
                 <div class="rf-drv-head">
                   <span class="rf-pos" id="rf-d1-pos">P4</span>
-                  <strong>NOR #4</strong>
+                  <strong id="rf-d1-name">—</strong>
                   <span class="rf-cur" id="rf-d1-cur">M 100%</span>
                 </div>
                 <div class="rf-dmg-line" id="rf-d1-dmg">FW 100% · FLR 100% · PU 100%</div>
@@ -876,7 +898,7 @@
         <div class="postrace-backdrop hidden" id="postrace-modal">
           <div class="postrace-card">
             <div class="pr-head">
-              <span class="pr-title">🏁 BAHRAIN GP · POST-RACE CLASSIFICATION</span>
+              <span class="pr-title">🏁 <span data-circuit-label>GP</span> · POST-RACE CLASSIFICATION</span>
               <div class="pr-head-actions">
                 <button class="seg-btn qa-cyan" id="pr-hub-btn" type="button">⌂ HQ Menu</button>
                 <button class="seg-btn" id="pr-restart-btn" type="button">↻ New Race</button>
@@ -920,10 +942,10 @@
         <div class="postrace-backdrop hidden" id="setup-modal">
           <div class="postrace-card setup-card">
             <div class="pr-head">
-              <span class="pr-title">⚙ PRACTICE CAR SETUP TUNER · BAHRAIN 2026</span>
+              <span class="pr-title">⚙ PRACTICE CAR SETUP TUNER · <span data-circuit-label>GP</span></span>
               <div class="pr-head-actions">
-                <button class="seg-btn active" id="sm-drv-0" type="button">VER #1</button>
-                <button class="seg-btn" id="sm-drv-1" type="button">NOR #4</button>
+              <button class="seg-btn active" id="sm-drv-0" type="button">—</button>
+              <button class="seg-btn" id="sm-drv-1" type="button">—</button>
                 <button class="icon-mini-btn" id="sm-close-btn" type="button">✕</button>
               </div>
             </div>
@@ -975,7 +997,7 @@
                 <button class="seg-btn qa-cyan" id="se-hub-btn" type="button">⌂ HQ Menu</button>
               </div>
             </div>
-            <div class="rf-weather-bar" id="se-subtitle">Standard Bahrain Weekend · Setup &amp; Lap Times Recorded</div>
+            <div class="rf-weather-bar" id="se-subtitle">Race Weekend · Setup &amp; Lap Times Recorded</div>
             <div class="pr-table-wrap">
               <table class="pr-table">
                 <thead>
@@ -1112,6 +1134,7 @@
               </button>
             </div>
             <div class="hud-menu-row">
+              <button class="top-icon-btn" id="hud-style-btn" type="button" aria-pressed="true" title="Ganti antara HUD baru dan HUD lama">HUD: Baru</button>
               <button class="top-icon-btn" id="open-hub-btn" type="button" title="Buka menu tim tanpa mengakhiri sesi">⌂ Menu tim</button>
             </div>
             <div class="hud-menu-row hud-menu-dev" id="hud-menu-dev">
@@ -1138,7 +1161,7 @@
         <div class="dev-qa-backdrop hidden" id="dev-qa-panel" aria-label="Developer QA Test Panel">
           <div class="dev-qa-card">
             <div class="dev-qa-head">
-              <span class="dev-qa-title">🧪 DEVELOPER QA TEST PANEL · <span id="dev-qa-active-track">BAHRAIN GP</span></span>
+              <span class="dev-qa-title">🧪 DEVELOPER QA TEST PANEL · <span id="dev-qa-active-track">—</span></span>
               <button class="icon-mini-btn" id="dev-qa-close-btn" type="button">✕</button>
             </div>
             <div class="dev-qa-status" id="dev-qa-status">—</div>
@@ -1230,6 +1253,64 @@
             </div>
             <div class="dev-qa-foot">QA INTERNAL ONLY · SEMBUNYIKAN / HAPUS SEBELUM PACKAGING RILIS</div>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- V4-11: Pre-Race Tyre Strategy Planner Modal (Visual-First, Mobile-First 2-Column) -->
+    <div
+      class="strat-backdrop hidden"
+      id="strategy-planner-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Race Tyre Strategy Planner"
+    >
+      <div class="strat-modal">
+        <header class="strat-head">
+          <div class="strat-head-left">
+            <span class="strat-title" id="strat-title">RACE STRATEGY</span>
+            <span class="strat-meta" id="strat-meta">BAHRAIN · 57L · PIT 21.5s</span>
+          </div>
+          <div class="strat-head-right">
+            <span class="strat-wx-pill" id="strat-wx-pill">DRY · 30°C</span>
+            <button class="strat-close-btn" id="strat-close-btn" type="button" aria-label="Close Strategy Planner">✕</button>
+          </div>
+        </header>
+
+        <div class="strat-body">
+          <!-- Left (~64%): Interactive SVG Stint Telemetry Canvas & Touch Stint Dock -->
+          <section class="strat-left" aria-label="Stint degradation telemetry">
+            <div class="strat-canvas-wrap">
+              <svg
+                id="strat-svg"
+                class="strat-svg"
+                viewBox="0 0 640 250"
+                preserveAspectRatio="xMidYMid meet"
+                role="img"
+                aria-label="Tyre degradation and weather crossover chart"
+              ></svg>
+              <div class="strat-set-popover hidden" id="strat-set-popover" role="listbox" aria-label="Select tyre set"></div>
+            </div>
+            <div class="strat-stint-dock" id="strat-stint-dock"></div>
+          </section>
+
+          <!-- Right (~36%): Strategy Deck & Car Switcher -->
+          <aside class="strat-right" aria-label="Strategy presets and confirmation">
+            <div class="strat-car-bar">
+              <button class="strat-car-btn active" id="strat-car-0" type="button">Car #1</button>
+              <button class="strat-car-btn" id="strat-car-1" type="button">Car #2</button>
+            </div>
+            <div class="strat-status-bar" id="strat-status-bar"></div>
+            <div class="strat-presets" id="strat-presets"></div>
+            <div class="strat-foot">
+              <div class="strat-stop-row">
+                <button class="strat-stop-btn" id="strat-add-stop" type="button">+ Add Stop</button>
+                <button class="strat-stop-btn" id="strat-rem-stop" type="button">− Remove</button>
+                <button class="strat-fix-btn hidden" id="strat-autofix-btn" type="button">Fix Rule</button>
+              </div>
+              <button class="strat-lock-btn" id="strat-lock-btn" type="button">LOCK STRATEGY &amp; START →</button>
+            </div>
+          </aside>
         </div>
       </div>
     </div>

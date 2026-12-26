@@ -1,6 +1,6 @@
 import { DRIVERS_DATABASE, type DriverDbEntry } from '../data/driversDatabase';
 import type { CareerStateV2, DriverProgressEntry } from './careerState';
-import { compareFiaCountback, getDriverAllTimeStats } from './driverHistory';
+import { compareFiaCountback, getDriverAllTimeStats, normalizeChampionshipBook } from './driverHistory';
 import { awardRaceXp, developDriver } from './driverDevelopment';
 
 // F1 round numbers. Regional championships have independent grids and titles.
@@ -136,17 +136,22 @@ export interface FeederStanding {
 
 export function getFeederStandings(book: FeederBook, series: FeederSeries): FeederStanding[] {
   const rows = new Map<string, FeederStanding>();
-  for (const w of book.rounds[series] ?? []) {
-    for (const r of [...w.feature, ...w.sprint]) {
-      const row: FeederStanding = rows.get(r.driverId) ?? { driverId: r.driverId, team: r.team,
+  const list = Array.isArray(book?.rounds?.[series]) ? book.rounds[series]! : [];
+  for (const w of list) {
+    if (!w || typeof w !== 'object') continue;
+    const feature = Array.isArray(w.feature) ? w.feature : [];
+    const sprint = Array.isArray(w.sprint) ? w.sprint : [];
+    for (const r of [...feature, ...sprint]) {
+      if (!r || typeof r !== 'object' || typeof r.driverId !== 'string') continue;
+      const row: FeederStanding = rows.get(r.driverId) ?? { driverId: r.driverId, team: typeof r.team === 'string' ? r.team : '',
         points: 0, wins: 0, podiums: 0, poles: 0, dnfs: 0, finishCounts: {} };
       rows.set(r.driverId, row);
-      row.points += r.points;
-      if (r.grid === 1 && w.feature.includes(r)) row.poles++;
+      row.points += Number.isFinite(r.points) ? r.points : 0;
+      if (r.grid === 1 && feature.includes(r)) row.poles++;
       if (r.dnf) { row.dnfs++; continue; }
       if (r.finish === 1) row.wins++;
       if (r.finish <= 3) row.podiums++;
-      row.finishCounts[r.finish] = (row.finishCounts[r.finish] ?? 0) + 1;
+      if (Number.isFinite(r.finish)) row.finishCounts[r.finish] = (row.finishCounts[r.finish] ?? 0) + 1;
     }
   }
   return [...rows.values()].sort((a,b) => compareFiaCountback(a.points,a.finishCounts,b.points,b.finishCounts)
@@ -155,7 +160,7 @@ export function getFeederStandings(book: FeederBook, series: FeederSeries): Feed
 
 // Saves from before the feeder book can resume halfway through a season.
 export function simulateFeederRound(state: CareerStateV2): void {
-  const book = state.feederBook;
+  const book = state.feederBook = normalizeFeederBook(state.feederBook, state.seasonYear);
   for (const series of seriesList) {
     const rounds = book.rounds[series] ??= [];
     for (const round of FEEDER_CALENDAR[series]) {
@@ -170,29 +175,40 @@ export function simulateFeederRound(state: CareerStateV2): void {
       }
     }
     for (const row of getFeederStandings(book, series)) {
-      const p = state.driverProgression[row.driverId];
-      if (p) p.feederPts = row.points;
+      const p = state.driverProgression?.[row.driverId];
+      if (p && typeof p === 'object' && !Array.isArray(p)) p.feederPts = row.points;
     }
   }
 }
 
 export function initializeFeederLicences(progress: CareerStateV2['driverProgression'], season: number) {
+  if (!progress || typeof progress !== 'object' || Array.isArray(progress)) {
+    return {} as CareerStateV2['driverProgression'];
+  }
   for (const d of DRIVERS_DATABASE) {
     const p = progress[d.id];
-    if (!p || d.tier === 'F1' || d.tier === 'F1_RESERVE' || Array.isArray(p.slHistory)) continue;
-    p.slHistory = p.superLicencePts > 0
-      ? [{ season: season - 1, pts: p.superLicencePts, source: 'Legacy' }] : [];
+    if (!p || typeof p !== 'object' || Array.isArray(p)) continue;
+    if (d.tier === 'F1' || d.tier === 'F1_RESERVE' || Array.isArray(p.slHistory)) continue;
+    const pts = typeof p.superLicencePts === 'number' && Number.isFinite(p.superLicencePts) ? p.superLicencePts : 0;
+    p.slHistory = pts > 0
+      ? [{ season: season - 1, pts, source: 'Legacy' }] : [];
   }
   return progress;
 }
 
 function settleLicence(p: DriverProgressEntry, season: number, award?: LicenceEntry) {
-  const history = Array.isArray(p.slHistory) ? p.slHistory.filter(e => Number.isInteger(e?.season)
-    && Number.isFinite(e.pts) && e.pts >= 0 && typeof e.source === 'string') : [];
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return;
+  const hadHistory = Array.isArray(p.slHistory);
+  const history: LicenceEntry[] = hadHistory
+    ? p.slHistory!.filter(e => e && typeof e === 'object' && Number.isInteger(e.season)
+      && typeof e.pts === 'number' && Number.isFinite(e.pts) && e.pts >= 0 && typeof e.source === 'string')
+      .map(e => ({ season: e.season, pts: e.pts, source: e.source }))
+    : [];
+  const current = typeof p.superLicencePts === 'number' && Number.isFinite(p.superLicencePts) ? p.superLicencePts : 0;
   // Existing rookie FP1 awards increase the live counter during the season.
-  const delta = p.superLicencePts - history.reduce((sum,e) => sum + e.pts, 0);
-  if (delta > 0) history.push({ season: p.slHistory ? season : season - 1,
-    pts: delta, source: p.slHistory ? 'FP1' : 'Legacy' });
+  const delta = current - history.reduce((sum,e) => sum + e.pts, 0);
+  if (delta > 0) history.push({ season: hadHistory ? season : season - 1,
+    pts: delta, source: hadHistory ? 'FP1' : 'Legacy' });
   if (award) history.push(award);
   p.slHistory = history.filter(e => e.season >= season - 2 && e.season <= season);
   p.superLicencePts = p.slHistory.reduce((sum,e) => sum + e.pts, 0);
@@ -200,6 +216,18 @@ function settleLicence(p: DriverProgressEntry, season: number, award?: LicenceEn
 
 export function finishFeederSeason(state: CareerStateV2, displayName: (d: DriverDbEntry) => string) {
   const season = state.seasonYear;
+  state.feederBook = normalizeFeederBook(state.feederBook, season);
+  // Normalisasi in-place agar referensi `state.championshipBook` yang dipegang pemanggil
+  // (mis. `advanceCareerRound` → `archiveSeasonInChampionshipBook`) tidak basi.
+  const normalizedBook = normalizeChampionshipBook(state.championshipBook, season);
+  if (state.championshipBook && typeof state.championshipBook === 'object' && !Array.isArray(state.championshipBook)) {
+    Object.assign(state.championshipBook, normalizedBook);
+  } else {
+    state.championshipBook = normalizedBook;
+  }
+  if (!state.driverProgression || typeof state.driverProgression !== 'object' || Array.isArray(state.driverProgression)) {
+    state.driverProgression = {};
+  }
   const awards = new Map<string, LicenceEntry>();
   const champions = [];
   for (const series of seriesList) {
@@ -231,6 +259,7 @@ export function finishFeederSeason(state: CareerStateV2, displayName: (d: Driver
     }
   }
   for (const [id,p] of Object.entries(state.driverProgression)) {
+    if (!p || typeof p !== 'object' || Array.isArray(p)) continue;
     if (awards.has(id) || p.slHistory) settleLicence(p, season, awards.get(id));
   }
   return champions;

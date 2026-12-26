@@ -3,6 +3,7 @@ import {
   PART_TYPE_META,
   PU_COMPONENT_LABELS,
   PU_COMPONENT_TYPES,
+  wearFacility,
   PU_EXTRA_COST_M,
   RD_FOCUS_SUB_ATTRIBUTES,
   addDaysIso,
@@ -18,6 +19,7 @@ import {
   normalizeWeightProgram,
   partRatingToMultiplier,
   recordExpenditure,
+  staffMoraleMultiplier,
   syncCarWeightPhysicsFromState,
   BARE_CARBON_SPONSOR_TRUST_COST,
   CAR_WEIGHT_BUILD_META,
@@ -648,6 +650,12 @@ export function computeGridCarComparison(state: CareerStateV2, carIndex: 0 | 1) 
 
 // ===== R&D project =====
 /** Cost / duration / projected gain preview for a proposed R&D project (no state mutation). */
+function rdConditionPenalty(state: CareerStateV2) {
+  const weakest = Math.min(...(['designCentre','windTunnel','cfdSimulator'] as const)
+    .map(id => state.facilities[id].cond));
+  return weakest >= 70 ? 0 : .05 + (70 - weakest) / 350;
+}
+
 export function previewRdProject(state: CareerStateV2, req: RdProjectRequest): RdProjectPreview {
   const meta = PART_TYPE_META[req.partType];
   if (!meta) {
@@ -676,8 +684,11 @@ export function previewRdProject(state: CareerStateV2, req: RdProjectRequest): R
   const rawDays =
     meta.baseDays * (1 - 0.07 * (dcLvl - 1)) * (1 / (0.75 + 0.1 * engineers)) * intensity.daysMult * rdSpeedMult;
   const director = specialistRating(state, 'TECHNICAL_DIRECTOR', 'research') / 100;
-  const totalDays = clampNum(Math.round(Math.min(rawDays, range.maxDays) * (1 - .16 * director)),
+  const baseDays = clampNum(Math.round(Math.min(rawDays, range.maxDays) * (1 - .16 * director)),
     range.minDays, range.maxDays);
+  // V4-15: rata-rata morale TD / Head of Aero / Chief Designer mengubah durasi & gain proyek baru.
+  const morale = staffMoraleMultiplier(state, Object.values(state.carEngineers));
+  const totalDays = Math.max(1, Math.round(Math.ceil(baseDays * (1 + rdConditionPenalty(state))) / morale));
   const etaIso = addDaysIso(state.currentDateIso, totalDays);
 
   // TASK-06: engineer gain memakai kurva diminishing returns (2.6 × (1 − e^(−0.55·n))).
@@ -690,7 +701,7 @@ export function previewRdProject(state: CareerStateV2, req: RdProjectRequest): R
   const fitMult = clampNum(1 + focus.fitPct / 100, 0.94, 1.06);
   const version = nextDesignVersion(state, req.partType);
   const specFactor = version === 2 ? 1 : version === 3 ? .85 : version === 4 ? .70 : .55;
-  const factor = req.mode === 'RESEARCH' ? 1 + .18 * director : specFactor;
+  const factor = (req.mode === 'RESEARCH' ? 1 + .18 * director : specFactor) * morale;
   const rawPerfGain = Number((clampNum(baseGain * skillFactor * fitMult, 3, 12) * factor).toFixed(1));
   // TASK-04: saat Customer TRC, gain part SUSPENSION dibatasi sisa ruang menuju plafon pemasok.
   const trcHeadroom = req.partType === 'SUSPENSION' ? getTrcSuspensionHeadroom(state) : null;
@@ -806,6 +817,9 @@ export function startRdProject(state: CareerStateV2, req: RdProjectRequest): Sta
   state.atrState.remainingWtRuns -= wtRuns;
   state.atrState.remainingCfdRuns -= cfdRuns;
   recordExpenditure(state, preview.costUsd, 'RND', true);
+  wearFacility(state, 'designCentre', 3);
+  wearFacility(state, 'windTunnel', 4);
+  wearFacility(state, 'cfdSimulator', 3);
   state.activeRdProjects.push(project);
   return {
     ok: true,
@@ -1360,6 +1374,20 @@ export function consumeSparePart(
 }
 
 // ===== Manufacturing & fitting =====
+/** Biaya dan lama produksi satu order, tanpa mengubah state. */
+export function quoteManufacture(state: CareerStateV2, bp: CareerStateV2['partBlueprints'][number], speed: MfgSpeed, units = 1) {
+  const base = MFG_SPEED[speed] ?? MFG_SPEED.NORMAL;
+  const speedBonus = specialistRating(state, 'CHIEF_DESIGNER', 'manufacturing') * .0018;
+  // TASK-04: unit SUSPENSION/gearbox dibeli jadi dari pemasok → diskon kit saat Customer TRC.
+  const trcKitFrac = bp.partType === 'SUSPENSION' ? getTrcSuspensionDiscountPct(state) / 100 : 0;
+  return {
+    days: base.days ? Math.max(1, Math.round(base.days * (1 - speedBonus))) : 0,
+    costUsd: Math.round(
+      PART_TYPE_META[bp.partType].unitCostM * 1_000_000 * units * base.costMult * (1 - getMfgDiscountPct(state) / 100) * (1 - trcKitFrac),
+    ),
+  };
+}
+
 export function orderManufacture(
   state: CareerStateV2,
   blueprintId: string,
@@ -1371,9 +1399,7 @@ export function orderManufacture(
   const count = Math.floor(units);
   if (!Number.isFinite(count) || count < 1) return { ok: false, message: 'Jumlah unit minimal 1.' };
   const meta = PART_TYPE_META[bp.partType];
-  const baseSpeed = MFG_SPEED[speed] ?? MFG_SPEED.NORMAL;
-  const speedBonus = specialistRating(state, 'CHIEF_DESIGNER', 'manufacturing') * .0018;
-  const sp = { ...baseSpeed, days: baseSpeed.days ? Math.max(1, Math.round(baseSpeed.days * (1 - speedBonus))) : 0 };
+  const { days, costUsd } = quoteManufacture(state, bp, speed, count);
   // TASK-07: batas kapasitas gudang spare per part (4–6 unit sesuai level Design Centre/Factory)
   // + slot pabrik untuk antrean produksi simultan. EMERGENCY tetap instan (di luar antrean) tapi
   // tetap tunduk pada batas kapasitas gudang.
@@ -1394,24 +1420,19 @@ export function orderManufacture(
       message: `Slot pabrik penuh (${slotUsage.busy}/${slotUsage.slots}) — tunggu antrean produksi selesai atau pakai EMERGENCY (instan, 3.0x biaya).`,
     };
   }
-  const discountFrac = getMfgDiscountPct(state) / 100;
-  // TASK-04: unit SUSPENSION/gearbox dibeli jadi dari pemasok → diskon kit saat Customer TRC.
-  const trcKitFrac = bp.partType === 'SUSPENSION' ? getTrcSuspensionDiscountPct(state) / 100 : 0;
-  const costUsd = Math.round(
-    meta.unitCostM * 1_000_000 * count * sp.costMult * (1 - discountFrac) * (1 - trcKitFrac),
-  );
   if (state.balanceUsd < costUsd) {
     return { ok: false, message: `Kas tidak cukup (butuh $${(costUsd / 1_000_000).toFixed(2)}M).` };
   }
   recordExpenditure(state, costUsd, 'MANUFACTURING', true);
+  wearFacility(state, 'designCentre', speed === 'EMERGENCY' ? 5 : 2);
   const order: ManufacturingOrder = {
     id: `mfg_${blueprintId}_${state.currentDateIso}_${state.manufacturingQueue.length + 1}`,
     blueprintId,
     partType: bp.partType,
     units: count,
     speed,
-    daysRemaining: sp.days,
-    totalDays: sp.days,
+    daysRemaining: days,
+    totalDays: days,
     costUsd,
   };
   if (speed === 'EMERGENCY') {
@@ -1434,7 +1455,7 @@ export function orderManufacture(
   state.manufacturingQueue.push(order);
   return {
     ok: true,
-    message: `Order ${speed}: ${count} unit ${meta.label} Spec v${bp.specVersion} · ${sp.days} hari · $${(costUsd / 1_000_000).toFixed(2)}M · slot pabrik ${slotUsage.busy + 1}/${slotUsage.slots} · spare gudang ${stockBefore + queuedBefore + count}/${stockCap}`,
+    message: `Order ${speed}: ${count} unit ${meta.label} Spec v${bp.specVersion} · ${days} hari · $${(costUsd / 1_000_000).toFixed(2)}M · slot pabrik ${slotUsage.busy + 1}/${slotUsage.slots} · spare gudang ${stockBefore + queuedBefore + count}/${stockCap}`,
     order,
   };
 }
@@ -1659,7 +1680,7 @@ export function buyExtraPuComponent(
   pool.components.push({ id, type, wearPct: 0, isExtra: true });
   pool.extraPurchased[type] = n;
   // First extra component of a given type costs +10 grid places, every further one +5.
-  const gridPenaltyPlaces = prev === 0 ? 10 : 5;
+  const gridPenaltyPlaces = type === 'GBX' || prev > 0 ? 5 : 10;
   if (!state.pendingGridPenalty) state.pendingGridPenalty = { car1: 0, car2: 0 };
   state.pendingGridPenalty[carKey] += gridPenaltyPlaces;
   addInboxEmail(state, {
@@ -1786,7 +1807,7 @@ export function computeCorrelationRiskPct(
   risk += cfdLvl <= 1 ? 12 : cfdLvl === 2 ? 7 : cfdLvl === 3 ? 3 : cfdLvl === 4 ? 0 : -3;
   if (req.mode === 'RESEARCH') risk *= 0.5;
   const reduction = specialistRating(state, 'HEAD_OF_AERO', 'aero') * .0018;
-  return Math.round(clampNum(risk * (1 - reduction), 2, 60));
+  return Math.round(clampNum(risk * (1 - reduction) + 60 * rdConditionPenalty(state), 2, 60));
 }
 
 /**

@@ -8,8 +8,7 @@
  *  - Safety Car / VSC cheap-stop valuation (never throwing away track position on fresh tyres)
  *  - Dry compound stint-length selection (SOFT / MEDIUM / HARD) & late-race hold discipline
  *
- * Optimized via multi-condition 57-lap Evolutionary Strategy (scripts/train-strategy.ts)
- * across Dry GP, Mixed Rain Crossover GP, Heavy Wet GP, and Safety Car Chaos GP.
+ * Optimized by scripts/train-strategy.ts across circuits, weather, late SC/VSC and Sprint races.
  */
 export interface StrategyPolicyGenome {
   /** Max gap (s) to rival ahead to evaluate an early undercut stop */
@@ -45,7 +44,8 @@ export interface StrategyPolicyBounds {
 
 export const STRATEGY_POLICY_BOUNDS: Record<keyof StrategyPolicyGenome, StrategyPolicyBounds> = {
   undercutTriggerGapSec: { min: 1.0, max: 3.6 },
-  undercutEarlyWindow: { min: 3.0, max: 14.0 },
+  // Below ~9.3 an average team no longer undercuts a worn rival from 35% tyre life (check:career covers it)
+  undercutEarlyWindow: { min: 9.5, max: 14.0 },
   dirtyAirConserveTempC: { min: 98.0, max: 106.5 },
   cleanAirPushMinLife: { min: 34.0, max: 58.0 },
   ersDeployThresholdPct: { min: 26.0, max: 54.0 },
@@ -60,7 +60,7 @@ export const STRATEGY_POLICY_BOUNDS: Record<keyof StrategyPolicyGenome, Strategy
 
 export const DEFAULT_STRATEGY_POLICY: StrategyPolicyGenome = {
   undercutTriggerGapSec: 2.3,
-  undercutEarlyWindow: 7.5,
+  undercutEarlyWindow: 9.5,
   dirtyAirConserveTempC: 102.5,
   cleanAirPushMinLife: 44.0,
   ersDeployThresholdPct: 38.0,
@@ -74,19 +74,20 @@ export const DEFAULT_STRATEGY_POLICY: StrategyPolicyGenome = {
 };
 
 /**
- * Active Trained Auto-Manager & Team Strategy Policy — optimized by scripts/train-strategy.ts.
+ * Active trained policy for AUTO mode and the 11 AI pitwalls, from scripts/train-strategy.ts: high and low
+ * degradation, rain crossover, late SC and VSC, and a dry Sprint.
  */
 export const TRAINED_STRATEGY_POLICY: StrategyPolicyGenome = {
-  undercutTriggerGapSec: 1.0,
-  undercutEarlyWindow: 11.259,
-  dirtyAirConserveTempC: 100.529,
-  cleanAirPushMinLife: 37.628,
-  ersDeployThresholdPct: 43.461,
-  ersHarvestFloorPct: 23.207,
-  endSprintLaps: 9.0,
-  fuelSaveMarginLaps: 0.328,
-  scCheapStopBonusLife: 7.506,
-  stintHardMinRemLaps: 24.609,
-  stintSoftMaxRemLaps: 10.0,
-  lateHoldRemLaps: 5.254,
+  undercutTriggerGapSec: 2.179,
+  undercutEarlyWindow: 10.015,
+  dirtyAirConserveTempC: 103.946,
+  cleanAirPushMinLife: 57.901,
+  ersDeployThresholdPct: 33.18,
+  ersHarvestFloorPct: 28.696,
+  endSprintLaps: 4.185,
+  fuelSaveMarginLaps: 0.444,
+  scCheapStopBonusLife: 20.286,
+  stintHardMinRemLaps: 32,
+  stintSoftMaxRemLaps: 16.832,
+  lateHoldRemLaps: 4.918,
 };

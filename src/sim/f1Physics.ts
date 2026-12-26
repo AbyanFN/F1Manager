@@ -1,4 +1,5 @@
 import type { CarDamageState, CarPerformanceProfile, FuelMode, PaceMode, RaceFlag, TyreCompound } from '../types';
+import type { CornerThermalBias } from './weather';
 import { getActivePowertrainPhysicsMods, NEUTRAL_POWERTRAIN_PHYSICS_MODS } from './powertrainProgram';
 import { getPracticeCar } from './carSetupAndPractice';
 import { confidenceSpeed } from './driverConfidence';
@@ -9,6 +10,55 @@ import {
   getActiveCarWeightPhysicsMods,
   getActiveGreyAreaPhysicsMods,
 } from './careerState';
+
+export interface TyreThermalWindow {
+  optMin: number;
+  optMax: number;
+  coldGrainC: number;
+  hotBlisterC: number;
+  baseTargetC: number;
+}
+
+/** Realistic Pirelli operating windows & graining/blistering thresholds per compound. */
+export const TYRE_THERMAL_MATRIX: Record<TyreCompound, TyreThermalWindow> = {
+  SOFT: { optMin: 90, optMax: 102, coldGrainC: 76, hotBlisterC: 106, baseTargetC: 93.5 },
+  MEDIUM: { optMin: 95, optMax: 108, coldGrainC: 80, hotBlisterC: 111, baseTargetC: 99.0 },
+  HARD: { optMin: 100, optMax: 114, coldGrainC: 84, hotBlisterC: 116, baseTargetC: 104.5 },
+  INTER: { optMin: 65, optMax: 85, coldGrainC: 52, hotBlisterC: 94, baseTargetC: 78.0 },
+  WET: { optMin: 45, optMax: 65, coldGrainC: 34, hotBlisterC: 78, baseTargetC: 59.0 },
+};
+
+export type TyreThermalZone = 'cold' | 'optimal' | 'hot' | 'over';
+
+// GP wear is calibrated per lap. A 100 km Sprint needs the same distance basis
+// on short tracks too, otherwise 24 Zandvoort laps cost 24 Bahrain laps of wear.
+export function wearReferenceScale(refLapSec: number, trackLengthM: number, sprint: boolean): number {
+  return (97.5 / refLapSec) * (sprint ? trackLengthM / 5412 : 1);
+}
+
+/** Maps a tyre temperature (°C) to a compound-aware thermal zone for physics & HUD warnings. */
+export function getTyreThermalZone(compound: TyreCompound, tempC: number): TyreThermalZone {
+  const w = TYRE_THERMAL_MATRIX[compound];
+  if (tempC >= w.hotBlisterC) return 'over';
+  if (tempC > w.optMax) return 'hot';
+  if (tempC < w.optMin) return 'cold';
+  return 'optimal';
+}
+
+export interface CircuitPhysicsParams {
+  trackLengthM: number;
+  refLapSec: number;
+  gripMult: number;
+  cornerBias: CornerThermalBias;
+  altitudeHeatBiasC: number;
+}
+
+const CORNER_BIAS_OFFSETS: Record<CornerThermalBias, readonly [number, number, number, number]> = {
+  FL: [3.6, 0.8, -0.1, -0.3],
+  FR: [0.8, 3.6, -0.3, -0.1],
+  REAR: [-0.6, -0.4, 2.4, 2.6],
+  BALANCED: [1.0, 1.0, 1.0, 1.0],
+};
 
 export interface CarPhysicsInput {
   confidenceScore?: number;
@@ -23,9 +73,11 @@ export interface CarPhysicsInput {
   paceMode: PaceMode;
   fuelMode: FuelMode;
   inPit: boolean;
+  inGarage?: boolean;
   flag: RaceFlag;
   waterDepthMm: number;
   trackTempC: number;
+  airTempC?: number;
   wetSpeedMult: number;
   wetWearMult: number;
   wetTempBias: number;
@@ -35,6 +87,8 @@ export interface CarPhysicsInput {
   carPerf?: CarPerformanceProfile;
   /** Optional remaining PU condition % (100 = fresh, < 45 derates performance & heats up). */
   puWearPct?: number;
+  /** Optional driver adaptability rating (0..100, default 80): speeds out-lap tyre warm-up & cushions weather transitions. */
+  adaptability?: number;
   /** True only for the player's cars (isolates player-only Powertrain, Weight & Grey-Area modifiers from AI). */
   isPlayer?: boolean;
 }
@@ -78,6 +132,17 @@ const NEUTRAL_CAR_PERF: CarPerformanceProfile = {
 
 export function createF1Physics(carCount: number, trackLengthM = 5412) {
   let trackLenM = trackLengthM > 0 ? trackLengthM : 5412;
+  let circuitRefLapSec = clamp(97.5 * (trackLenM / 5412), 55, 140);
+  let circuitGripMult = 1.0;
+  let circuitCornerBias: CornerThermalBias = 'BALANCED';
+  let circuitAltitudeHeatBiasC = 0;
+  let prevWaterDepthMm = -1;
+  let waterChangeRateMmPerSec = 0;
+  const carThermalInit = new Uint8Array(carCount);
+
+  const computeGripFactor = (rubberPct: number) =>
+    (0.988 + (rubberPct / 100) * 0.030) * circuitGripMult;
+
   const states: CarPhysicsSnapshot[] = Array.from({ length: carCount }, () => ({
     slipstreamKmh: 0,
     dirtyAirLossPct: 0,
@@ -98,14 +163,17 @@ export function createF1Physics(carCount: number, trackLengthM = 5412) {
 
   const env: TrackEnvSnapshot = {
     rubberPct: 18,
-    gripFactor: 0.978,
+    gripFactor: computeGripFactor(18),
     airTempC: 24.4,
     trackTempC: 39.7,
   };
 
   function reset() {
+    prevWaterDepthMm = -1;
+    waterChangeRateMmPerSec = 0;
+    carThermalInit.fill(0);
     env.rubberPct = 18;
-    env.gripFactor = 0.978;
+    env.gripFactor = computeGripFactor(18);
     env.airTempC = 24.4;
     env.trackTempC = 39.7;
     for (const s of states) {
@@ -127,16 +195,40 @@ export function createF1Physics(carCount: number, trackLengthM = 5412) {
     }
   }
 
+  function setCircuitParams(params: Partial<CircuitPhysicsParams>) {
+    if (params.trackLengthM !== undefined && params.trackLengthM > 0) {
+      trackLenM = params.trackLengthM;
+    }
+    if (params.refLapSec !== undefined && params.refLapSec > 0) {
+      circuitRefLapSec = params.refLapSec;
+    }
+    if (params.gripMult !== undefined && params.gripMult > 0) {
+      circuitGripMult = params.gripMult;
+    }
+    if (params.cornerBias !== undefined) {
+      circuitCornerBias = params.cornerBias;
+    }
+    if (params.altitudeHeatBiasC !== undefined) {
+      circuitAltitudeHeatBiasC = params.altitudeHeatBiasC;
+    }
+    env.gripFactor = computeGripFactor(env.rubberPct);
+  }
+
   function onPitComplete(carIdx: number, compound: TyreCompound) {
     const s = states[carIdx];
     if (!s) return;
+    carThermalInit[carIdx] = 1;
     s.graining = 0;
     s.blistering = 0;
     s.marblesPenaltySec = 0;
     s.outLapWarmup = 1.0;
-    const cold = compound === 'HARD' ? 70 : compound === 'MEDIUM' ? 74 : 78;
+    const cold =
+      compound === 'WET' ? 44 : compound === 'INTER' ? 54 : compound === 'SOFT' ? 74 : 76;
     s.carcassTemp = cold;
-    s.cornerTemps = [cold, cold + 1, cold - 1, cold];
+    s.cornerTemps[0] = cold;
+    s.cornerTemps[1] = cold + 1;
+    s.cornerTemps[2] = cold - 1;
+    s.cornerTemps[3] = cold;
   }
 
   function step(simDt: number, inputs: CarPhysicsInput[]) {
@@ -155,8 +247,23 @@ export function createF1Physics(carCount: number, trackLengthM = 5412) {
 
     const anyGreen = inputs.some((x) => !x.inPit && !x.dnf && x.speedKmh > 60 && x.flag === 'GREEN');
     const avgWater = inputs.length > 0 ? inputs[0].waterDepthMm : 0;
+    if (prevWaterDepthMm < 0) {
+      prevWaterDepthMm = avgWater;
+      waterChangeRateMmPerSec = 0;
+    } else {
+      const instRate = Math.abs(avgWater - prevWaterDepthMm) / Math.max(0.05, simDt);
+      if (instRate > waterChangeRateMmPerSec) {
+        waterChangeRateMmPerSec = lerp(waterChangeRateMmPerSec, instRate, clamp(simDt * 0.85, 0.15, 1));
+      } else {
+        waterChangeRateMmPerSec = lerp(waterChangeRateMmPerSec, instRate, clamp(simDt * 0.18, 0, 1));
+      }
+      prevWaterDepthMm = avgWater;
+    }
     const avgTrackT = inputs.length > 0 ? inputs[0].trackTempC : 39.5;
     env.trackTempC = avgTrackT;
+    if (inputs.length > 0 && inputs[0].airTempC !== undefined) {
+      env.airTempC = inputs[0].airTempC;
+    }
     if (anyGreen) {
       if (avgWater > 0.3) {
         // Rain gradually washes away laid track rubber
@@ -165,8 +272,8 @@ export function createF1Physics(carCount: number, trackLengthM = 5412) {
         // Track evolution: green 18% -> rubbered-in 100% over race distance
         env.rubberPct = clamp(env.rubberPct + 0.016 * simDt, 18, 100);
       }
-      env.gripFactor = 0.988 + (env.rubberPct / 100) * 0.030;
     }
+    env.gripFactor = computeGripFactor(env.rubberPct);
 
     const n = Math.min(states.length, inputs.length);
     for (let i = 0; i < n; i++) {
@@ -184,7 +291,7 @@ export function createF1Physics(carCount: number, trackLengthM = 5412) {
       const greyGainSec = !isPlayerCar ? 0 : i === 0 ? greyMods.car1LapGainSec : i === 1 ? greyMods.car2LapGainSec : 0;
       const greyAreaMult = 1 + Math.max(0, greyGainSec) / 90;
 
-      if (inp.dnf || inp.flag === 'PRE_START' || inp.flag === 'RED') {
+      if (inp.inGarage || inp.dnf || inp.flag === 'PRE_START' || inp.flag === 'RED') {
         s.slipstreamKmh = 0;
         s.dirtyAirLossPct = 0;
         s.speedMultiplier = inp.dnf ? 0 : 1;
@@ -253,6 +360,19 @@ export function createF1Physics(carCount: number, trackLengthM = 5412) {
       }
 
       // 3. Lift-and-Coast (LiCo), Fuel Mode, Brake & PU Thermal Management
+      const thermalWin = TYRE_THERMAL_MATRIX[inp.tyre];
+      if (carThermalInit[i] === 0) {
+        carThermalInit[i] = 1;
+        if (s.carcassTemp === 87) {
+          const startT = thermalWin.optMin + (thermalWin.optMax - thermalWin.optMin) * 0.45;
+          s.carcassTemp = startT;
+          s.cornerTemps[0] = startT - 0.5;
+          s.cornerTemps[1] = startT + 0.5;
+          s.cornerTemps[2] = startT - 0.3;
+          s.cornerTemps[3] = startT + 0.3;
+        }
+      }
+
       s.liftAndCoast =
         !inp.inPit &&
         (inp.fuelMode === 'CONSERVE' ||
@@ -263,27 +383,40 @@ export function createF1Physics(carCount: number, trackLengthM = 5412) {
       const fuelMapBurn =
         inp.fuelMode === 'CONSERVE' ? 1.32 : inp.fuelMode === 'PUSH' ? 2.08 : 1.78;
       const paceFuelDelta = inp.paceMode === 'PUSH' ? 0.12 : inp.paceMode === 'CONSERVE' ? -0.1 : 0;
-      const burnKgPerLap = clamp(
-        s.liftAndCoast ? Math.min(1.42, fuelMapBurn + paceFuelDelta) : fuelMapBurn + paceFuelDelta,
-        1.15,
-        2.3,
-      );
+      const distScale = clamp(trackLenM / 5412, 0.58, 1.4);
+      const burnKgPerLap =
+        clamp(
+          s.liftAndCoast ? Math.min(1.42, fuelMapBurn + paceFuelDelta) : fuelMapBurn + paceFuelDelta,
+          1.15,
+          2.3,
+        ) * distScale;
       s.fuelBurnPerLap = burnKgPerLap;
       if (!inp.inPit && inp.speedKmh > 25) {
-        // Real F1 fuel burn scales with throttle load (slower SC/wet laps burn proportionally less fuel)
+        // Real F1 fuel burn scales with active circuit refLapSec & throttle load (SC/wet burn proportionally less)
         const wetFuelSave = 1 - clamp(inp.waterDepthMm / 3.5, 0, 1) * 0.14;
-        const speedLoad = clamp(inp.speedKmh / 205, 0.45, 1.12);
+        const refKmh = clamp((trackLenM / circuitRefLapSec) * 3.6 * 1.025, 130, 270);
+        const speedLoad = clamp(inp.speedKmh / refKmh, 0.45, 1.12);
         // TASK-05 Fuel Efficiency: konsumsi & massa bensin efektif diskalakan (lebih irit = lebih ringan).
         s.fuelKg = Math.max(
           0.5,
-          s.fuelKg - (burnKgPerLap / 97.5) * wetFuelSave * speedLoad * ptMods.fuelBurnMult * simDt,
+          s.fuelKg -
+            (burnKgPerLap / circuitRefLapSec) * wetFuelSave * speedLoad * ptMods.fuelBurnMult * simDt,
         );
       }
 
       // 4. Brake, PU & 4-Corner Tyre Thermal Dynamics
+      const airTempC = inp.airTempC ?? env.airTempC;
+      const airTempBias = (airTempC - 22) * 0.35 + circuitAltitudeHeatBiasC;
+      const coolingDelta = (1 - perf.coolingEfficiency) * 18;
+
       const brkLoad = inp.accelMs2 < -1 ? clamp(-inp.accelMs2 / 35, 0, 1) : 0;
       const targetBrake =
-        310 + brkLoad * 520 + (inp.paceMode === 'PUSH' ? 55 : 0) - (s.liftAndCoast ? 85 : 0);
+        310 +
+        brkLoad * 520 +
+        (inp.paceMode === 'PUSH' ? 55 : 0) -
+        (s.liftAndCoast ? 85 : 0) +
+        airTempBias * 2.5 +
+        coolingDelta * 3.0;
       s.brakeTemp = lerp(s.brakeTemp, targetBrake, clamp(simDt * 0.6, 0, 1));
 
       const sidepodHeat = (100 - inp.damage.sidepods) * 0.16;
@@ -296,52 +429,70 @@ export function createF1Physics(carCount: number, trackLengthM = 5412) {
         fuelHeat -
         (s.liftAndCoast ? 6 : 0) +
         (puWear < 45 ? (45 - puWear) * 0.25 : 0) +
+        airTempBias +
+        coolingDelta +
         // TASK-05 Thermal Durability: target suhu PU lebih rendah saat mesin in-house dingin.
         ptMods.puTempBiasC;
-      const coolRate = clamp(1 / perf.coolingEfficiency, 0.85, 1.18);
-      s.puTemp = lerp(s.puTemp, targetPu, clamp(simDt * 0.25 * coolRate, 0, 1));
+      s.puTemp = lerp(s.puTemp, targetPu, clamp(simDt * 0.25, 0, 1));
 
-      // Out-lap tyre warm-up decay (~35s racing)
+      // Out-lap tyre warm-up decay (~35s racing, scaled by driver adaptability)
+      const adapt = clamp(inp.adaptability ?? 80, 0, 100);
       if (!inp.inPit && s.outLapWarmup > 0 && inp.speedKmh > 70) {
-        s.outLapWarmup = Math.max(0, s.outLapWarmup - (simDt / 35) * (inp.paceMode === 'PUSH' ? 1.35 : 1));
+        const warmupAdaptMult = clamp(1 + (adapt - 80) * 0.0048, 0.72, 1.15);
+        s.outLapWarmup = Math.max(
+          0,
+          s.outLapWarmup - (simDt / 35) * (inp.paceMode === 'PUSH' ? 1.35 : 1) * warmupAdaptMult,
+        );
       }
 
+      const trackTempBias = (inp.trackTempC - 32) * 0.38;
+      const warmupDrop = inp.tyre === 'WET' ? 7 : inp.tyre === 'INTER' ? 10 : 15;
       const baseTarget =
-        (inp.tyre === 'SOFT' ? 94 : inp.tyre === 'MEDIUM' ? 91 : inp.tyre === 'HARD' ? 88 : inp.tyre === 'INTER' ? 79 : 70) +
+        thermalWin.baseTargetC +
+        trackTempBias +
         (inp.paceMode === 'PUSH' ? 8.0 : inp.paceMode === 'STANDARD' ? 0 : -6.5) +
         inp.wetTempBias -
-        s.outLapWarmup * 15;
+        s.outLapWarmup * warmupDrop;
 
-      // Bahrain: front-left/right work hard under braking & dirty air; rears heat on traction exits
+      // Circuit-specific 4-corner thermal bias (FL/FR/REAR/BALANCED) updated in-place (0 GC allocs)
+      const bias = CORNER_BIAS_OFFSETS[circuitCornerBias];
       const dirtyHeat = (s.dirtyAirLossPct / 18) * 4.5;
-      const cornerHeat = inp.cornerW * 3.2;
-      const tTargets: [number, number, number, number] = [
-        baseTarget + 2.0 + dirtyHeat + cornerHeat + brkLoad * 3.5,
-        baseTarget + 3.2 + dirtyHeat + cornerHeat + brkLoad * 4.2,
-        baseTarget - 0.5 + (inp.paceMode === 'PUSH' ? 2.5 : 0),
-        baseTarget + 1.5 + (inp.paceMode === 'PUSH' ? 2.5 : 0),
-      ];
-      const thRate = clamp(simDt * 0.18 * coolRate, 0, 1);
-      for (let c = 0; c < 4; c++) {
-        s.cornerTemps[c] = lerp(s.cornerTemps[c], tTargets[c], thRate);
-      }
+      const cornerHeat = inp.cornerW * 3.0;
+      const frontLoadHeat = dirtyHeat + cornerHeat + brkLoad * 3.4;
+      const tracLoad = inp.accelMs2 > 1 ? clamp(inp.accelMs2 / 14, 0, 1) : 0;
+      const rearDriveHeat = tracLoad * 2.4 + (inp.paceMode === 'PUSH' ? 2.2 : 0) + cornerHeat * 0.5;
+      const thRate = clamp(simDt * 0.18, 0, 1);
+      s.cornerTemps[0] = lerp(s.cornerTemps[0], baseTarget + bias[0] + frontLoadHeat, thRate);
+      s.cornerTemps[1] = lerp(s.cornerTemps[1], baseTarget + bias[1] + frontLoadHeat, thRate);
+      s.cornerTemps[2] = lerp(s.cornerTemps[2], baseTarget + bias[2] + rearDriveHeat, thRate);
+      s.cornerTemps[3] = lerp(s.cornerTemps[3], baseTarget + bias[3] + rearDriveHeat, thRate);
       const avgSurf = (s.cornerTemps[0] + s.cornerTemps[1] + s.cornerTemps[2] + s.cornerTemps[3]) * 0.25;
-      s.carcassTemp = lerp(s.carcassTemp, avgSurf, clamp(simDt * 0.14 * coolRate, 0, 1));
+      s.carcassTemp = lerp(s.carcassTemp, avgSurf, clamp(simDt * 0.14, 0, 1));
 
-      // 5. Tyre Graining (pushing hard on cold tyres / heavy dirty air)
+      // 5. Tyre Graining (pushing hard below compound coldGrainC / heavy dirty air on dry-inter)
       if (!inp.inPit && inp.speedKmh > 60) {
-        if ((s.carcassTemp < 78 && inp.paceMode !== 'CONSERVE') || s.dirtyAirLossPct > 12) {
-          const build = (s.carcassTemp < 78 ? 0.22 : 0.14) * (inp.paceMode === 'PUSH' ? 1.35 : 1);
+        const isCold = s.carcassTemp < thermalWin.coldGrainC;
+        const dirtyGrain = inp.tyre !== 'WET' && s.dirtyAirLossPct > 12;
+        if ((isCold && inp.paceMode !== 'CONSERVE') || dirtyGrain) {
+          const build = (isCold ? 0.22 : 0.14) * (inp.paceMode === 'PUSH' ? 1.35 : 1);
           s.graining = clamp(s.graining + build * simDt * 3.5, 0, 100);
-        } else if (s.carcassTemp >= 85 && s.carcassTemp <= 105 && s.graining > 0) {
+        } else if (
+          s.carcassTemp >= thermalWin.optMin &&
+          s.carcassTemp <= thermalWin.optMax &&
+          s.graining > 0
+        ) {
           // Optimal temperature window clears graining cleanly
           s.graining = Math.max(0, s.graining - 0.42 * simDt * 3.5);
         }
 
-        // 6. Tyre Blistering (carcass overheat > 110°C; cools/stabilizes slightly below 96°C)
-        if (s.carcassTemp > 110) {
-          s.blistering = clamp(s.blistering + 0.22 * (s.carcassTemp - 110) * simDt, 0, 100);
-        } else if (s.carcassTemp < 96 && s.blistering > 0) {
+        // 6. Tyre Blistering (compound-specific hotBlisterC threshold)
+        if (s.carcassTemp > thermalWin.hotBlisterC) {
+          s.blistering = clamp(
+            s.blistering + 0.22 * (s.carcassTemp - thermalWin.hotBlisterC) * simDt,
+            0,
+            100,
+          );
+        } else if (s.carcassTemp <= thermalWin.optMax && s.blistering > 0) {
           s.blistering = Math.max(0, s.blistering - 0.06 * simDt);
         }
       }
@@ -374,6 +525,14 @@ export function createF1Physics(carCount: number, trackLengthM = 5412) {
       const blisterPenalty = (s.blistering / 100) * 0.026;
       const marblePenalty = s.marblesPenaltySec > 0 ? 0.012 : 0;
       const warmupPenalty = s.outLapWarmup * 0.018;
+      const crossover =
+        inp.waterDepthMm >= 0.25 && inp.waterDepthMm <= 1.5
+          ? 0.35 + 0.65 * Math.sin(((inp.waterDepthMm - 0.25) / 1.25) * Math.PI)
+          : 0;
+      const rapidChange = clamp(waterChangeRateMmPerSec / 0.025, 0, 1);
+      const wxTransIntensity = inp.inPit ? 0 : Math.max(crossover, rapidChange);
+      const weatherTransPenalty =
+        wxTransIntensity > 0 ? wxTransIntensity * clamp((100 - adapt) * 0.00016, 0, 0.011) : 0;
       const licoTrim = s.liftAndCoast && inp.cornerW < 0.25 ? 0.008 : 0;
 
       // Car Component Damage Penalties (Green -> negligible, Red -> urgent pit/loss)
@@ -385,12 +544,20 @@ export function createF1Physics(carCount: number, trackLengthM = 5412) {
 
       const fuelModeMult = inp.fuelMode === 'PUSH' ? 1.008 : inp.fuelMode === 'CONSERVE' ? 0.992 : 1.0;
 
+      // Compound-specific operating window grip bonus / out-of-window penalty
+      const thermalGripDelta =
+        s.carcassTemp < thermalWin.optMin
+          ? -clamp((thermalWin.optMin - s.carcassTemp) / 22, 0, 1) * 0.012
+          : s.carcassTemp > thermalWin.optMax
+            ? -clamp((s.carcassTemp - thermalWin.optMax) / 18, 0, 1) * 0.014
+            : 0.0025;
+
       const rawMult =
         env.gripFactor *
         cmpdBonus *
         fuelModeMult *
         inp.wetSpeedMult *
-        (1 + fuelBonus + wetLineBonus) *
+        (1 + fuelBonus + wetLineBonus + thermalGripDelta) *
         (1 -
           lifePenalty -
           dirtyPenalty -
@@ -398,6 +565,7 @@ export function createF1Physics(carCount: number, trackLengthM = 5412) {
           blisterPenalty -
           marblePenalty -
           warmupPenalty -
+          weatherTransPenalty -
           licoTrim -
           aeroDmg -
           mechDmg);
@@ -424,9 +592,18 @@ export function createF1Physics(carCount: number, trackLengthM = 5412) {
         0.72,
         1.07,
       );
-      const tempOverheatWear = s.carcassTemp > 106 ? (s.carcassTemp - 106) * 0.025 : 0;
+      const isWetCompound = inp.tyre === 'INTER' || inp.tyre === 'WET';
+      const winSpan = Math.max(10, thermalWin.optMax - thermalWin.optMin);
+      const baseThermalLoad =
+        inp.tyre === 'HARD' ? 0.14 : inp.tyre === 'MEDIUM' ? 0.1 : inp.tyre === 'SOFT' ? 0.04 : 0;
+      const thermalLoadWear = isWetCompound
+        ? 0
+        : baseThermalLoad + clamp((s.carcassTemp - thermalWin.optMin) / winSpan, 0, 1) * 0.08;
+      const tempOverheatWear =
+        s.carcassTemp > thermalWin.optMax ? (s.carcassTemp - thermalWin.optMax) * 0.03 : 0;
       s.wearMultiplier = clamp(
         (((1 +
+          thermalLoadWear +
           (s.dirtyAirLossPct / 18) * 0.18 +
           (s.blistering / 100) * 0.25 +
           (s.graining / 100) * 0.12 +
@@ -446,9 +623,14 @@ export function createF1Physics(carCount: number, trackLengthM = 5412) {
     step,
     getCar: (index: number): CarPhysicsSnapshot => states[index] ?? states[0],
     getTrackEnv: (): TrackEnvSnapshot => env,
-    /** Updates the reference lap length (m) for slipstream/dirty-air distances when the circuit changes. */
+    setCircuitParams,
+    /** Updates the reference lap length (m) for slipstream/dirty-air distances and infers proportional refLapSec for legacy callers. */
     setTrackLength: (m: number) => {
-      trackLenM = m > 0 ? m : 5412;
+      const len = m > 0 ? m : 5412;
+      setCircuitParams({
+        trackLengthM: len,
+        refLapSec: clamp(97.5 * (len / 5412), 55, 140),
+      });
     },
   };
 }

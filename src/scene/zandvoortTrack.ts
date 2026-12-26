@@ -10,8 +10,10 @@ import type { BahrainTrack, BroadcastCam } from './bahrainTrack';
 import {
   DEFAULT_GARAGE_TEAMS,
   DEFAULT_TEAM_COLORS,
+  GARAGE_BAY_SPAN_M,
   type TrackFrame,
   buildRibbonGeometry,
+  buildTeamGarageBays,
   buildWobbleDiscGeometry,
   createGrandstand,
   createTrackClearanceHelper,
@@ -23,9 +25,10 @@ import {
   makeFloodlightGlowTexture,
   makeKerbTexture,
   makeRunoffTexture,
-  makeTeamSignTexture,
   sampleTrackFrame,
   validateIndexedGeometries,
+  makePitFloorProfile,
+  drapeAlongPitRoad,
 } from './trackShared';
 
 /**
@@ -38,7 +41,7 @@ import {
  *    embankment skirts (plus a dedicated pit-side skirt merged into the right skirt mesh).
  *  - RIGHT-hand (+1) F1 pit lane with surveyed edge profile (`zandvoortPitLaneEdges`, fast lane 10.6 m,
  *    box lane 15.6 m), solid pit wall + orange cap, 11 team garage bays + illuminated signs, and the
- *    176 m main pit building (11 white mullions, glass upper floor, skylights, orange fascia, rooftop
+ *    228.5 m main pit building (white mullions, glass upper floor, skylights, orange fascia, rooftop
  *    banners "ZANDVOORT / DUTCH GP / CIRCUIT ZANDVOORT").
  *  - Real OSM paddock polygon slab (y=1.12) with 14 team trucks in two rows.
  *  - 9 grandstands (Hoofdtribune, Tarzanbocht, Hugenholtz, Hunserug, Scheivlak, Masters, CM.com,
@@ -73,8 +76,8 @@ const PIT_EDGE_KNOTS: readonly (readonly [number, number, number])[] = [
   [4240, 9.5, 20.5],
   [4273, 7.25, 21.45],
   [4441, 7.25, 21.45],
-  [4457, 8.2, 14.4],
-  [4508, 9.0, 14.4],
+  [4500, 8.8, 21.45], // full width 36 m past the last box: parked Safety Car
+  [4520, 9.0, 14.4],
   [4574, 9.2, 14.6],
   [4609, 9.7, 15.3],
   [4628, 10.0, 15.6],
@@ -134,9 +137,15 @@ const LAKE_WATER_Y = -0.95;
 const PADDOCK_Y = 1.12;
 const PIT_BUILDING_Y = 5.05;
 const PIT_BUILDING_DEPTH = 19.5;
-const PIT_BUILDING_LEN = 176;
+/** Pit boxes, metres after S/F: as far apart as the straight between the entry kink and the pit exit allows. */
+const PIT_BOX_FIRST = 0;
+const PIT_BOX_STEP = 20.5;
+const PIT_BOX_LAST = PIT_BOX_FIRST + 10 * PIT_BOX_STEP;
+const PIT_BUILDING_MID = (PIT_BOX_FIRST + PIT_BOX_LAST) / 2;
+const PIT_BUILDING_LEN = 11 * PIT_BOX_STEP + 3;
+const PIT_WALL_FROM = -12;
+const PIT_WALL_TO = PIT_BOX_LAST + 30;
 const PIT_FRONT_X = PIT_BUILDING_DEPTH / 2; // local +X = LEFT = toward track
-const BAY_LAT = 22.3;
 
 function clampNum(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -391,8 +400,8 @@ export function createZandvoortTrack(): BahrainTrack {
   const afterSFAt = (t: number): number => ((((t - SF_T) % 1) + 1) % 1) * length;
   const PIT_LANE_START_T = tAt(ZANDVOORT_PIT_ENTRY_AFTERSF);
   const PIT_LANE_END_T = tAt(ZANDVOORT_PIT_EXIT_AFTERSF);
-  const PIT_WALL_START_T = tAt(12);
-  const PIT_WALL_END_T = tAt(184);
+  const PIT_WALL_START_T = tAt(PIT_WALL_FROM);
+  const PIT_WALL_END_T = tAt(PIT_WALL_TO);
   const inPitZoneT = (t: number) => t >= PIT_LANE_START_T && t <= PIT_LANE_END_T;
   const inPitWallZoneT = (t: number) => t >= PIT_WALL_START_T && t <= PIT_WALL_END_T;
 
@@ -435,6 +444,14 @@ export function createZandvoortTrack(): BahrainTrack {
   const bankAt = (t: number): number => bank1500[frameIdx(t)];
   const pitLeftAt = (t: number): number => pitL1500[frameIdx(t)];
   const pitRightAt = (t: number): number => pitR1500[frameIdx(t)];
+  // The car path needs a continuous edge: the nearest-frame lookup steps up to 0.57 m between frames.
+  const lerpFrames = (table: Float32Array, t: number): number => {
+    const x = (((t % 1) + 1) % 1) * SAMPLES;
+    const k = Math.floor(x) % SAMPLES;
+    return table[k] + (table[(k + 1) % SAMPLES] - table[k]) * (x - Math.floor(x));
+  };
+  const pitPathLeftAt = (t: number): number => lerpFrames(pitL1500, t);
+  const pitPathRightAt = (t: number): number => lerpFrames(pitR1500, t);
   const pitWidthAt = (t: number): number => {
     const k = frameIdx(t);
     return pitR1500[k] - pitL1500[k];
@@ -1130,20 +1147,23 @@ export function createZandvoortTrack(): BahrainTrack {
   group.add(gantry);
 
   // =====================================================================================
-  // MAIN PIT BUILDING (176 m x 19.5 m; front facade lat is scanned against every local frame)
+  // MAIN PIT BUILDING (228.5 m x 19.5 m; front facade lat is scanned against every local frame)
   // =====================================================================================
-  const tMid = tAt(96);
+  const tMid = tAt(PIT_BUILDING_MID);
   const fm = sampleTrackFrame(curve, tMid);
-  const bYaw = Math.atan2(fm.tan.x, fm.tan.z);
+  // Heading of the whole row, not of its midpoint: the straight bends slightly, the facade stays close to every box
+  const rowA = curve.getPointAt(tAt(PIT_BOX_FIRST));
+  const rowB = curve.getPointAt(tAt(PIT_BOX_LAST));
+  const bYaw = Math.atan2(rowB.x - rowA.x, rowB.z - rowA.z);
   // rotation.y = bYaw maps local +X -> (tan.z, 0, -tan.x) = LEFT (toward track); local +Z -> tangent.
   const lux = Math.cos(bYaw);
   const luz = -Math.sin(bYaw);
   const lzx = Math.sin(bYaw);
   const lzz = Math.cos(bYaw);
   let minFacadeLat = Infinity;
-  for (let a = 8; a <= 184; a += 4) {
-    const wx = fm.pos.x + lux * PIT_FRONT_X + lzx * (a - 96);
-    const wz = fm.pos.z + luz * PIT_FRONT_X + lzz * (a - 96);
+  for (let a = PIT_BOX_FIRST - 12; a <= PIT_BOX_LAST + 12; a += 4) {
+    const wx = fm.pos.x + lux * PIT_FRONT_X + lzx * (a - PIT_BUILDING_MID);
+    const wz = fm.pos.z + luz * PIT_FRONT_X + lzz * (a - PIT_BUILDING_MID);
     const ff = sampleTrackFrame(curve, tAt(a));
     const lat = (wx - ff.pos.x) * ff.right.x + (wz - ff.pos.z) * ff.right.z;
     if (lat < minFacadeLat) minFacadeLat = lat;
@@ -1162,40 +1182,48 @@ export function createZandvoortTrack(): BahrainTrack {
   pitBuilding.position.set(bCx, bY, bCz);
   pitBuilding.rotation.y = bYaw;
 
-  const bFound = new THREE.Mesh(new THREE.BoxGeometry(20.5, 5.0, 177.5), darkConcreteMat);
+  const bFound = new THREE.Mesh(new THREE.BoxGeometry(20.5, 5.0, PIT_BUILDING_LEN + 1.5), darkConcreteMat);
   bFound.position.set(0, -2.5, 0);
-  const bGround = new THREE.Mesh(new THREE.BoxGeometry(PIT_BUILDING_DEPTH, 4.2, PIT_BUILDING_LEN), concreteMat);
-  bGround.position.set(0, 1.9, 0);
-  const bBase = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.7, PIT_BUILDING_LEN), darkConcreteMat);
-  bBase.position.set(9.78, 0.15, 0);
-  const bBand1 = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.5, 177), whiteMat);
+  // Ground floor set back behind real V4-02 recessed garage bays (elevated building base at PIT_BUILDING_Y).
+  const BAY_FACADE_X = PIT_FRONT_X; // 9.75 local => facade lat +21.97 m
+  const BAY_DEPTH = 7.2;
+  const BAY_HEIGHT = 3.0;
+  const WALL_HEIGHT = 4.7; // covers the first white band, so the boom over the pit boxes stays below the wall top
+  const GARAGE_FACADE_LAT = 21.97; // scanned min facade lateral used for centerLat
+  const lowerBackFrontX = BAY_FACADE_X - BAY_DEPTH - 0.15;
+  const bGround = new THREE.Mesh(
+    new THREE.BoxGeometry(lowerBackFrontX + PIT_BUILDING_DEPTH * 0.5, WALL_HEIGHT, PIT_BUILDING_LEN),
+    concreteMat,
+  );
+  bGround.position.set((lowerBackFrontX - PIT_BUILDING_DEPTH * 0.5) * 0.5, WALL_HEIGHT * 0.5, 0);
+  const bBand1 = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.5, PIT_BUILDING_LEN + 1), whiteMat);
   bBand1.position.set(9.8, 4.25, 0);
-  const bBand2 = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.35, 176.6), whiteMat);
+  const bBand2 = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.35, PIT_BUILDING_LEN + 0.6), whiteMat);
   bBand2.position.set(9.79, 7.25, 0);
-  const bGlass = new THREE.Mesh(new THREE.BoxGeometry(19.2, 5.7, 173.6), glassDeepMat);
+  const bGlass = new THREE.Mesh(new THREE.BoxGeometry(19.2, 5.7, PIT_BUILDING_LEN - 2.4), glassDeepMat);
   bGlass.position.set(0, 7.35, 0);
-  const bRoof = new THREE.Mesh(new THREE.BoxGeometry(21.2, 0.7, 178.4), whiteMat);
+  const bRoof = new THREE.Mesh(new THREE.BoxGeometry(21.2, 0.7, PIT_BUILDING_LEN + 2.4), whiteMat);
   bRoof.position.set(0.35, 10.55, 0);
-  const bFascia = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.7, 178.6), orangeMat);
+  const bFascia = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.7, PIT_BUILDING_LEN + 2.6), orangeMat);
   bFascia.position.set(10.95, 10.55, 0);
-  const bCoping = new THREE.Mesh(new THREE.BoxGeometry(21.5, 0.18, 178.8), whiteMat);
+  const bCoping = new THREE.Mesh(new THREE.BoxGeometry(21.5, 0.18, PIT_BUILDING_LEN + 2.8), whiteMat);
   bCoping.position.set(0.35, 11.0, 0);
-  pitBuilding.add(bFound, bGround, bBase, bBand1, bBand2, bGlass, bRoof, bFascia, bCoping);
-  for (const sz of [-88.3, 88.3]) {
+  pitBuilding.add(bFound, bGround, bBand1, bBand2, bGlass, bRoof, bFascia, bCoping);
+  for (const sz of [-PIT_BUILDING_LEN * 0.5 - 0.3, PIT_BUILDING_LEN * 0.5 + 0.3]) {
     const ew = new THREE.Mesh(new THREE.BoxGeometry(19.6, 6.2, 0.8), concreteMat);
     ew.position.set(-0.1, 7.4, sz);
     pitBuilding.add(ew);
   }
   for (const sx of [-5, 0, 5]) {
-    const sk = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.45, 128), glassMat);
+    const sk = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.45, PIT_BUILDING_LEN - 48), glassMat);
     sk.position.set(sx, 11.12, 0);
     pitBuilding.add(sk);
   }
-  // 30 white mullion fins on the upper glass facade (front face local x = 9.75 -> lat >= 21.97)
-  const finCount = 30;
+  // White mullion fins on the upper glass facade (front face local x = 9.75 -> lat >= 21.97)
+  const finCount = Math.round(PIT_BUILDING_LEN / 5.86);
   const fins = new THREE.InstancedMesh(new THREE.BoxGeometry(0.3, 5.7, 0.22), whiteMat, finCount);
   for (let i = 0; i < finCount; i++) {
-    dummy.position.set(9.6, 7.35, -85 + i * 5.862);
+    dummy.position.set(9.6, 7.35, (i - (finCount - 1) / 2) * 5.862);
     dummy.rotation.set(0, 0, 0);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
@@ -1233,44 +1261,51 @@ export function createZandvoortTrack(): BahrainTrack {
     pitBuilding.add(mast, flag);
   }
   group.add(pitBuilding);
+  // The pit road is not level: floors, walls and roof lines follow it so every garage door meets its pit box
+  const pitFloorY = makePitFloorProfile(
+    curve,
+    pitBuilding.position,
+    pitBuilding.rotation.y,
+    21.97,
+    tMid - (PIT_BUILDING_LEN * 0.5 + 15) / length,
+    tMid + (PIT_BUILDING_LEN * 0.5 + 15) / length,
+  );
+  drapeAlongPitRoad(pitBuilding.children, pitBuilding, pitFloorY);
 
   // =====================================================================================
-  // 11 TEAM GARAGE BAYS + ILLUMINATED SIGNS (aligned to teamBoxes afterSF 20 + 15.6*idx)
+  // 11 TEAM PIT BOXES + SHARED V4-02 GARAGE BAY ROW (aligned to the pit boxes)
   // =====================================================================================
   const teamBoxes: Record<string, number> = {};
+  const bayZ: number[] = [];
   DEFAULT_GARAGE_TEAMS.forEach((tm, idx) => {
-    teamBoxes[tm.code] = tAt(20 + 15.6 * idx);
+    const sBay = PIT_BOX_FIRST + PIT_BOX_STEP * idx;
+    teamBoxes[tm.code] = tAt(sBay);
+    // The straight building meets the slightly curved pit road: every bay goes where its box really is
+    const f = sampleTrackFrame(curve, teamBoxes[tm.code]);
+    const dx = f.pos.x + f.right.x * GARAGE_FACADE_LAT - pitBuilding.position.x;
+    const dz = f.pos.z + f.right.z * GARAGE_FACADE_LAT - pitBuilding.position.z;
+    bayZ.push(dx * Math.sin(pitBuilding.rotation.y) + dz * Math.cos(pitBuilding.rotation.y));
   });
-  for (const tm of DEFAULT_GARAGE_TEAMS) {
-    const bf = sampleTrackFrame(curve, teamBoxes[tm.code]);
-    const bay = new THREE.Group();
-    bay.name = `zandvoort_garage_${tm.code}`;
-    bay.position.set(bf.pos.x + bf.right.x * BAY_LAT, bf.pos.y, bf.pos.z + bf.right.z * BAY_LAT);
-    bay.rotation.y = Math.atan2(bf.tan.x, bf.tan.z);
-    // local +X = toward the track (lat = BAY_LAT - x)
-    const podium = new THREE.Mesh(new THREE.BoxGeometry(1.25, 7.3, 14.6), darkConcreteMat);
-    podium.position.set(-0.475, 0.35, 0);
-    const opening = new THREE.Mesh(new THREE.BoxGeometry(0.26, 3.1, 11.4), garageDarkMat);
-    opening.position.set(0.18, 1.55, 0);
-    const bayColorMat = new THREE.MeshBasicMaterial({ color: tm.color });
-    const frameL = new THREE.Mesh(new THREE.BoxGeometry(0.3, 3.35, 0.5), bayColorMat);
-    frameL.position.set(0.25, 1.65, -5.75);
-    const frameR = new THREE.Mesh(new THREE.BoxGeometry(0.3, 3.35, 0.5), bayColorMat);
-    frameR.position.set(0.25, 1.65, 5.75);
-    const frameTop = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.35, 12.0), bayColorMat);
-    frameTop.position.set(0.25, 3.32, 0);
-    const signBack = new THREE.Mesh(new THREE.BoxGeometry(0.2, 2.3, 11.8), darkConcreteMat);
-    signBack.position.set(0.34, 5.15, 0);
-    const sign = new THREE.Mesh(
-      new THREE.PlaneGeometry(11.2, 2.0),
-      new THREE.MeshBasicMaterial({ map: makeTeamSignTexture(tm.code, tm.fullName, tm.color) }),
-    );
-    sign.rotation.y = Math.PI / 2;
-    sign.position.set(0.46, 5.15, 0);
-    sign.name = `zandvoort_team_sign_${tm.code}`;
-    bay.add(podium, opening, frameL, frameR, frameTop, signBack, sign);
-    group.add(bay);
-  }
+  const garageRow = buildTeamGarageBays({
+    teams: DEFAULT_GARAGE_TEAMS,
+    bayZ,
+    bayWidth: PIT_BOX_STEP - 1.9,
+    bayDepth: BAY_DEPTH,
+    bayHeight: BAY_HEIGHT,
+    wallHeight: WALL_HEIGHT,
+    rowMinZ: -PIT_BUILDING_LEN * 0.5,
+    rowMaxZ: PIT_BUILDING_LEN * 0.5,
+    boxLaneDistance: GARAGE_FACADE_LAT - ZANDVOORT_PIT_BOX_LAT,
+    floorY: pitFloorY,
+    stallSpanM: GARAGE_BAY_SPAN_M,
+    nameplateWidth: 13.8,
+    nameplateHeight: 0.9,
+    nameplateY: 3.5,
+    facadeColor: 0xd8dee6,
+    namePrefix: 'zandvoort_pit',
+  });
+  garageRow.position.x = BAY_FACADE_X - 0.18;
+  pitBuilding.add(garageRow);
 
   // =====================================================================================
   // PADDOCK TERRACE SLAB (real OSM polygon, top y = 1.12) & 14 TEAM TRUCKS
@@ -1295,10 +1330,11 @@ export function createZandvoortTrack(): BahrainTrack {
     if (clearance.boxClearance(wx, wz, bYaw, 4.4, 12.8) < 6.0) return;
     truckSpots.push({ lx, lz });
   };
-  for (let k = 0; k < 11; k++) tryTruck(-25.7, -76 + k * 14);
-  for (let k = 0; k < 11; k++) tryTruck(-37.7, -76 + k * 14);
+  const truckZ0 = 20 - PIT_BUILDING_MID; // the paddock does not move with the row of garages
+  for (let k = 0; k < 11; k++) tryTruck(-25.7, truckZ0 + k * 14);
+  for (let k = 0; k < 11; k++) tryTruck(-37.7, truckZ0 + k * 14);
   if (truckSpots.length < 14) {
-    for (let k = 0; k < 14; k++) tryTruck(-49.7, -76 + k * 14);
+    for (let k = 0; k < 14; k++) tryTruck(-49.7, truckZ0 + k * 14);
   }
   if (truckSpots.length < 14) console.warn(`[zandvoort] only ${truckSpots.length}/14 truck spots passed clearance`);
   const nTrucks = truckSpots.length;
@@ -2113,6 +2149,17 @@ export function createZandvoortTrack(): BahrainTrack {
       exitT: PIT_LANE_END_T,
       fastLaneOffset: ZANDVOORT_PIT_FAST_LAT,
       boxLaneOffset: ZANDVOORT_PIT_BOX_LAT,
+      scParkT: tAt(PIT_BOX_LAST + 23),
+      speedLimitStartT: 0.01938,
+      speedLimitEndT: 0.12503,
+      garageBayOffset: GARAGE_FACADE_LAT + 0.8,
+      garageBaySpanM: GARAGE_BAY_SPAN_M,
+      laneStartT: PIT_LANE_START_T,
+      laneEndT: PIT_LANE_END_T,
+      pitInnerLat: 7.25,
+      pitOuterLat: 21.45,
+      pitEdgeLeftAt: pitPathLeftAt,
+      pitEdgeRightAt: pitPathRightAt,
       teamBoxes,
       teamColors: { ...DEFAULT_TEAM_COLORS },
     },

@@ -1,7 +1,67 @@
+import { DEFAULT_PLAYER_TEAM_SHORT } from '../data/teamsDatabase';
 import { portrait } from '../ui/landscape';
 import * as THREE from 'three';
 import type { BahrainTrack } from './bahrainTrack';
+import {
+  PIT_BOX_BRAKE_KMH_S,
+  PIT_QUEUE_DIRECT_M,
+  PIT_TURN_LAT_ACC,
+  PIT_TURN_LAT_C,
+  PIT_TURN_LAT_JERK,
+  PIT_TURN_LAT_K,
+  PIT_TURN_LAT_RATE,
+  PIT_TURN_TRACK_RATE,
+  inRedQueueApproach,
+  inStandardPitEntryWindow,
+  inStandardRedPitFunnel,
+  isBeforePitWall,
+  isPastPitWall,
+  pitBoxSpeedKmh,
+  pitFwdT,
+  PIT_FOLLOW_RANGE_M,
+  PIT_HOLD_STEP_SEC,
+  PIT_MATE_AHEAD_M,
+  PIT_TIGHT_BLOCK_M,
+  PIT_TIGHT_EXIT_KMH,
+  PIT_TIGHT_GAP_M,
+  PIT_TIGHT_HOLD_M,
+  PIT_TIGHT_LOOK_M,
+  pitFollowSpeedKmh,
+  pitPathsCross,
+  pitBoxStepBehindM,
+  pitExitBlocked,
+  pitPullOutKmh,
+  pitQueueSpeedKmh,
+  pitQueueBlend,
+  pitQueueOutM,
+  pitReleaseUnsafe,
+  pitRedSnapAnchorT,
+  pitRedStopAnchorT,
+  pitRedTeleportAnchorT,
+  pitScParkT,
+  pitSpeedCapKmh,
+  pitTightWindowM,
+  pitTurnWindowM,
+  inPitArc,
+  wrapPitT,
+} from './pitTiming';
 import { CIRCUITS, createCircuitTrack, loadCircuitTrack, type CircuitId } from './circuitTracks';
+import {
+  SC_DRAW_POS_RATE,
+  SC_DRAW_TURN_RATE,
+  computePitPathLane,
+  onCustomPitRoad,
+  planScPit,
+  scTopKmh,
+  scWaitLane,
+  steerScLane,
+  stepScPit,
+  type PitPathBounds,
+  type ScDriveState,
+  type ScPitPlan,
+  type TeamGarageSpec,
+} from './trackShared';
+import { assignPitBoxes } from './garageOrder';
 import type { RaceTimeOfDay } from '../config/calendar2026';
 import { createF1Car2026, type F1Car2026Rig } from './f1Car2026';
 import { createPitCrewSystem, type ActivePitStopInfo } from './pitCrew';
@@ -73,11 +133,24 @@ export interface CarPitInfo {
 export interface RaceSceneController {
   setCameraPreset: (preset: CameraPreset) => void;
   setActiveCar: (index: number) => void;
+  getCameraState: () => {
+    preset: CameraPreset;
+    camCarIdx: number;
+    pos: { x: number; y: number; z: number };
+    lookAt: { x: number; y: number; z: number };
+    fov: number;
+    zoomScale: number;
+    pull: number;
+    garageCamActive: boolean;
+    activeBroadcastIdx: number;
+    groundY: number;
+  };
   /** 07-minimap: re-syncs the minimap backing store with its CSS content box (crisp compact/expanded map). */
   setMinimapViewSize: (cssWidth: number, cssHeight: number) => void;
   setQuality: (quality: QualityPreset) => void;
   getQuality: () => QualityPreset;
   setSpeedMultiplier: (mult: SpeedMultiplier) => void;
+  consumeSimSeconds: () => number;
   setRenderPaused: (paused: boolean) => void;
   setRaceFlag: (flag: RaceFlag) => void;
   setLeaderCar: (index: number) => void;
@@ -164,6 +237,15 @@ const DEFAULT_PERSONALITY: DriverPersonality = {
   apexStyle: 0,
 };
 
+/** Deterministic lights-out reaction (s): sharper & more consistent drivers react sooner and scatter less. */
+const launchReactionSec = (car: number, skill: number, consistency: number) =>
+  0.17 + (1 - skill) * 0.12 + (((car * 37) % 7) / 6) * (0.04 + (1 - consistency) * 0.2);
+/** FIA 2026 active aero: X-Mode <-> Z-Mode flap travel completes within 400 ms. */
+const AERO_TRAVEL_SEC = 0.38;
+const smoothstep01 = (v: number) => {
+  const t = v < 0 ? 0 : v > 1 ? 1 : v;
+  return t * t * (3 - 2 * t);
+};
 const SIM_STEP = 0.05; // finer 20Hz sub-step for silky-smooth damping
 interface LightingPreset {
   top: number;
@@ -325,25 +407,6 @@ function createSkyDome(): THREE.Mesh {
   return mesh;
 }
 
-function assignPitBoxes(track: BahrainTrack, order: readonly string[]): void {
-  const lane = track.pitLaneInfo;
-  // Forward distance to pit exit handles tracks crossing the lap boundary.
-  const toExit = (t: number) => (lane.exitT - t + 1) % 1;
-  const slots = [...new Set(Object.values(lane.teamBoxes))].sort((a, b) => toExit(a) - toExit(b));
-  if (!order.length || slots.length < 2) return;
-  const boxes: Record<string, number> = {};
-  order.forEach((team, i) => {
-    // Fit a 12th entrant inside the existing garage span on 11-box tracks.
-    if (order.length <= slots.length || i === 0) boxes[team] = slots[i];
-    else if (i === order.length - 1) boxes[team] = slots[slots.length - 1];
-    else {
-      const span = toExit(slots[slots.length - 1]) - toExit(slots[0]);
-      boxes[team] = (slots[0] - span * i / (order.length - 1) + 1) % 1;
-    }
-  });
-  lane.teamBoxes = boxes;
-}
-
 export function createRaceScene(
   canvas: HTMLCanvasElement,
   minimapCanvas: HTMLCanvasElement | null,
@@ -377,6 +440,8 @@ export function createRaceScene(
   },
   initialCircuitId: CircuitId = 'bahrain',
   initialGarageOrder: readonly string[] = [],
+  /** Name and colour of the player's own 12th team; the 11 regular teams are known. */
+  extraGarageTeam?: TeamGarageSpec,
 ): RaceSceneController {
   const isMobileCoarse =
     typeof window !== 'undefined' &&
@@ -422,12 +487,12 @@ export function createRaceScene(
 
   let disposed = false;
   let currentCircuitId: CircuitId = 'bahrain';
-  let requestedCircuitId: CircuitId = initialCircuitId;
+  let requestedCircuitId: CircuitId = 'bahrain';
   let circuitLoadSeq = 0;
   let track: BahrainTrack = createCircuitTrack('bahrain');
   let curveLut: CurveLUT = buildCurveLUT(track.curve);
   let garageOrder = initialGarageOrder;
-  assignPitBoxes(track, garageOrder);
+  assignPitBoxes(track, garageOrder, extraGarageTeam);
   scene.add(track.group);
   let pitCrew = createPitCrewSystem(scene, track);
   let victoryCeremony: PodiumCeremonySystem | null = null;
@@ -472,8 +537,33 @@ export function createRaceScene(
   const scVisualQuat = new THREE.Quaternion();
   let scVisualInit = false;
   let scStage: ScStage = 'PARKED';
-  let scTrackT = track.pitLaneInfo.samplePitFrame ? 0.056 : 0.086;
-  let scLane = track.pitLaneInfo.fastLaneOffset;
+  let scTrackT = pitScParkT(track.pitLaneInfo);
+  let scParkLane = track.pitLaneInfo.scParkLane ?? track.pitLaneInfo.boxLaneOffset;
+  let scLane = scParkLane;
+  const halfWidthAtPitT = (t: number): number =>
+    track.getHalfWidthAt ? track.getHalfWidthAt(t) : track.halfWidth;
+  /** Scratch copy of the Safety Car state for the shared drive model (trackShared.ts). */
+  const scDrive: ScDriveState = { t: 0, lane: 0, laneVel: 0, speed: 0, slip: 0 };
+  let scPlan: ScPitPlan;
+  const steerSc = (target: number, h: number) => {
+    scDrive.lane = scLane;
+    scDrive.speed = scSpeed;
+    scDrive.t = scTrackT;
+    steerScLane(scDrive, target, scPlan, false, h);
+    scLane = scDrive.lane;
+  };
+  const scTanA = new THREE.Vector3();
+  const scTanB = new THREE.Vector3();
+  const driveScInPit = (returning: boolean, h: number): boolean => {
+    scDrive.t = scTrackT;
+    scDrive.lane = scLane;
+    scDrive.speed = scSpeed;
+    const done = stepScPit(scDrive, scPlan, track.pitLaneInfo, halfWidthAtPitT, track.length, pitLimit, returning, h, pitPathBoundsScratch);
+    scTrackT = scDrive.t;
+    scLane = scDrive.lane;
+    scSpeed = scDrive.speed;
+    return done;
+  };
   let scSpeed = 0;
   let scLightsOn = false;
   let scLightsGreen = false;
@@ -569,14 +659,18 @@ export function createRaceScene(
     sparkMeshes.push(sm);
     sparkVel.push(new THREE.Vector3());
   }
-  const spawnSparks = (origin: THREE.Vector3, count: number) => {
+  const spawnSparks = (origin: THREE.Vector3, count: number, energy = 1) => {
     let left = count;
     for (let s = 0; s < SPARK_COUNT && left > 0; s++) {
       if (sparkLife[s] <= 0) {
         sparkLife[s] = 0.45 + Math.random() * 0.25;
         sparkMeshes[s].visible = true;
         sparkMeshes[s].position.set(origin.x, origin.y + 0.28, origin.z);
-        sparkVel[s].set((Math.random() - 0.5) * 18, 2.2 + Math.random() * 5.2, (Math.random() - 0.5) * 18);
+        sparkVel[s].set(
+          (Math.random() - 0.5) * 18 * energy,
+          (2.2 + Math.random() * 5.2) * energy,
+          (Math.random() - 0.5) * 18 * energy,
+        );
         left--;
       }
     }
@@ -668,6 +762,9 @@ export function createRaceScene(
   const carVisLaneMid: number[] = [];
   const carVisLanePrev: number[] = [];
   const carVisLaneVel: number[] = [];
+  // V4-05 visual state: laps run (fuel-load proxy for skid sparks) & AI lockup smoke timer
+  const carLapsRun = new Uint16Array(carCount);
+  const lockupSmokeTimer = new Float32Array(carCount);
   const carInputs: CarSimInput[] = [...initialCars];
   const contactCooldown = new Map<number, number>();
 
@@ -691,6 +788,7 @@ export function createRaceScene(
   const pitLastTyreChange: number[] = [];
   const pitLastServedPen: number[] = [];
   const pitHoldTimer: number[] = [];
+  const pitTightExit: number[] = []; // 1 = left the box past a car standing in the next one (Monaco)
   const doubleStackNotified: boolean[] = [];
   const inGarage: boolean[] = [];
   let sessionKind: SessionKind = 'RACE';
@@ -748,7 +846,7 @@ export function createRaceScene(
     carVisLaneVel.push(0);
 
     const sk = initialCars[i].personality?.skill ?? 0.7;
-    launchDelay.push(0.18 + (1 - sk) * 0.14 + ((i * 37) % 7) * 0.015);
+    launchDelay.push(launchReactionSec(i, sk, initialCars[i].personality?.consistency ?? 0.8));
     carCrossedLaunchSf.push(false);
 
     pitRequested.push(false);
@@ -764,6 +862,7 @@ export function createRaceScene(
     pitLastTyreChange.push(0);
     pitLastServedPen.push(0);
     pitHoldTimer.push(0);
+    pitTightExit.push(0);
     doubleStackNotified.push(false);
     inGarage.push(false);
 
@@ -797,7 +896,15 @@ export function createRaceScene(
 
   // ---- Per-driver AI (recreated when the active 1:1 circuit is swapped)
   const aiPersonalities = initialCars.map((c) => c.personality ?? DEFAULT_PERSONALITY);
-  let ai = createRaceAI(track, aiPersonalities, aiCallbacks, ACTIVE_REGULATIONS);
+  // V4-05: front-tyre lockup smoke is driven straight from the AI mistake event (visual only)
+  const sceneAiCallbacks: RaceAICallbacks = {
+    ...aiCallbacks,
+    onMistake(car, kind) {
+      if (kind === 'LOCKUP') lockupSmokeTimer[car] = 0.9;
+      aiCallbacks?.onMistake?.(car, kind);
+    },
+  };
+  let ai = createRaceAI(track, aiPersonalities, sceneAiCallbacks, ACTIVE_REGULATIONS);
   const frames: AICarFrame[] = initialCars.map(() => ({ t: 0, lane: 0, speedKmh: 0, baseKmh: 0, tyreLife: 100 }));
   const decisions: AIDecision[] = initialCars.map((_, i) => ({
     targetLane: carLane[i],
@@ -807,6 +914,7 @@ export function createRaceScene(
 
   let activeCarIndex = 0;
   let speedMultiplier: SpeedMultiplier = 1;
+  let elapsedSimSeconds = 0;
   let renderPaused = false;
 
   // ---- Camera / Input (F1 Manager PC Presets)
@@ -890,9 +998,19 @@ export function createRaceScene(
   };
 
   const getPinchDist = () => {
-    const pts = Array.from(pointers.values());
-    if (pts.length < 2) return 0;
-    return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    let x0 = 0;
+    let y0 = 0;
+    let count = 0;
+    for (const p of pointers.values()) {
+      if (count === 0) {
+        x0 = p.x;
+        y0 = p.y;
+      } else if (count === 1) {
+        return Math.hypot(x0 - p.x, y0 - p.y);
+      }
+      count++;
+    }
+    return 0;
   };
   const applyZoom = (delta: number) => {
     if (preset === 'inspect') orbitDist = THREE.MathUtils.clamp(orbitDist + delta, 1.8, 45.0);
@@ -907,7 +1025,8 @@ export function createRaceScene(
     if (!prev) return;
     const dx = e.clientX - prev.x;
     const dy = e.clientY - prev.y;
-    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    prev.x = e.clientX;
+    prev.y = e.clientY;
     if (pointers.size === 1) {
       if (preset === 'inspect') {
         orbitYaw -= dx * 0.008;
@@ -953,6 +1072,13 @@ export function createRaceScene(
   // in both compact and expanded states; drawing happens in CSS pixels via setTransform.
   const mmCtx = minimapCanvas?.getContext('2d') ?? null;
   const mmClampDpr = () => Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+  // Tracked by an observer: asking the element itself forces a page layout on every frame.
+  let mmOnScreen = true;
+  if (minimapCanvas && typeof IntersectionObserver !== 'undefined') {
+    new IntersectionObserver((entries) => {
+      mmOnScreen = entries[entries.length - 1].isIntersecting;
+    }).observe(minimapCanvas);
+  }
   let mmCssW = Math.max(1, minimapCanvas?.clientWidth || minimapCanvas?.width || 90);
   let mmCssH = Math.max(1, minimapCanvas?.clientHeight || minimapCanvas?.height || 68);
   let mmDpr = mmClampDpr();
@@ -1050,7 +1176,7 @@ export function createRaceScene(
   let minimapTimer = 0;
   const drawMinimap = () => {
     if (!mmCtx || !minimapCanvas) return;
-    if (mmCssW < 8 || mmCssH < 8 || minimapCanvas.offsetParent === null) return;
+    if (mmCssW < 8 || mmCssH < 8 || !mmOnScreen) return;
     mmCtx.setTransform(mmDpr, 0, 0, mmDpr, 0, 0);
     mmCtx.clearRect(0, 0, mmCssW, mmCssH);
     // Marker size multiplier: 1 in the compact map, grows with the expanded map.
@@ -1139,9 +1265,9 @@ export function createRaceScene(
   const TEAM_CREW_BASE_SEC: Record<string, number> = {
     RBR: Math.max(1.98, defaultCrewSec - 0.25),
     MCL: Math.max(2.02, defaultCrewSec - 0.2),
-    APX: Math.max(2.05, defaultCrewSec - 0.16),
+    MER: Math.max(2.05, defaultCrewSec - 0.16),
     FER: defaultCrewSec - 0.06,
-    MER: defaultCrewSec,
+    RBS: defaultCrewSec + 0.08,
     AST: defaultCrewSec + 0.12,
     WIL: defaultCrewSec + 0.18,
     ALP: defaultCrewSec + 0.22,
@@ -1150,8 +1276,91 @@ export function createRaceScene(
     CAD: defaultCrewSec + 0.3,
   };
   // TASK-21: kru pit pemain (short tim aktif) + kelelahan 0..100 → peluang slow stop.
-  let playerPitCrewTeamShort = 'APX';
+  let playerPitCrewTeamShort: string = DEFAULT_PLAYER_TEAM_SHORT;
   let playerPitCrewFatiguePct = 0;
+
+  // ---- V4-03: Dual-bay garage parking + smooth GARAGE_EXIT / GARAGE_ENTRY animation state
+  // (zero allocations in hot loops: scalar metrics below are refreshed only on session/track changes)
+  const GARAGE_PARK_YAW = Math.PI / 2; // nose straight out toward the pit lane, aligned with the painted stall boxes
+  const garageAnimProg = new Float32Array(carCount);
+  const garageYawTarget = new Float32Array(carCount);
+  const garageSteerTarget = new Float32Array(carCount);
+  const garageSlot = new Uint8Array(carCount);
+  const garageEntryStartX = new Float32Array(carCount);
+  const garageEntryStartY = new Float32Array(carCount);
+  let garagePitSide = 1;
+  let garageBayLane = 0;
+  let garageStallLane = 0;
+  let garageStallOffsetM = 2.1;
+  let garageStallOffsetT = 0;
+  let garageStallDepthM = 5.2;
+  let garageFacadeLane = 0;
+  let garageMergeLenM = 16;
+  let pitWallMidT = 0.06;
+  let prevGarageCamFocus = false;
+
+  const refreshGarageMetrics = () => {
+    const info = track.pitLaneInfo;
+    garagePitSide = boxLaneOffset >= fastLaneOffset ? 1 : -1;
+    const configured = info.garageBayOffset ?? boxLaneOffset + garagePitSide * 5.2;
+    const deeperThanBox = (configured - boxLaneOffset) * garagePitSide > 0.25;
+    garageBayLane = Number.isFinite(configured) && deeperThanBox ? configured : boxLaneOffset + garagePitSide * 5.2;
+    garageFacadeLane = garageBayLane - garagePitSide * 0.8;
+    const baySpan = Math.max(2.4, info.garageBaySpanM ?? 5.0);
+    // Painted stall boxes (trackShared buildTeamGarageBays): two stalls at ±baySpan/2, box centre ≈3.45 m
+    // behind the facade (0.8 m recess + 2.65 m), so cars sit centred inside their painted boxes.
+    garageStallOffsetM = baySpan * 0.5;
+    garageStallOffsetT = garageStallOffsetM / Math.max(1, track.length);
+    garageStallLane = garageBayLane + garagePitSide * (info.samplePitFrame ? 0 : 2.65);
+    garageStallDepthM = Math.abs(garageStallLane - boxLaneOffset);
+    garageMergeLenM = Math.max(16, (garageStallLane - fastLaneOffset) * garagePitSide * 1.25);
+    const wallSpanT = (wallEndT - wallStartT + 1) % 1;
+    pitWallMidT = wallSpanT > 1e-4 ? (wallStartT + wallSpanT * 0.5) % 1 : 0.06;
+    scPlan = planScPit(info, halfWidthAtPitT, track.length, track.curve, (t) => track.getTargetSpeedKmh(t));
+    scParkLane = info.scParkLane ?? boxLaneOffset;
+  };
+
+  const refreshGarageSlots = () => {
+    for (let i = 0; i < carCount; i++) {
+      const tm = carInputs[i]?.teamShort;
+      let slot = 0;
+      for (let j = 0; j < i; j++) {
+        if (carInputs[j]?.teamShort === tm) {
+          slot = 1;
+          break;
+        }
+      }
+      garageSlot[i] = slot;
+    }
+  };
+
+  const garageStallTFor = (i: number): number => {
+    const boxT = teamBoxes[carInputs[i]?.teamShort] ?? teamBoxes[DEFAULT_PLAYER_TEAM_SHORT] ?? Object.values(teamBoxes)[0];
+    const dir = garageSlot[i] === 0 ? -1 : 1;
+    return (boxT + dir * garageStallOffsetT + 1) % 1;
+  };
+
+  const placeCarParkedInGarage = (i: number) => {
+    carT[i] = garageStallTFor(i);
+    carLane[i] = garageStallLane;
+    carFilteredTarget[i] = garageStallLane;
+    carLaneVel[i] = 0;
+    carLaneAcc[i] = 0;
+    carSpeed[i] = 0;
+    carAccel[i] = 0;
+    carSteer[i] = 0;
+    carYawOffset[i] = 0;
+    carYawVel[i] = 0;
+    garageAnimProg[i] = 0;
+    garageYawTarget[i] = -garagePitSide * GARAGE_PARK_YAW;
+    garageSteerTarget[i] = 0;
+    inGarage[i] = true;
+    pitPhase[i] = 'NONE';
+    carVisualInit[i] = false;
+  };
+
+  refreshGarageMetrics();
+  refreshGarageSlots();
 
   // Reusable scratch containers for simulate() & animate() (zero GC per substep / frame)
   const liveBaseSpeed = new Float32Array(carCount);
@@ -1163,6 +1372,16 @@ export function createRaceScene(
   const hasSecondQueued = new Map<string, boolean>();
   const activeStopPool = new Map<string, ActivePitStopInfo>();
   const particleOriginTmp = new THREE.Vector3();
+  const pitPathBoundsScratch: PitPathBounds = {
+    left: 0,
+    right: 0,
+    inner: 0,
+    outer: 0,
+    u: 0,
+    span: 0,
+    inLane: false,
+    hw: 0,
+  };
 
   const simulate = (h: number) => {
     if (currentFlag === 'PRE_START' || currentFlag === 'RED') {
@@ -1175,6 +1394,10 @@ export function createRaceScene(
     }
 
     if (launchTimer < 30) launchTimer += h;
+
+    const pitInfo = track.pitLaneInfo;
+    const pitIsCustom = Boolean(pitInfo.samplePitFrame);
+    const pitTurnM = pitTurnWindowM(fastLaneOffset, boxLaneOffset);
 
     for (let i = 0; i < carCount; i++) {
       const inp = carInputs[i];
@@ -1199,6 +1422,7 @@ export function createRaceScene(
       f.speedKmh = carSpeed[i];
       f.baseKmh = baseKmh;
       f.tyreLife = inp.tyreLife;
+      f.tyre = inp.tyre;
       f.teamShort = inp.teamShort;
       f.tactics = inp.tactics;
       f.ego = inp.ego;
@@ -1226,12 +1450,12 @@ export function createRaceScene(
       for (let k = 0; k < carCount; k++) {
         if (carDnf[k] || pitPhase[k] === 'NONE') continue;
         const tm = carInputs[k].teamShort;
-        const bT = teamBoxes[tm] ?? teamBoxes.APX;
+        const bT = teamBoxes[tm] ?? teamBoxes[DEFAULT_PLAYER_TEAM_SHORT] ?? Object.values(teamBoxes)[0];
         if (pitPhase[k] === 'BOX') {
           boxOccupantByTeam.set(tm, k);
-        } else if (pitPhase[k] === 'EXIT') {
+        } else if (pitPhase[k] === 'EXIT' || pitPhase[k] === 'GARAGE_EXIT') {
           const pastBoxM = ((carT[k] - bT + 1) % 1) * track.length;
-          if (pastBoxM < 8.5) exitNearBoxByTeam.set(tm, k);
+          if (pitPhase[k] === 'GARAGE_EXIT' || pastBoxM < 8.5) exitNearBoxByTeam.set(tm, k);
         }
       }
     }
@@ -1256,9 +1480,9 @@ export function createRaceScene(
           continue;
         }
         if (pitPhase[i] === 'NONE') {
-          const canEnterPitFunnel = track.pitLaneInfo.samplePitFrame
+          const canEnterPitFunnel = pitIsCustom
             ? prevT >= entryT - 0.008 && prevT <= entryT + 0.004
-            : prevT >= entryT - 0.008 || prevT < wallStartT - 0.004;
+            : inStandardRedPitFunnel(pitInfo, prevT);
           if (canEnterPitFunnel) {
             pitPhase[i] = 'ENTRY';
             pitRequested[i] = false;
@@ -1266,9 +1490,11 @@ export function createRaceScene(
         }
       }
 
-      // Normal Pit Entry Detection (enter open funnel around entryT = 0.992 well before pit wall)
+      // Normal Pit Entry Detection (standard: begin at the pit taper so the car follows the actual asphalt)
       if (currentFlag !== 'RED_RETURN' && pitRequested[i] && pitPhase[i] === 'NONE') {
-        const inEntryWindow = prevT >= entryT - 0.006 && prevT <= (track.pitLaneInfo.samplePitFrame ? entryT + 0.004 : 0.999);
+        const inEntryWindow = pitIsCustom
+          ? prevT >= entryT - 0.006 && prevT <= entryT + 0.004
+          : inStandardPitEntryWindow(pitInfo, prevT);
         if (inEntryWindow) {
           pitPhase[i] = 'ENTRY';
           pitRequested[i] = false;
@@ -1279,6 +1505,7 @@ export function createRaceScene(
       let targetSpeed = liveBaseSpeed[i] * d.speedFactor;
       let desiredLane = d.targetLane;
       let maxLatRate = d.lateralRate;
+      let pitTurning = false;
 
       // Authentic Single-File Safety Car Train & Zero-Overtake Discipline
       if (pitPhase[i] === 'NONE' && !carDnf[i]) {
@@ -1344,18 +1571,22 @@ export function createRaceScene(
       // Real F1 Team Garage Pit Pathing or Red Flag Fast-Lane Parking
       if (pitPhase[i] !== 'NONE') {
         if (currentFlag === 'RED_RETURN') {
-          const beforeWall = track.pitLaneInfo.samplePitFrame
-              ? (prevT >= entryT - 0.008 && prevT < entryT) || (prevT - entryT + 1) % 1 < (wallStartT - entryT + 1) % 1
-              : prevT > 0.9 || prevT < wallStartT;
-          if (beforeWall) {
-            desiredLane = fastLaneOffset;
+          const redLane = pitIsCustom
+            ? fastLaneOffset
+            : computePitPathLane(pitInfo, halfWidthAtPitT, prevT, 'RED_RETURN', 0, 0, pitPathBoundsScratch);
+          const beforeWall = pitIsCustom
+            ? (prevT >= entryT - 0.008 && prevT < entryT) || (prevT - entryT + 1) % 1 < (wallStartT - entryT + 1) % 1
+            : isBeforePitWall(pitInfo, prevT);
+          if (beforeWall && !inRedQueueApproach(pitInfo, prevT, track.length)) {
+            desiredLane = redLane;
             maxLatRate = 10.5;
-            if (track.pitLaneInfo.samplePitFrame || prevT > 0.993 || prevT < 0.5) targetSpeed = Math.min(targetSpeed, pitLimit);
+            targetSpeed = Math.min(targetSpeed, pitSpeedCapKmh(pitInfo, prevT, track.length, pitLimit));
           } else {
             if (redPitSlot[i] < 0) redPitSlot[i] = redSlotCount++;
-            const stopT = (track.pitLaneInfo.samplePitFrame ? 0.05 : 0.084) - redPitSlot[i] * (6.8 / track.length);
-            const distToStop = ((stopT - prevT + 1) % 1) * track.length;
-            if (distToStop <= 2.2 || (prevT >= stopT && prevT < 0.12)) {
+            const stopT = pitRedStopAnchorT(track.pitLaneInfo) - redPitSlot[i] * (6.8 / track.length);
+            const distToStop = pitFwdT(prevT, stopT) * track.length;
+            // Snap once within 2.2 m of the slot, or if we've just rolled past it (distance wraps near a full lap).
+            if (distToStop <= 2.2 || distToStop > track.length * 0.5) {
               carT[i] = stopT;
               carSpeed[i] = 0;
               carAccel[i] = 0;
@@ -1377,67 +1608,224 @@ export function createRaceScene(
               }
               continue;
             }
-            desiredLane = fastLaneOffset;
+            desiredLane = redLane;
             maxLatRate = 8.5;
             targetSpeed = Math.min(pitLimit, Math.max(14, distToStop * 2.5));
           }
         } else {
           pitLaneElapsed[i] += h;
           const team = carInputs[i].teamShort;
-          const boxT = teamBoxes[team] ?? teamBoxes.APX;
+          const boxT = teamBoxes[team] ?? teamBoxes[DEFAULT_PLAYER_TEAM_SHORT] ?? Object.values(teamBoxes)[0];
           const distToBox = ((boxT - prevT + 1) % 1) * track.length;
 
+          if (pitPhase[i] === 'GARAGE_EXIT') {
+            // V4-03: straight-out launch from the painted stall box -> merge into the fast lane -> EXIT handoff.
+            const dir = garageSlot[i] === 0 ? -1 : 1;
+            const x0 = dir * garageStallOffsetM;
+            const y0 = (garageStallLane - fastLaneOffset) * garagePitSide;
+            const x3 = garageMergeLenM;
+            const y3 = 0;
+            const k1 = Math.min(4.2, y0 * 0.34);
+            const k2 = Math.min(8, Math.max(5, garageMergeLenM * 0.42));
+            const x1 = x0 + dir * 0.45; // slight outward tangent bias -> smooth initial yaw, still nose-out at P0
+            const y1 = y0 - k1;
+            const x2 = x3 - k2;
+            const y2 = 0;
+            const top = Math.max(28, pitLimit);
+            let p = garageAnimProg[i];
+            const vKmh =
+              p < 0.32
+                ? 8 + 20 * THREE.MathUtils.smoothstep(p / 0.32, 0, 1)
+                : p < 0.68
+                  ? 28
+                  : 28 + (top - 28) * THREE.MathUtils.smoothstep((p - 0.68) / 0.32, 0, 1);
+            const u0 = 1 - p;
+            const ddx0 = 3 * u0 * u0 * (x1 - x0) + 6 * u0 * p * (x2 - x1) + 3 * p * p * (x3 - x2);
+            const ddy0 = 3 * u0 * u0 * (y1 - y0) + 6 * u0 * p * (y2 - y1) + 3 * p * p * (y3 - y2);
+            const derivLen = Math.max(0.5, Math.hypot(ddx0, ddy0));
+            p = Math.min(1, p + ((vKmh / 3.6) * h) / derivLen);
+            garageAnimProg[i] = p;
+            const q = 1 - p;
+            const bx = q * q * q * x0 + 3 * q * q * p * x1 + 3 * q * p * p * x2 + p * p * p * x3;
+            const by = q * q * q * y0 + 3 * q * q * p * y1 + 3 * q * p * p * y2 + p * p * p * y3;
+            const ddx = 3 * q * q * (x1 - x0) + 6 * q * p * (x2 - x1) + 3 * p * p * (x3 - x2);
+            const ddy = 3 * q * q * (y1 - y0) + 6 * q * p * (y2 - y1) + 3 * p * p * (y3 - y2);
+            const d2x = 6 * q * (x2 - 2 * x1 + x0) + 6 * p * (x3 - 2 * x2 + x1);
+            const d2y = 6 * q * (y2 - 2 * y1 + y0) + 6 * p * (y3 - 2 * y2 + y1);
+            const speedDen = Math.max(1e-3, ddx * ddx + ddy * ddy);
+            const dPsiDs = (garagePitSide * (ddx * d2y - ddy * d2x)) / speedDen / Math.max(0.4, Math.hypot(ddx, ddy));
+            const psi = Math.atan2(ddy * garagePitSide, ddx);
+            const prevV = carSpeed[i];
+            carT[i] = (boxT + bx / track.length + 1) % 1;
+            carLane[i] = fastLaneOffset + by * garagePitSide;
+            carFilteredTarget[i] = carLane[i];
+            carLaneVel[i] = 0;
+            carLaneAcc[i] = 0;
+            carSpeed[i] = vKmh;
+            carAccel[i] = (vKmh - prevV) / Math.max(h, 0.001) / 3.6;
+            garageYawTarget[i] = psi;
+            garageSteerTarget[i] = THREE.MathUtils.clamp(dPsiDs * 2.6, -0.45, 0.45);
+            if (p >= 1) {
+              carT[i] = (boxT + garageMergeLenM / track.length + 1) % 1;
+              carLane[i] = fastLaneOffset;
+              carFilteredTarget[i] = fastLaneOffset;
+              carSpeed[i] = top;
+              carAccel[i] = 0;
+              carYawOffset[i] = 0;
+              carYawVel[i] = 0;
+              garageYawTarget[i] = 0;
+              garageSteerTarget[i] = 0;
+              pitPhase[i] = 'EXIT';
+            }
+            continue;
+          }
+          if (pitPhase[i] === 'GARAGE_ENTRY') {
+            // V4-03: reverse neatly from the pit box into own painted garage stall, stopping fully inside the box.
+            const dir = garageSlot[i] === 0 ? -1 : 1;
+            const x3 = dir * garageStallOffsetM;
+            const y3 = (garageStallLane - fastLaneOffset) * garagePitSide;
+            const x0 = garageEntryStartX[i];
+            const y0 = garageEntryStartY[i];
+            const k1 = Math.min(2.6, Math.max(1.2, y3 * 0.25));
+            const k2 = Math.min(3.2, Math.max(1.0, y3 * 0.42));
+            const x1 = x0 - k1;
+            const y1 = y0 + 0.25 * k1;
+            const x2 = x3;
+            const y2 = y3 - k2;
+            const dur = Math.max(2.2, 1.7 + garageStallDepthM * 0.26);
+            let p = garageAnimProg[i] + h / dur;
+            if (p > 1) p = 1;
+            garageAnimProg[i] = p;
+            const u = p * p * (3 - 2 * p);
+            const du = 6 * p * (1 - p);
+            const q = 1 - u;
+            const bx = q * q * q * x0 + 3 * q * q * u * x1 + 3 * q * u * u * x2 + u * u * u * x3;
+            const by = q * q * q * y0 + 3 * q * q * u * y1 + 3 * q * u * u * y2 + u * u * u * y3;
+            const ddx = 3 * q * q * (x1 - x0) + 6 * q * u * (x2 - x1) + 3 * u * u * (x3 - x2);
+            const ddy = 3 * q * q * (y1 - y0) + 6 * q * u * (y2 - y1) + 3 * u * u * (y3 - y2);
+            const vKmh = (Math.hypot(ddx, ddy) * du / dur) * 3.6;
+            const prevV = carSpeed[i];
+            carT[i] = (boxT + bx / track.length + 1) % 1;
+            carLane[i] = fastLaneOffset + by * garagePitSide;
+            carFilteredTarget[i] = carLane[i];
+            carLaneVel[i] = 0;
+            carLaneAcc[i] = 0;
+            carSpeed[i] = vKmh;
+            carAccel[i] = (vKmh - prevV) / Math.max(h, 0.001) / 3.6;
+            // Reverse-tangent-consistent yaw: nose = opposite of travel direction while reversing.
+            garageYawTarget[i] = Math.atan2(-ddy * garagePitSide, -ddx);
+            const speedDenE = Math.max(1e-3, ddx * ddx + ddy * ddy);
+            const d2xE = 6 * q * (x2 - 2 * x1 + x0) + 6 * u * (x3 - 2 * x2 + x1);
+            const d2yE = 6 * q * (y2 - 2 * y1 + y0) + 6 * u * (y3 - 2 * y2 + y1);
+            const dPsiDsE = (garagePitSide * (ddx * d2yE - ddy * d2xE)) / speedDenE / Math.max(0.4, Math.hypot(ddx, ddy));
+            garageSteerTarget[i] = THREE.MathUtils.clamp(-dPsiDsE * 2.6, -0.45, 0.45);
+            if (p >= 1) {
+              carT[i] = garageStallTFor(i);
+              carLane[i] = garageStallLane;
+              carFilteredTarget[i] = garageStallLane;
+              carSpeed[i] = 0;
+              carAccel[i] = 0;
+              carSteer[i] = 0;
+              carYawOffset[i] = 0;
+              carYawVel[i] = 0;
+              garageYawTarget[i] = -garagePitSide * GARAGE_PARK_YAW;
+              garageSteerTarget[i] = 0;
+              pitPhase[i] = 'NONE';
+              pitRequested[i] = false;
+              doubleStackNotified[i] = false;
+              inGarage[i] = true;
+              carVisualInit[i] = false;
+              raceCtrlCallbacks?.onGarageEntered?.(i);
+            }
+            continue;
+          }
+
           if (pitPhase[i] === 'ENTRY') {
-            const beforeWall = track.pitLaneInfo.samplePitFrame
+            const beforeWall = pitIsCustom
               ? (prevT >= entryT - 0.008 && prevT < entryT) || (prevT - entryT + 1) % 1 < (wallStartT - entryT + 1) % 1
-              : prevT > 0.9 || prevT < wallStartT;
+              : isBeforePitWall(pitInfo, prevT);
+            // Limit applies between the FIA lines only (speedLimitStartT..EndT), with a braking ramp before them
+            const pitCap = pitSpeedCapKmh(pitInfo, prevT, track.length, pitLimit);
             const boxOcc = boxOccupantByTeam.get(team) ?? -1;
             const exitOcc = exitNearBoxByTeam.get(team) ?? -1;
-            const blockingMate = boxOcc >= 0 && boxOcc !== i ? boxOcc : exitOcc >= 0 && exitOcc !== i ? exitOcc : -1;
-
-            if (beforeWall) {
-              // Merge cleanly across into Fast Lane BEFORE pitWall begins at wallStartT
-              desiredLane = fastLaneOffset;
-              maxLatRate = 10.5;
-              if (track.pitLaneInfo.samplePitFrame || prevT > 0.993 || prevT < 0.5) {
-                targetSpeed = Math.min(targetSpeed, pitLimit);
+            let blockingMate = boxOcc >= 0 && boxOcc !== i ? boxOcc : exitOcc >= 0 && exitOcc !== i ? exitOcc : -1;
+            // A teammate just ahead on the way in will take the box first: queue behind it from the start
+            if (sessionKind === 'RACE') {
+              for (let j = 0; j < carCount && blockingMate < 0; j++) {
+                if (j === i || carDnf[j] || pitPhase[j] !== 'ENTRY' || carInputs[j].teamShort !== team) continue;
+                const mateDist = ((boxT - carT[j] + 1) % 1) * track.length;
+                if (mateDist < distToBox && mateDist < PIT_MATE_AHEAD_M) blockingMate = j;
               }
+            }
+            const queueing = blockingMate >= 0 && (distToBox <= 24 || distToBox >= track.length - 12);
+            const pitGapM = Math.abs(boxLaneOffset - fastLaneOffset);
+            const qBlend = distToBox > 24 ? (queueing ? 1 : 0) : pitQueueBlend(distToBox, pitGapM, pitTurnM, pitBoxStepBehindM(teamBoxes, boxT, track.length));
+            const turnDist = doubleStackNotified[i] && distToBox < PIT_QUEUE_DIRECT_M ? 0 : distToBox;
+            if (!pitIsCustom) {
+              desiredLane = computePitPathLane(
+                pitInfo,
+                halfWidthAtPitT,
+                prevT,
+                queueing ? 'QUEUE' : 'ENTRY',
+                boxT,
+                queueing ? qBlend : turnDist,
+                pitPathBoundsScratch,
+              );
+            }
+
+            if (beforeWall && !queueing) {
+              // Merge cleanly across into Fast Lane BEFORE pitWall begins at wallStartT
+              if (pitIsCustom) desiredLane = fastLaneOffset;
+              maxLatRate = 10.5;
+              targetSpeed = Math.min(targetSpeed, pitCap);
             } else if (distToBox > 24 && distToBox < track.length - 12) {
-              desiredLane = fastLaneOffset;
-              targetSpeed = Math.min(targetSpeed, pitLimit);
+              if (pitIsCustom) desiredLane = fastLaneOffset;
+              targetSpeed = Math.min(targetSpeed, pitCap);
               maxLatRate = 7.5;
-            } else if (blockingMate >= 0 && (distToBox <= 24 || distToBox >= track.length - 12)) {
-              // Same-team Double-Stack queue: pause cleanly 7.2m behind pit box until teammate clears
+            } else if (queueing) {
+              // Same-team Double-Stack queue: pause one car length behind the own pit box until the teammate clears
               if (!doubleStackNotified[i]) {
                 doubleStackNotified[i] = true;
                 raceCtrlCallbacks?.onDoubleStack?.(blockingMate, i, team);
               }
-              const pitSide = boxLaneOffset >= fastLaneOffset ? 1 : -1;
-              const queueDist = distToBox >= track.length - 12 ? distToBox - track.length - 7.2 : distToBox - 7.2;
-              const qBlend = THREE.MathUtils.clamp((24 - Math.min(24, distToBox)) / 20, 0, 1);
-              desiredLane = THREE.MathUtils.lerp(fastLaneOffset, boxLaneOffset + pitSide * 1.5, qBlend);
+              if (pitIsCustom) {
+                const pitSide = boxLaneOffset >= fastLaneOffset ? 1 : -1;
+                desiredLane = fastLaneOffset + pitSide * pitQueueOutM(pitGapM) * qBlend;
+              }
               maxLatRate = 6.8;
-              targetSpeed = queueDist > 0.5 ? Math.min(pitLimit, Math.max(0, queueDist * 2.4)) : 0;
+              pitTurning = true;
+              const queueDist = distToBox >= track.length - 12 ? distToBox - track.length : distToBox;
+              targetSpeed = pitQueueSpeedKmh(queueDist, pitLimit);
             } else if (distToBox > 0.55 && distToBox < track.length - 12) {
-              const boxBlend = THREE.MathUtils.clamp((24 - distToBox) / 20, 0, 1);
-              desiredLane = THREE.MathUtils.lerp(fastLaneOffset, boxLaneOffset, boxBlend);
-              targetSpeed = Math.min(pitLimit, Math.max(3.5, distToBox * 2.2));
-              maxLatRate = 6.8;
+              if (pitIsCustom) {
+                const boxBlend = smoothstep01(1 - turnDist / pitTurnM);
+                desiredLane = THREE.MathUtils.lerp(fastLaneOffset, boxLaneOffset, boxBlend);
+              }
+              targetSpeed = Math.min(pitLimit, pitBoxSpeedKmh(distToBox));
+              maxLatRate = PIT_TURN_LAT_RATE;
+              pitTurning = true;
             } else {
+              if (sessionKind !== 'RACE') {
+                // V4-03: instead of parking outside (or teleporting), start the smooth GARAGE_ENTRY
+                // reverse-in animation from the current box position into the car's own bay stall.
+                carT[i] = prevT;
+                carSpeed[i] = 0;
+                carAccel[i] = 0;
+                carLaneVel[i] = 0;
+                carLaneAcc[i] = 0;
+                pitRequested[i] = false;
+                pitPhase[i] = 'GARAGE_ENTRY';
+                doubleStackNotified[i] = false;
+                garageAnimProg[i] = 0;
+                garageEntryStartX[i] = distToBox <= 0.55 ? -distToBox : track.length - distToBox;
+                garageEntryStartY[i] = (carLane[i] - fastLaneOffset) * garagePitSide;
+                garageYawTarget[i] = 0;
+                garageSteerTarget[i] = 0;
+                continue;
+              }
               carT[i] = boxT;
               carSpeed[i] = 0;
               carLaneVel[i] = 0;
-              if (sessionKind !== 'RACE') {
-                const pitSide = boxLaneOffset >= fastLaneOffset ? 1 : -1;
-                carLane[i] = boxLaneOffset - pitSide * 1.5;
-                carFilteredTarget[i] = boxLaneOffset - pitSide * 1.5;
-                pitPhase[i] = 'NONE';
-                pitRequested[i] = false;
-                inGarage[i] = true;
-                doubleStackNotified[i] = false;
-                raceCtrlCallbacks?.onGarageEntered?.(i);
-                continue;
-              }
               carLane[i] = boxLaneOffset;
               carFilteredTarget[i] = boxLaneOffset;
               pitPhase[i] = 'BOX';
@@ -1474,11 +1862,25 @@ export function createRaceScene(
             for (let j = 0; j < carCount; j++) {
               if (j === i || carDnf[j] || pitPhase[j] === 'NONE') continue;
               const dm = ((carT[j] - prevT + 1) % 1) * track.length;
-              if (dm > 0 && dm < 14 && Math.abs(carLane[j] - carLane[i]) < 2.35) {
-                targetSpeed = Math.min(
-                  targetSpeed,
-                  carSpeed[j] * THREE.MathUtils.clamp((dm - 6.8) / 7.2, 0, 1.0),
+              if (dm > PIT_FOLLOW_RANGE_M) continue;
+              // The waiting point already keeps the gap to the teammate
+              if (queueing && carInputs[j].teamShort === team) continue;
+              // A car more than a car length past the own box is not in the way of turning in
+              if (distToBox <= 24 && dm - distToBox > 5.8) continue;
+              // A car still on its way to the fast lane already follows the cars that are on it
+              const toFast = distToBox > 24 && Math.abs(carLane[j] - fastLaneOffset) < 2.35;
+              const crossing =
+                dm < 14 &&
+                pitPathsCross(
+                  pitPhase[i],
+                  Math.abs(carLane[i] - fastLaneOffset),
+                  ((prevT - boxT + 1) % 1) * track.length,
+                  pitPhase[j],
+                  ((carT[j] - (teamBoxes[carInputs[j].teamShort] ?? teamBoxes[DEFAULT_PLAYER_TEAM_SHORT] ?? Object.values(teamBoxes)[0]) + 1) % 1) * track.length,
+                  pitTurnM,
                 );
+              if (toFast || crossing || Math.abs(carLane[j] - carLane[i]) < 2.35) {
+                targetSpeed = Math.min(targetSpeed, pitFollowSpeedKmh(dm, carSpeed[j], pitLimit));
               }
             }
           } else if (pitPhase[i] === 'BOX') {
@@ -1487,24 +1889,40 @@ export function createRaceScene(
             carLaneVel[i] = 0;
             pitBoxTimer[i] -= h;
             if (pitBoxTimer[i] <= 0) {
-              // Safe-Release check: wait briefly (max 1.8s) if another car is rushing past on Fast Lane
+              // Safe-Release check: hold (for a limited time) while another car passes or arrives on the fast lane
               let fastLaneUnsafe = false;
-              if (pitHoldTimer[i] < 1.8) {
-                for (let j = 0; j < carCount; j++) {
-                  if (j === i || carDnf[j] || (pitPhase[j] !== 'ENTRY' && pitPhase[j] !== 'EXIT')) continue;
-                  if (Math.abs(carLane[j] - fastLaneOffset) < 2.8) {
-                    let dm = ((carT[j] - prevT + 1) % 1) * track.length;
-                    if (dm > track.length * 0.5) dm -= track.length;
-                    if (dm > -6.5 && dm < 5.0) {
-                      fastLaneUnsafe = true;
-                      break;
-                    }
+              const tightLane = Math.abs(boxLaneOffset - fastLaneOffset) < PIT_TIGHT_GAP_M;
+              pitTightExit[i] = 0;
+              for (let j = 0; j < carCount; j++) {
+                if (j === i || carDnf[j]) continue;
+                const phaseJ = pitPhase[j];
+                if (phaseJ !== 'ENTRY' && phaseJ !== 'EXIT' && phaseJ !== 'BOX') continue;
+                const aheadM = ((carT[j] - prevT + 1) % 1) * track.length;
+                if (tightLane && phaseJ !== 'EXIT') {
+                  // Narrow pit road: cars standing in, waiting at or turning into the next box are in the way
+                  const boxTj = teamBoxes[carInputs[j].teamShort] ?? teamBoxes[DEFAULT_PLAYER_TEAM_SHORT] ?? Object.values(teamBoxes)[0];
+                  if (phaseJ === 'BOX' || ((boxTj - carT[j] + 1) % 1) * track.length <= PIT_TIGHT_GAP_M * 4) {
+                    if (aheadM > 0.5 && aheadM < PIT_TIGHT_LOOK_M) pitTightExit[i] = 1;
+                    if (doubleStackNotified[j] && aheadM > 0.5 && aheadM < PIT_TIGHT_HOLD_M) fastLaneUnsafe = true;
                   }
+                }
+                // Wider pit roads: a double-stacked car of a team just ahead leaves no room to swing out
+                if (!tightLane && phaseJ === 'ENTRY' && doubleStackNotified[j] && carInputs[j].teamShort !== team) {
+                  const stepM = (((teamBoxes[carInputs[j].teamShort] ?? teamBoxes[DEFAULT_PLAYER_TEAM_SHORT] ?? Object.values(teamBoxes)[0]) - boxT + 1) % 1) * track.length;
+                  if (aheadM > 0.5 && aheadM < PIT_TIGHT_LOOK_M) pitTightExit[i] = 1;
+                  if (pitExitBlocked(aheadM, stepM, Math.abs(boxLaneOffset - fastLaneOffset), pitTurnM)) fastLaneUnsafe = true;
+                }
+                // The own mate waiting behind this car is no traffic
+                if (phaseJ === 'BOX' || (doubleStackNotified[j] && carInputs[j].teamShort === team)) continue;
+                // A car just released from a box behind counts although it is still on its way to the fast lane
+                if (phaseJ === 'EXIT' || Math.abs(carLane[j] - fastLaneOffset) < 2.8) {
+                  const dm = aheadM > track.length * 0.5 ? aheadM - track.length : aheadM;
+                  if (pitReleaseUnsafe(dm, carSpeed[j], pitHoldTimer[i])) fastLaneUnsafe = true;
                 }
               }
               if (fastLaneUnsafe) {
-                pitHoldTimer[i] += h;
-                pitBoxTimer[i] = 0.08;
+                pitHoldTimer[i] += PIT_HOLD_STEP_SEC;
+                pitBoxTimer[i] = PIT_HOLD_STEP_SEC;
                 continue;
               }
               pitHoldTimer[i] = 0;
@@ -1525,33 +1943,81 @@ export function createRaceScene(
             }
             continue;
           } else if (pitPhase[i] === 'EXIT') {
-            const pastWall = prevT >= wallEndT + 0.002 && prevT < 0.5;
-            if (!pastWall) {
-              // Ease smoothly out of garage box back onto Fast Lane, staying inside Pit Wall
-              const distFromBox = ((prevT - boxT + 1) % 1) * track.length;
-              const exitBlend = THREE.MathUtils.clamp(distFromBox / 16, 0, 1);
-              desiredLane = THREE.MathUtils.lerp(boxLaneOffset, fastLaneOffset, exitBlend);
-              targetSpeed = pitLimit;
-              maxLatRate = 6.5;
+            const pastWall = isPastPitWall(pitInfo, prevT);
+            const distFromBox = ((prevT - boxT + 1) % 1) * track.length;
+            const exitCap = pitSpeedCapKmh(pitInfo, prevT, track.length, pitLimit);
+            // Quick steering for the whole exit: at rising speed the slow loop ran wide of the closing pit road
+            pitTurning = true;
+            const tight = pitTightExit[i] === 1;
+            const exitWindowM = tight ? pitTightWindowM(Math.abs(boxLaneOffset - fastLaneOffset), pitTurnM) : pitTurnM;
+            // Past the exit line the limiter is off: accelerate along the rest of the pit road
+            targetSpeed = exitCap <= pitLimit ? pitLimit : Math.min(targetSpeed, exitCap);
+            if (tight && distFromBox < PIT_TIGHT_BLOCK_M) targetSpeed = Math.min(targetSpeed, PIT_TIGHT_EXIT_KMH);
+            if (pitInfo.samplePitFrame) {
+              // Custom surveyed pit route (Monaco / Madrid)
+              if (!pastWall) {
+                const exitBlend = smoothstep01(distFromBox / exitWindowM);
+                desiredLane = THREE.MathUtils.lerp(boxLaneOffset, fastLaneOffset, exitBlend);
+                maxLatRate = PIT_TURN_LAT_RATE;
+              } else {
+                desiredLane = fastLaneOffset;
+                maxLatRate = 6.2;
+                if (prevT >= exitT) {
+                  carLane[i] = 0;
+                  carLaneVel[i] = 0;
+                  carVisLane[i] = 0;
+                  carVisLaneMid[i] = 0;
+                  carVisLanePrev[i] = 0;
+                  pitPhase[i] = 'NONE';
+                  doubleStackNotified[i] = false;
+                  carFilteredTarget[i] = 0;
+                  raceCtrlCallbacks?.onPitExit?.(i, pitLaneElapsed[i]);
+                }
+              }
             } else {
-              desiredLane = track.pitLaneInfo.samplePitFrame ? fastLaneOffset : -5.4;
-              maxLatRate = 6.2;
-              if (prevT >= exitT && (track.pitLaneInfo.samplePitFrame || carLane[i] > -8.5)) {
-                if (track.pitLaneInfo.samplePitFrame) { carLane[i] = 0; carLaneVel[i] = 0; carVisLane[i] = 0; carVisLaneMid[i] = 0; carVisLanePrev[i] = 0; }
+              desiredLane = computePitPathLane(
+                pitInfo,
+                halfWidthAtPitT,
+                prevT,
+                'EXIT',
+                boxT,
+                (distFromBox * pitTurnM) / exitWindowM,
+                pitPathBoundsScratch,
+              );
+              maxLatRate = PIT_TURN_LAT_RATE;
+              // Only release once past exitT AND the car is actually on/near the main-track asphalt
+              if (prevT >= exitT && Math.abs(carLane[i]) <= halfWidthAtPitT(prevT) + 0.5) {
                 pitPhase[i] = 'NONE';
                 doubleStackNotified[i] = false;
-                carFilteredTarget[i] = track.pitLaneInfo.samplePitFrame ? 0 : -5.4;
+                carFilteredTarget[i] = carLane[i];
                 raceCtrlCallbacks?.onPitExit?.(i, pitLaneElapsed[i]);
               }
             }
             for (let j = 0; j < carCount; j++) {
               if (j === i || carDnf[j] || pitPhase[j] === 'NONE') continue;
               const dm = ((carT[j] - prevT + 1) % 1) * track.length;
-              if (dm > 0 && dm < 14 && Math.abs(carLane[j] - carLane[i]) < 2.35) {
-                targetSpeed = Math.min(
-                  targetSpeed,
-                  carSpeed[j] * THREE.MathUtils.clamp((dm - 6.8) / 7.2, 0, 1.0),
+              if (dm > PIT_FOLLOW_RANGE_M || (pitTightExit[i] === 1 && pitPhase[j] === 'BOX')) continue;
+              const crossing =
+                dm < 14 &&
+                pitPathsCross(
+                  pitPhase[i],
+                  Math.abs(carLane[i] - fastLaneOffset),
+                  ((prevT - boxT + 1) % 1) * track.length,
+                  pitPhase[j],
+                  ((carT[j] - (teamBoxes[carInputs[j].teamShort] ?? teamBoxes[DEFAULT_PLAYER_TEAM_SHORT] ?? Object.values(teamBoxes)[0]) + 1) % 1) * track.length,
+                  pitTurnM,
                 );
+              if (crossing || Math.abs(carLane[j] - carLane[i]) < 2.35) {
+                // Keep rolling past a car standing off the fast lane, or the turn out never finishes
+                const floor = pitPullOutKmh(
+                  dm,
+                  Math.abs(carLane[i] - fastLaneOffset),
+                  Math.abs(carLane[j] - fastLaneOffset),
+                  distFromBox,
+                  Math.abs(boxLaneOffset - fastLaneOffset),
+                  exitWindowM,
+                );
+                targetSpeed = Math.min(targetSpeed, Math.max(floor, pitFollowSpeedKmh(dm, carSpeed[j], pitLimit)));
               }
             }
           }
@@ -1612,20 +2078,29 @@ export function createRaceScene(
       // Longitudinal: smooth F1 acceleration / braking limits
       const v = carSpeed[i];
       const accelLimit = Math.max(26, 118 - v * 0.26);
-      const brakeLimit = pitPhase[i] === 'ENTRY' ? 145 : carDnf[i] ? 175 : 195;
+      const brakeLimit = pitTurning ? PIT_BOX_BRAKE_KMH_S : pitPhase[i] === 'ENTRY' ? 145 : carDnf[i] ? 175 : 195;
       const dv = THREE.MathUtils.clamp(targetSpeed - v, -brakeLimit * h, accelLimit * h);
       carSpeed[i] = v + dv;
       carAccel[i] = THREE.MathUtils.lerp(carAccel[i], dv / Math.max(h, 0.001) / 3.6, 0.18);
 
       // Jerk-limited critically-damped lateral dynamics (fluid corner carving + silky S-curve lane changes)
-      const trackRate = pitPhase[i] !== 'NONE' ? 9.0 : 6.6;
+      const trackRate = pitTurning ? PIT_TURN_TRACK_RATE : pitPhase[i] !== 'NONE' ? 9.0 : 6.6;
       carFilteredTarget[i] = THREE.MathUtils.lerp(carFilteredTarget[i], desiredLane, 1 - Math.exp(-h * trackRate));
+      const latK = pitTurning ? PIT_TURN_LAT_K : 15.5;
+      const latC = pitTurning ? PIT_TURN_LAT_C : 8.3;
+      const latAccMax = pitTurning ? PIT_TURN_LAT_ACC : 14.5;
       const rawLatAcc = THREE.MathUtils.clamp(
-        (carFilteredTarget[i] - carLane[i]) * 15.5 - carLaneVel[i] * 8.3,
-        -14.5,
-        14.5,
+        (carFilteredTarget[i] - carLane[i]) * latK - carLaneVel[i] * latC,
+        -latAccMax,
+        latAccMax,
       );
-      const maxLatJerk = pitPhase[i] !== 'NONE' ? 80 : 30;
+      if (pitPhase[i] === 'NONE' && !carDnf[i] && crashTimer[i] <= 0) {
+        // A car only moves sideways by rolling forward: scale lateral authority with road speed
+        const vMs = carSpeed[i] / 3.6;
+        maxLatRate = Math.min(maxLatRate * (0.35 + 0.65 * smoothstep01((vMs - 3) / 21)), vMs * 0.34);
+      }
+      // 60 m/s3 keeps this third-order loop stable: at 30 a 3 m lane change overshot 62% and swung 7 times
+      const maxLatJerk = pitTurning ? PIT_TURN_LAT_JERK : pitPhase[i] !== 'NONE' ? 80 : 60;
       carLaneAcc[i] += THREE.MathUtils.clamp(rawLatAcc - carLaneAcc[i], -maxLatJerk * h, maxLatJerk * h);
       carLaneVel[i] = THREE.MathUtils.clamp(carLaneVel[i] + carLaneAcc[i] * h, -maxLatRate, maxLatRate);
       carLane[i] += carLaneVel[i] * h;
@@ -1665,6 +2140,7 @@ export function createRaceScene(
         if (sessionKind === 'RACE' && !carCrossedLaunchSf[i]) {
           carCrossedLaunchSf[i] = true;
         } else {
+          carLapsRun[i]++;
           onLapCrossed?.(i);
         }
       }
@@ -1674,27 +2150,20 @@ export function createRaceScene(
     // Advance 3D Safety Car realistic lifecycle:
     // PARKED -> EXITING_PIT -> WAITING_LEADER -> LEADING -> RETURNING_PIT -> PARKED
     if (scStage !== 'PARKED') {
-      const prevScT = scTrackT;
       if (scStage === 'EXITING_PIT') {
-        scSpeed = THREE.MathUtils.lerp(scSpeed, 130, 1 - Math.exp(-h * 2.5));
-        scTrackT = (scTrackT + ((scSpeed / 3.6) * h) / track.length) % 1;
-        if (scTrackT >= wallEndT + 0.002 && scTrackT < 0.5) {
-          scLane = THREE.MathUtils.lerp(scLane, 4.4, 1 - Math.exp(-h * 3.5));
-        } else {
-          scLane = fastLaneOffset;
-        }
-        if (scTrackT >= exitT + 0.01 && scTrackT < 0.5) {
+        if (driveScInPit(false, h)) {
           scStage = 'WAITING_LEADER';
           scLightsGreen = true;
         }
       } else if (scStage === 'WAITING_LEADER') {
-        scSpeed = THREE.MathUtils.lerp(scSpeed, 95, 1 - Math.exp(-h * 2.5));
-        scLane = THREE.MathUtils.lerp(scLane, 4.8, 1 - Math.exp(-h * 2.5));
+        scSpeed = THREE.MathUtils.lerp(scSpeed, Math.min(95, scTopKmh(scPlan, scTrackT)), 1 - Math.exp(-h * 2.5));
+        steerSc(scWaitLane(track.pitLaneInfo, halfWidthAtPitT, scTrackT), h);
         scTrackT = (scTrackT + ((scSpeed / 3.6) * h) / track.length) % 1;
         const leadToScM = ((scTrackT - carT[leaderCarIdx] + 1) % 1) * track.length;
         const passedScAtSpeed = prevLeadToScM < 180 && leadToScM > track.length - 140;
         prevLeadToScM = leadToScM;
         if (
+          currentFlag === 'SC' &&
           pitPhase[leaderCarIdx] === 'NONE' &&
           !carDnf[leaderCarIdx] &&
           ((leadToScM > 3 && leadToScM < 130) || passedScAtSpeed)
@@ -1703,32 +2172,31 @@ export function createRaceScene(
           scLightsGreen = false;
           scLightsOn = true;
           raceCtrlCallbacks?.onScLeaderPickedUp?.();
+        } else if (currentFlag !== 'SC') {
+          // Called in while it was still leaving the pits
+          scStage = 'LEADING';
+          scLightsGreen = false;
         }
       } else if (scStage === 'LEADING') {
-        scLane = THREE.MathUtils.lerp(scLane, 0, 1 - Math.exp(-h * 2.5));
-        const targetScSpeed = track.getTargetSpeedKmh(scTrackT) * ACTIVE_REGULATIONS.flags.scSpeedCap;
+        steerSc(0, h);
+        let targetScSpeed = track.getTargetSpeedKmh(scTrackT) * ACTIVE_REGULATIONS.flags.scSpeedCap;
+        // Called in: it eases off for the last corners before the pit entry
+        if (currentFlag !== 'SC' && inPitArc(scPlan.easeOffT, scPlan.turnInToT, scTrackT)) targetScSpeed = Math.min(targetScSpeed, scTopKmh(scPlan, scTrackT));
         scSpeed = THREE.MathUtils.lerp(scSpeed, targetScSpeed, 1 - Math.exp(-h * 3.2));
         scTrackT = (scTrackT + ((scSpeed / 3.6) * h) / track.length) % 1;
-        if (currentFlag === 'SC_IN') {
+        // Also after a green flag: it must never stay out on the track
+        if (currentFlag !== 'SC') {
           if (scTrackT > 0.78 && scTrackT < 0.99) {
             scLightsOn = false;
           }
-          if ((prevScT < entryT - 0.006 && scTrackT >= entryT - 0.006) || (scTrackT >= entryT - 0.006 && scTrackT < 0.999)) {
+          if (inPitArc(scPlan.turnInFromT, scPlan.turnInToT, scTrackT)) {
             scStage = 'RETURNING_PIT';
-            scEnteredPitOnIn = true;
+            scEnteredPitOnIn = currentFlag === 'SC_IN';
             scLightsOn = false;
           }
         }
       } else if (scStage === 'RETURNING_PIT') {
-        scLane = THREE.MathUtils.lerp(scLane, fastLaneOffset, 1 - Math.exp(-h * 5.0));
-        scSpeed = THREE.MathUtils.lerp(scSpeed, pitLimit, 1 - Math.exp(-h * 4.0));
-        scTrackT = (scTrackT + ((scSpeed / 3.6) * h) / track.length) % 1;
-        if (scTrackT >= (track.pitLaneInfo.samplePitFrame ? 0.056 : 0.084) && scTrackT < 0.15) {
-          scTrackT = track.pitLaneInfo.samplePitFrame ? 0.056 : 0.086;
-          scLane = fastLaneOffset;
-          scSpeed = 0;
-          scStage = 'PARKED';
-        }
+        if (driveScInPit(true, h)) scStage = 'PARKED';
       }
     }
 
@@ -1743,6 +2211,7 @@ export function createRaceScene(
     }
     prevLeaderT = carT[leaderCarIdx];
 
+    const separationRate = 1 - Math.exp(-h * 9);
     // Soft collision resolution (skip cars in garage, pit lane, or already DNF)
     for (let i = 0; i < carCount; i++) {
       if (inGarage[i] || pitPhase[i] !== 'NONE' || carDnf[i]) continue;
@@ -1754,12 +2223,21 @@ export function createRaceScene(
         const dm = dT * track.length;
         const dLat = carLane[j] - carLane[i];
         if (Math.abs(dm) < 5.1 && Math.abs(dLat) < 1.9) {
-          const push = (1.95 - Math.abs(dLat)) * 0.36;
-          const dir = dLat >= 0 ? 1 : -1;
-          carLane[i] -= dir * push;
-          carLane[j] += dir * push;
-          carLaneVel[i] = -dir * 0.9;
-          carLaneVel[j] = dir * 0.9;
+          // Inelastic separation: ease the overlap out and cancel only the closing part of the lateral
+          // speed (no rebound). Nose-to-tail contact is a speed problem, so it never shoves sideways.
+          if (Math.abs(dm) < 4.3 || Math.abs(dLat) > 0.9) {
+            const push = (1.95 - Math.abs(dLat)) * 0.5 * separationRate;
+            const dir = dLat >= 0 ? 1 : -1;
+            carLane[i] -= dir * push;
+            carLane[j] += dir * push;
+            if ((carLaneVel[j] - carLaneVel[i]) * dir < 0) {
+              const shared = (carLaneVel[i] + carLaneVel[j]) * 0.5;
+              carLaneVel[i] = shared;
+              carLaneVel[j] = shared;
+              carLaneAcc[i] = 0;
+              carLaneAcc[j] = 0;
+            }
+          }
 
           const rear = dm > 0 ? i : j;
           const front = rear === i ? j : i;
@@ -1794,10 +2272,10 @@ export function createRaceScene(
                   spawnSparks(cars[rear].root.position, severe ? 12 : 7);
                   spawnSmoke(cars[rear].root.position, severe ? 5 : 3, 0xe2e8f0, 1.2, 1.4);
                   crashKind[rear] = 'DRIVER_SPIN';
-                  crashYawVel[rear] = dir * (severe ? 2.8 : 1.75);
+                  crashYawVel[rear] = (dLat >= 0 ? 1 : -1) * (severe ? 2.8 : 1.75);
                   crashBounceVel[rear] = severe ? 2.4 : 1.4;
                   crashSlideLane[rear] = THREE.MathUtils.clamp(
-                    carLane[rear] - dir * (severe ? 5.2 : 3.2),
+                    carLane[rear] - (dLat >= 0 ? 1 : -1) * (severe ? 5.2 : 3.2),
                     -10.5,
                     10.5,
                   );
@@ -1840,6 +2318,87 @@ export function createRaceScene(
   const tmp = new THREE.Vector3();
   const carTopDir = new THREE.Vector3(0, 0, 1);
   let topDirInit = false;
+  const MIN_CAM_GROUND_CLEARANCE_M = 1.2;
+  const tcamLookDir = new THREE.Vector3(0, 0, 1);
+  let tcamDirInit = false;
+  const camFollowOffset = new THREE.Vector3();
+  const camLookOffset = new THREE.Vector3();
+  const camDesiredOffset = new THREE.Vector3();
+  const camDesiredLookOffset = new THREE.Vector3();
+  let camFollowInit = false;
+  let smoothedPull = 1.0;
+  let prevCamCarIdx = -1;
+  let prevCamPreset: CameraPreset = preset;
+  let prevPreStartCam = false;
+  let broadcastCamNeedReset = true;
+  let lastCamCarIdx = 0;
+  let lastCamGroundY = 0;
+
+  const camLocalToWorld = (
+    root: THREE.Object3D,
+    x: number,
+    y: number,
+    z: number,
+    outV: THREE.Vector3,
+  ) => outV.set(x, y, z).applyQuaternion(root.quaternion).add(root.position);
+
+  const estimateGroundY = (
+    x: number,
+    z: number,
+    refCarT: number,
+    refCarY: number,
+    nearCarFilter: boolean,
+  ): number => {
+    const px = curveLut.px;
+    const py = curveLut.py;
+    const pz = curveLut.pz;
+    const carLutIdx = Math.floor((refCarT - Math.floor(refCarT)) * CURVE_LUT_SAMPLES) & CURVE_LUT_MASK;
+    let bestIdx = 0;
+    let bestD2 = Infinity;
+    for (let i = 0; i < CURVE_LUT_SAMPLES; i += 16) {
+      const dx = x - px[i];
+      const dz = z - pz[i];
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= bestD2) continue;
+      if (nearCarFilter && py[i] - refCarY > 4.0 && d2 < 625) {
+        let idxDelta = Math.abs(i - carLutIdx);
+        if (idxDelta > CURVE_LUT_SAMPLES / 2) idxDelta = CURVE_LUT_SAMPLES - idxDelta;
+        if (idxDelta > 200) continue; // ignore overpass bridge above underpass car (e.g. Suzuka)
+      }
+      bestD2 = d2;
+      bestIdx = i;
+    }
+    const center = bestIdx;
+    for (let off = -16; off <= 16; off++) {
+      const idx = (center + off) & CURVE_LUT_MASK;
+      const dx = x - px[idx];
+      const dz = z - pz[idx];
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= bestD2) continue;
+      if (nearCarFilter && py[idx] - refCarY > 4.0 && d2 < 625) {
+        let idxDelta = Math.abs(idx - carLutIdx);
+        if (idxDelta > CURVE_LUT_SAMPLES / 2) idxDelta = CURVE_LUT_SAMPLES - idxDelta;
+        if (idxDelta > 200) continue;
+      }
+      bestD2 = d2;
+      bestIdx = idx;
+    }
+    let groundY = py[bestIdx];
+    if (track.getBankAngleAt && bestD2 < 1225) {
+      const bankRad = track.getBankAngleAt(bestIdx / CURVE_LUT_SAMPLES);
+      if (Math.abs(bankRad) > 1e-4) {
+        const tx = curveLut.tx[bestIdx];
+        const tz = curveLut.tz[bestIdx];
+        const invLen = 1 / Math.max(1e-6, Math.hypot(tx, tz));
+        const sx = -tz * invLen;
+        const sz = tx * invLen;
+        const lat = THREE.MathUtils.clamp((x - px[bestIdx]) * sx + (z - pz[bestIdx]) * sz, -24, 24);
+        const bankLift = lat * Math.sin(bankRad);
+        if (bankLift > 0) groundY += bankLift;
+      }
+    }
+    return groundY;
+  };
   const pitSide = new THREE.Vector3();
   const activeStops = new Map<string, ActivePitStopInfo>();
   let particleEmitTimer = 0;
@@ -1912,6 +2471,7 @@ export function createRaceScene(
 
     const simDt = dt * speedMultiplier;
     if (simDt > 0) {
+      elapsedSimSeconds += simDt;
       const n = Math.min(24, Math.ceil(simDt / SIM_STEP));
       const h = simDt / n;
       for (let s = 0; s < n; s++) simulate(h);
@@ -1921,45 +2481,48 @@ export function createRaceScene(
     activeStops.clear();
     activePriority.clear();
     hasSecondQueued.clear();
-    for (let i = 0; i < carCount; i++) {
-      if (pitPhase[i] === 'NONE') continue;
-      const team = carInputs[i].teamShort;
-      const boxT = teamBoxes[team] ?? teamBoxes.APX;
-      const distToBox = ((boxT - carT[i] + 1) % 1) * track.length;
-      if (pitPhase[i] === 'ENTRY' && distToBox < 65) {
-        for (let k = 0; k < carCount; k++) {
-          if (k !== i && carInputs[k].teamShort === team && (pitPhase[k] === 'BOX' || pitPhase[k] === 'EXIT')) {
-            hasSecondQueued.set(team, true);
-            break;
+    // FP/Qualy: crew stays in the garage (no deployment on GARAGE_EXIT / EXIT / ENTRY / GARAGE_ENTRY).
+    if (sessionKind === 'RACE') {
+      for (let i = 0; i < carCount; i++) {
+        if (pitPhase[i] === 'NONE') continue;
+        const team = carInputs[i].teamShort;
+        const boxT = teamBoxes[team] ?? teamBoxes[DEFAULT_PLAYER_TEAM_SHORT] ?? Object.values(teamBoxes)[0];
+        const distToBox = ((boxT - carT[i] + 1) % 1) * track.length;
+        if (pitPhase[i] === 'ENTRY' && distToBox < 65) {
+          for (let k = 0; k < carCount; k++) {
+            if (k !== i && carInputs[k].teamShort === team && (pitPhase[k] === 'BOX' || pitPhase[k] === 'EXIT')) {
+              hasSecondQueued.set(team, true);
+              break;
+            }
           }
         }
-      }
-      const prio = pitPhase[i] === 'BOX' ? 3 : pitPhase[i] === 'ENTRY' ? 2 : 1;
-      const curPrio = activePriority.get(team) ?? 0;
-      if (prio > curPrio || (prio === curPrio && distToBox < (activeStops.get(team)?.distToBox ?? 999))) {
-        activePriority.set(team, prio);
-        let slot = activeStopPool.get(team);
-        if (!slot) {
-          slot = {
-            phase: pitPhase[i],
-            distToBox,
-            boxTimer: pitBoxTimer[i],
-            boxTotal: pitBoxTotal[i],
-            compound: pitCompound[i],
-            repairWing: pitRepairWing[i] || pitDoneRepair[i],
-            queuedSecondCar: false,
-          };
-          activeStopPool.set(team, slot);
-        } else {
-          slot.phase = pitPhase[i];
-          slot.distToBox = distToBox;
-          slot.boxTimer = pitBoxTimer[i];
-          slot.boxTotal = pitBoxTotal[i];
-          slot.compound = pitCompound[i];
-          slot.repairWing = pitRepairWing[i] || pitDoneRepair[i];
-          slot.queuedSecondCar = false;
+        const prio = pitPhase[i] === 'BOX' ? 3 : pitPhase[i] === 'ENTRY' ? 2 : 1;
+        const curPrio = activePriority.get(team) ?? 0;
+        if (prio > curPrio || (prio === curPrio && distToBox < (activeStops.get(team)?.distToBox ?? 999))) {
+          activePriority.set(team, prio);
+          let slot = activeStopPool.get(team);
+          if (!slot) {
+            slot = {
+              phase: pitPhase[i],
+              distToBox,
+              boxTimer: pitBoxTimer[i],
+              boxTotal: pitBoxTotal[i],
+              compound: pitCompound[i],
+              repairWing: pitRepairWing[i] || pitDoneRepair[i],
+              queuedSecondCar: false,
+            };
+            activeStopPool.set(team, slot);
+          } else {
+            slot.phase = pitPhase[i];
+            slot.distToBox = distToBox;
+            slot.boxTimer = pitBoxTimer[i];
+            slot.boxTotal = pitBoxTotal[i];
+            slot.compound = pitCompound[i];
+            slot.repairWing = pitRepairWing[i] || pitDoneRepair[i];
+            slot.queuedSecondCar = false;
+          }
+          activeStops.set(team, slot);
         }
-        activeStops.set(team, slot);
       }
     }
     for (const [team, queued] of hasSecondQueued) {
@@ -1984,6 +2547,7 @@ export function createRaceScene(
     const yawK = 34 + multBoost * 2.0; // silky critically-damped slip-yaw spring (wn ≈ 5.8 rad/s)
     const yawC = 11.7 + multBoost * 0.5;
     const snapDistSq = Math.max(400, Math.pow(6 + Math.max(0, simDt) * 105, 2));
+    const aeroStep = (dt * Math.min(4, Math.max(1, speedMultiplier))) / AERO_TRAVEL_SEC;
     kerbClock += dt * Math.min(4, Math.max(1, speedMultiplier));
     particleEmitTimer += dt;
     const emitNow = particleEmitTimer >= 0.055 && !renderPaused;
@@ -2033,8 +2597,15 @@ export function createRaceScene(
       carVisLanePrev[i] = carVisLane[i];
       carVisLaneVel[i] += (visLaneRate - carVisLaneVel[i]) * (1 - Math.exp(-dt * 12));
       const visT = carVisT[i];
+      const garageParked = inGarage[i] && sessionKind !== 'RACE';
+      const garagePhase = pitPhase[i] === 'GARAGE_EXIT' || pitPhase[i] === 'GARAGE_ENTRY';
+      const garagePose = garageParked || garagePhase;
       const customPit = track.pitLaneInfo.samplePitFrame && (pitPhase[i] !== 'NONE' || inGarage[i] || redInPit[i]);
-      const visLane = customPit ? ((wallStartT > wallEndT ? visT >= wallStartT || visT <= wallEndT : visT >= wallStartT && visT <= wallEndT) ? THREE.MathUtils.clamp(carVisLane[i] - fastLaneOffset, boxLaneOffset - fastLaneOffset - 2, 2) : 0) : carVisLane[i];
+      const boxRel = boxLaneOffset - fastLaneOffset;
+      const garageRawRel = garageStallLane - fastLaneOffset;
+      const pitRelMin = Math.min(-2, boxRel - 2, garageRawRel - 2);
+      const pitRelMax = Math.max(2, boxRel + 2, garageRawRel + 2);
+      const visLane = customPit ? ((wallStartT > wallEndT ? visT >= wallStartT || visT <= wallEndT : visT >= wallStartT && visT <= wallEndT) ? THREE.MathUtils.clamp(carVisLane[i] - fastLaneOffset, pitRelMin, pitRelMax) : 0) : carVisLane[i];
 
       if (customPit) track.pitLaneInfo.samplePitFrame!(visT, pt, tan);
       else sampleCurvePointTangent(curveLut, visT, pt, tan);
@@ -2076,6 +2647,16 @@ export function createRaceScene(
       cars[i].root.position.copy(tmp);
 
       const speedMs = Math.max(8, carSpeed[i] / 3.6);
+      // Lateral-slip yaw/steer fades out at crawling speed on track (no snake-like nose swing off the grid)
+      // In the pits yaw/steer follow the real path angle, fading in over 5-25 km/h so a stopping car never swings
+      const inPitDrive = pitPhase[i] === 'ENTRY' || pitPhase[i] === 'EXIT';
+      const lowSpeedYaw = inPitDrive
+        ? smoothstep01((carSpeed[i] - 5) / 20)
+        : pitPhase[i] === 'NONE'
+          ? smoothstep01((carSpeed[i] / 3.6 - 3) / 21)
+          : 1;
+      const slipCap = inPitDrive ? 0.42 : 0.2;
+      const yawCap = inPitDrive ? 0.36 : 0.26;
       // Curvature sampled slightly ahead for natural turn-in (blend with current curvature)
       const curvPerM = (track.getCurvatureAt(visT) * 0.62 + track.getCurvatureAt(visT + 9 / track.length) * 0.38) / 60;
       const wetSlipMult = 1 + THREE.MathUtils.clamp(curWaterDepthMm / 2.5, 0, 0.75);
@@ -2089,15 +2670,27 @@ export function createRaceScene(
         pitPhase[i] === 'NONE' && carAccel[i] < -8
           ? THREE.MathUtils.clamp(-curvPerM * (-carAccel[i]) * 0.025, -0.035, 0.035)
           : 0;
-      // Yaw slip uses smoothed visual lateral velocity + gentle cap -> progressive turn-in, no fish-tailing
-      const laneSlip = THREE.MathUtils.clamp(carVisLaneVel[i] / speedMs, -0.2, 0.2);
-      const targetYawOff = THREE.MathUtils.clamp(laneSlip * 0.85 + slipYaw + trailBrkBite, -0.26, 0.26);
-      // Critically-damped second-order yaw spring (zero twitch when the lane target flips sign)
-      const yawAcc = (targetYawOff - carYawOffset[i]) * yawK - carYawVel[i] * yawC;
-      carYawVel[i] += yawAcc * dt;
-      carYawOffset[i] += carYawVel[i] * dt;
-
-      heading.copy(tan).addScaledVector(side, carYawOffset[i]).normalize();
+      if (garagePose) {
+        // V4-03: parked cars face diagonally out toward the pit lane; GARAGE_EXIT/ENTRY follow path yaw.
+        if (garageParked) {
+          carYawOffset[i] = -garagePitSide * GARAGE_PARK_YAW;
+          carYawVel[i] = 0;
+        } else {
+          carYawOffset[i] += (garageYawTarget[i] - carYawOffset[i]) * (1 - Math.exp(-dt * 14));
+          carYawVel[i] = 0;
+        }
+        const gyaw = carYawOffset[i];
+        heading.copy(tan).multiplyScalar(Math.cos(gyaw)).addScaledVector(side, Math.sin(gyaw)).normalize();
+      } else {
+        // Yaw slip uses smoothed visual lateral velocity + gentle cap -> progressive turn-in, no fish-tailing
+        const laneSlip = THREE.MathUtils.clamp((carVisLaneVel[i] / speedMs) * lowSpeedYaw, -slipCap, slipCap);
+        const targetYawOff = THREE.MathUtils.clamp(laneSlip * 0.85 + slipYaw + trailBrkBite, -yawCap, yawCap);
+        // Critically-damped second-order yaw spring (zero twitch when the lane target flips sign)
+        const yawAcc = (targetYawOff - carYawOffset[i]) * yawK - carYawVel[i] * yawC;
+        carYawVel[i] += yawAcc * dt;
+        carYawOffset[i] += carYawVel[i] * dt;
+        heading.copy(tan).addScaledVector(side, carYawOffset[i]).normalize();
+      }
       lookPos.copy(cars[i].root.position).add(heading);
       if (Math.abs(bankRad) > 1e-4) {
         bankUpTmp.copy(up).multiplyScalar(Math.cos(bankRad)).addScaledVector(side, -Math.sin(bankRad)).normalize();
@@ -2114,28 +2707,50 @@ export function createRaceScene(
         cars[i].root.quaternion.copy(carQuats[i]);
       }
 
-      const laneSteerTerm = THREE.MathUtils.clamp(carVisLaneVel[i] / speedMs, -0.2, 0.2);
+      const laneSteerTerm = THREE.MathUtils.clamp((carVisLaneVel[i] / speedMs) * lowSpeedYaw, -0.2, 0.2);
       const rawSteer = curvPerM * 9.2 - laneSteerTerm * 1.7 + slipYaw * 0.3;
-      const targetSteer = 0.4 * Math.tanh(rawSteer / 0.4); // soft saturation: no lock kink at hairpins
-      const totalLatAcc = speedMs * speedMs * curvPerM + carVisLaneVel[i] * 1.4;
-      const targetRoll = 0.05 * Math.tanh((totalLatAcc * 0.00175) / 0.05);
-      const targetPitch = THREE.MathUtils.clamp(-carAccel[i] * 0.00135, -0.015, 0.022);
+      const targetSteer = garagePose
+        ? THREE.MathUtils.clamp(garageSteerTarget[i], -0.45, 0.45)
+        : 0.4 * Math.tanh(rawSteer / 0.4); // soft saturation: no lock kink at hairpins
+      const totalLatAcc = garagePose ? 0 : speedMs * speedMs * curvPerM + carVisLaneVel[i] * 1.4;
+      const targetRoll = garagePose ? 0 : 0.05 * Math.tanh((totalLatAcc * 0.00175) / 0.05);
+      // Brake dive / acceleration squat: soft-saturated, squat strongest out of slow corners
+      const acc = carAccel[i];
+      const targetPitch = garagePose
+        ? 0
+        : acc < 0
+          ? 0.028 * Math.tanh(-acc / 26)
+          : -0.02 * Math.tanh(acc / 20) * (1 - 0.65 * smoothstep01((carSpeed[i] - 110) / 150));
 
       carSteer[i] = THREE.MathUtils.lerp(carSteer[i], targetSteer, steerRate);
       carRoll[i] = THREE.MathUtils.lerp(carRoll[i], targetRoll, bodyRate);
       carPitch[i] = THREE.MathUtils.lerp(carPitch[i], targetPitch, bodyRate);
 
-      aeroOpen[i] = THREE.MathUtils.lerp(aeroOpen[i], carInputs[i].aeroOpenTarget, Math.min(1, dt * 6));
+      // X-Mode <-> Z-Mode: constant-time flap travel, eased at both ends
+      aeroOpen[i] += THREE.MathUtils.clamp(carInputs[i].aeroOpenTarget - aeroOpen[i], -aeroStep, aeroStep);
       const rearTarget = carInputs[i].aeroRearTarget ?? carInputs[i].aeroOpenTarget;
-      aeroRearOpen[i] = THREE.MathUtils.lerp(aeroRearOpen[i], rearTarget, Math.min(1, dt * 6));
-      cars[i].setAeroOpen(aeroOpen[i], aeroRearOpen[i]);
+      aeroRearOpen[i] += THREE.MathUtils.clamp(rearTarget - aeroRearOpen[i], -aeroStep, aeroStep);
+      cars[i].setAeroOpen(smoothstep01(aeroOpen[i]), smoothstep01(aeroRearOpen[i]));
       cars[i].setVisualDamage(carInputs[i].damage);
 
       const wheelSpeed =
         speedMultiplier === 0 || currentFlag === 'PRE_START' || currentFlag === 'RED' || pitPhase[i] === 'BOX'
           ? 0
           : Math.min(carSpeed[i] * speedMultiplier, 340);
-      cars[i].updateMotion(wheelSpeed, dt, carInputs[i].harvesting, carSteer[i], carRoll[i], carPitch[i]);
+      const onTrackRunning = pitPhase[i] === 'NONE' && !garageParked && !carDnf[i] && carSpeed[i] > 40;
+      // Lift-and-coast: off the throttle at speed, but not yet on the brakes
+      const coasting = onTrackRunning && carSpeed[i] > 190 && acc < -1.5 && acc > -12;
+      const wetTyres = carInputs[i].tyre === 'INTER' || carInputs[i].tyre === 'WET';
+      cars[i].updateMotion(
+        wheelSpeed,
+        dt,
+        onTrackRunning && (carInputs[i].harvesting || coasting),
+        carSteer[i],
+        carRoll[i],
+        carPitch[i],
+        wetTyres || curWaterDepthMm > 0.35,
+      );
+      if (lockupSmokeTimer[i] > 0) lockupSmokeTimer[i] -= dt * Math.max(1, speedMultiplier);
 
       if (emitNow && speedMultiplier > 0 && speedMultiplier <= 4) {
         if (pitPhase[i] === 'BOX') {
@@ -2147,10 +2762,26 @@ export function createRaceScene(
           particleOriginTmp.copy(cars[i].root.position).addScaledVector(tan, -2.2);
           spawnSmoke(particleOriginTmp, 1, 0xdbeafe, 0.85 + (curWaterDepthMm / 4) * 0.65, 1.3, 1.4);
         }
+        // Titanium skid sparks: heavy car bottoming out flat-chat in the dry (sparser as fuel burns off)
+        if (
+          carSpeed[i] > 285 &&
+          curWaterDepthMm < 0.2 &&
+          pitPhase[i] === 'NONE' &&
+          !carDnf[i] &&
+          Math.random() < 0.09 * Math.max(0.12, 1 - carLapsRun[i] / 22)
+        ) {
+          particleOriginTmp.copy(cars[i].root.position).addScaledVector(tan, -1.7);
+          particleOriginTmp.y -= 0.22;
+          spawnSparks(particleOriginTmp, 2, 0.4);
+        }
         // Continuous lockup / PU failure smoke plume
-        if (crashKind[i] === 'LOCKUP' && crashTimer[i] > 0.4) {
-          particleOriginTmp.copy(cars[i].root.position).addScaledVector(tan, 1.5);
-          spawnSmoke(particleOriginTmp, 1, 0xf1f5f9, 1.0, 1.1, 1.8);
+        if ((crashKind[i] === 'LOCKUP' && crashTimer[i] > 0.4) || (lockupSmokeTimer[i] > 0 && carSpeed[i] > 45)) {
+          // White smoke off one front tyre at a time (front axle +1.56 m, track half-width 0.85 m)
+          particleOriginTmp
+            .copy(cars[i].root.position)
+            .addScaledVector(tan, 1.4)
+            .addScaledVector(side, Math.random() < 0.5 ? -0.85 : 0.85);
+          spawnSmoke(particleOriginTmp, 1, 0xf1f5f9, 0.9, 0.9, 1.6);
         } else if (
           crashKind[i] === 'PU_SMOKE' ||
           ((carInputs[i].damage?.powerUnit ?? 100) < 48 && Math.random() < 0.55)
@@ -2167,13 +2798,22 @@ export function createRaceScene(
     }
 
     // Update 3D Safety Car transform smoothly (lerp/slerp + spinning wheels + flashing lightbar)
-    const scCustomPit = track.pitLaneInfo.samplePitFrame && (scStage === 'EXITING_PIT' || scStage === 'RETURNING_PIT' || scStage === 'PARKED');
+    const scCustomPit = onCustomPitRoad(track.pitLaneInfo, scTrackT) && (scStage === 'EXITING_PIT' || scStage === 'RETURNING_PIT' || scStage === 'PARKED');
     if (scCustomPit) track.pitLaneInfo.samplePitFrame!(scTrackT, pt, tan);
     else sampleCurvePointTangent(curveLut, scTrackT, pt, tan);
     side.crossVectors(tan, up).normalize();
-    const scVisualLane = scCustomPit ? 0 : scLane;
+    let scVisualLane = scLane;
+    if (scCustomPit) scVisualLane = (scStage === 'PARKED' ? scParkLane : scLane) - fastLaneOffset;
     tmp.set(pt.x + side.x * scVisualLane, pt.y + 0.12, pt.z + side.z * scVisualLane);
     lookPos.copy(tmp).add(tan);
+    // The nose follows the way the car moves across the road, aimed ahead by the distance the drawn turn trails
+    if (scStage !== 'PARKED') {
+      const aimT = (scTrackT + scSpeed / 3.6 / SC_DRAW_TURN_RATE / track.length) % 1;
+      if (!scCustomPit) sampleCurvePointTangent(curveLut, aimT, scTanB, scTanA);
+      else if (onCustomPitRoad(track.pitLaneInfo, aimT)) track.pitLaneInfo.samplePitFrame!(aimT, scTanB, scTanA);
+      else scTanA.copy(tan);
+      lookPos.copy(tmp).add(scTanA).addScaledVector(side, scDrive.slip);
+    }
     m4.lookAt(lookPos, tmp, up);
     q.setFromRotationMatrix(m4);
     if (!scVisualInit || scVisualPos.distanceToSquared(tmp) > snapDistSq) {
@@ -2181,8 +2821,8 @@ export function createRaceScene(
       scVisualQuat.copy(q);
       scVisualInit = true;
     } else {
-      scVisualPos.lerp(tmp, posRate);
-      scVisualQuat.slerp(q, rotRate);
+      scVisualPos.lerp(tmp, 1 - Math.exp(-dt * (SC_DRAW_POS_RATE + multBoost * 4.5)));
+      scVisualQuat.slerp(q, 1 - Math.exp(-dt * (SC_DRAW_TURN_RATE * Math.max(1, speedMultiplier))));
     }
     scGroup.position.copy(scVisualPos);
     scGroup.quaternion.copy(scVisualQuat);
@@ -2276,56 +2916,197 @@ export function createRaceScene(
       }
     }
 
-    // ---- F1 Manager PC Camera System
+    // ---- F1 Manager PC Camera System (V4-04 calibrated)
     const camCarIdx = carDnf[activeCarIndex] && dnfRecovered[activeCarIndex] ? leaderCarIdx : activeCarIndex;
+    lastCamCarIdx = camCarIdx;
     const targetCar = cars[camCarIdx].root;
-    const pull = speedMultiplier >= 15 ? 1.7 : speedMultiplier >= 4 ? 1.2 : 1.0;
-    const local = (x: number, y: number, z: number, outV: THREE.Vector3) =>
-      outV.set(x, y, z).applyQuaternion(targetCar.quaternion).add(targetCar.position);
+
+    const camCarChanged = camCarIdx !== prevCamCarIdx;
+    if (camCarChanged) {
+      prevCamCarIdx = camCarIdx;
+      topDirInit = false;
+      tcamDirInit = false;
+      camFollowInit = false;
+      broadcastCamNeedReset = true;
+    }
+    const presetChanged = preset !== prevCamPreset;
+    prevCamPreset = preset;
+
+    const targetPull = speedMultiplier >= 15 ? 1.7 : speedMultiplier >= 4 ? 1.2 : 1.0;
+    if (!camInitialised) {
+      smoothedPull = targetPull;
+    } else {
+      smoothedPull += (targetPull - smoothedPull) * (1 - Math.exp(-dt * 4.5));
+    }
+    const pull = smoothedPull;
 
     // Fixed camera mounts zoom through the lens within the TV limits.
     const lensZoom = THREE.MathUtils.clamp(1 / zoomScale, 0.6, 1.4);
     let desiredFov = 48;
     let snapCam = false;
+    let rigidCam = false;
+    let followCam = false;
 
-    if (currentFlag === 'PRE_START' || startCamTimer > 0) {
+    // V4-03/V4-04: Garage-aware framing — keep all 6 camera presets cleanly in front of the garage opening.
+    const garageCamFocus =
+      inGarage[camCarIdx] ||
+      (sessionKind !== 'RACE' &&
+        (pitPhase[camCarIdx] === 'GARAGE_EXIT' || pitPhase[camCarIdx] === 'GARAGE_ENTRY'));
+    const garageCamActive = garageCamFocus && preset !== 'inspect';
+    const garageCamJustEntered = garageCamActive && !prevGarageCamFocus;
+    const garageCamJustExited = !garageCamActive && prevGarageCamFocus;
+    prevGarageCamFocus = garageCamActive;
+    if (garageCamJustExited) {
+      tcamDirInit = false;
+      camFollowInit = false;
+      broadcastCamNeedReset = true;
+      snapCam = true;
+    }
+    const frameOriginLane = track.pitLaneInfo.samplePitFrame ? fastLaneOffset : 0;
+    const facadeRel = garageFacadeLane - frameOriginLane;
+    const garageSafeRel = facadeRel - garagePitSide * 2.2;
+
+    const isPreStartCam = !garageCamActive && (currentFlag === 'PRE_START' || startCamTimer > 0);
+    if (!isPreStartCam && prevPreStartCam) {
+      snapCam = true;
+    }
+    prevPreStartCam = isPreStartCam;
+
+    if (garageCamActive) {
+      const gBoxT = teamBoxes[carInputs[camCarIdx]?.teamShort] ?? teamBoxes[DEFAULT_PLAYER_TEAM_SHORT] ?? Object.values(teamBoxes)[0];
+      if (track.pitLaneInfo.samplePitFrame) track.pitLaneInfo.samplePitFrame(gBoxT, pt, tan);
+      else sampleCurvePointTangent(curveLut, gBoxT, pt, tan);
+      side.crossVectors(tan, up).normalize();
+      const carP = targetCar.position;
+      let outDist = 7.4;
+      let sideDist = 2.0;
+      let camY = 3.1;
+      if (preset === 'chase') {
+        outDist = THREE.MathUtils.clamp(6.2 * zoomScale, 3.8, 12.5);
+        sideDist = 0.9;
+        camY = 2.25;
+        desiredFov = 48;
+      } else if (preset === 'tcam') {
+        outDist = 4.9;
+        sideDist = 1.4;
+        camY = 1.95;
+        desiredFov = THREE.MathUtils.clamp(50 / lensZoom, 46, 62);
+      } else if (preset === 'paddock') {
+        outDist = 8.4;
+        sideDist = -3.4;
+        camY = 3.4;
+        desiredFov = THREE.MathUtils.clamp(46 / lensZoom, 28, 56);
+      } else if (preset === 'top') {
+        outDist = THREE.MathUtils.clamp(11.5 * zoomScale, 5.2, 22.0);
+        sideDist = 4.5 * Math.cos(topYawOffset) + 1.8;
+        camY = THREE.MathUtils.clamp(4.2 + topPitchOffset * 2.2, 2.2, 6.2);
+        desiredFov = 42;
+      } else if (preset === 'heli') {
+        outDist = THREE.MathUtils.clamp(18.0 * zoomScale, 8.5, 32.0);
+        sideDist = 8.0;
+        camY = THREE.MathUtils.clamp(9.2 * zoomScale, 4.8, 17.0);
+        desiredFov = 44;
+      } else {
+        desiredFov = THREE.MathUtils.clamp(44 / lensZoom, 20, 56);
+      }
+      const camRel = facadeRel - garagePitSide * outDist;
+      desiredPos.set(
+        pt.x + side.x * camRel + tan.x * sideDist,
+        pt.y + camY,
+        pt.z + side.z * camRel + tan.z * sideDist,
+      );
+      desiredLook.copy(carP);
+      desiredLook.y = carP.y + 0.55;
+      const relLane = (desiredPos.x - pt.x) * side.x + (desiredPos.z - pt.z) * side.z;
+      const over = (relLane - garageSafeRel) * garagePitSide;
+      if (over > 0) {
+        desiredPos.x -= side.x * garagePitSide * over;
+        desiredPos.z -= side.z * garagePitSide * over;
+      }
+      desiredPos.y = Math.max(desiredPos.y, pt.y + MIN_CAM_GROUND_CLEARANCE_M);
+      tcamDirInit = false;
+      camFollowInit = false;
+      broadcastCamNeedReset = true;
+      if (garageCamJustEntered || presetChanged || camCarChanged) snapCam = true;
+    } else if (isPreStartCam) {
       // Dramatic low front-3/4 broadcast camera showing grid & 3D Start Gantry lights
       sampleCurvePointTangent(curveLut, 0.06, pt, tan);
       const sfSide = tmp.crossVectors(tan, up).normalize();
       desiredPos.copy(pt).addScaledVector(tan, 24).addScaledVector(sfSide, 9);
-      desiredPos.y = pt.y + 4.8;
+      desiredPos.y = Math.max(
+        pt.y + 4.8,
+        estimateGroundY(desiredPos.x, desiredPos.z, 0.06, pt.y, false) + MIN_CAM_GROUND_CLEARANCE_M,
+      );
       desiredLook.copy(pt).addScaledVector(tan, -22);
       desiredLook.y = pt.y + 3.2;
       desiredFov = 42;
+      tcamDirInit = false;
+      camFollowInit = false;
+      broadcastCamNeedReset = true;
     } else if (preset === 'tv') {
       // F1 Manager Trackside Broadcast Camera (picks nearest tower, pans + zooms)
       const cams = track.broadcastCams;
       const carPos = targetCar.position;
-      let bestIdx = activeBroadcastIdx;
-      let bestDist = cams[activeBroadcastIdx].pos.distanceTo(carPos);
-      for (let c = 0; c < cams.length; c++) {
-        const d = cams[c].pos.distanceTo(carPos);
-        if (d < bestDist * 0.78) {
-          bestDist = d;
-          bestIdx = c;
+      if (cams.length > 0) {
+        if (broadcastCamNeedReset || activeBroadcastIdx < 0 || activeBroadcastIdx >= cams.length) {
+          let nearestIdx = 0;
+          let nearestDist = cams[0].pos.distanceTo(carPos);
+          for (let c = 1; c < cams.length; c++) {
+            const d = cams[c].pos.distanceTo(carPos);
+            if (d < nearestDist) {
+              nearestDist = d;
+              nearestIdx = c;
+            }
+          }
+          activeBroadcastIdx = nearestIdx;
+          broadcastCamNeedReset = false;
+          snapCam = true;
+        } else {
+          let bestIdx = activeBroadcastIdx;
+          let bestDist = cams[activeBroadcastIdx].pos.distanceTo(carPos);
+          for (let c = 0; c < cams.length; c++) {
+            const d = cams[c].pos.distanceTo(carPos);
+            if (d < bestDist * 0.78) {
+              bestDist = d;
+              bestIdx = c;
+            }
+          }
+          if (bestIdx !== activeBroadcastIdx) {
+            activeBroadcastIdx = bestIdx;
+            snapCam = true;
+          }
         }
+        const activeCam = cams[activeBroadcastIdx];
+        const camDist = activeCam.pos.distanceTo(carPos);
+        desiredPos.copy(activeCam.pos);
+        desiredLook.set(carPos.x, carPos.y + 0.8, carPos.z);
+        const baseFov = activeCam.fov;
+        desiredFov = THREE.MathUtils.clamp(
+          THREE.MathUtils.clamp(baseFov - camDist * 0.08, 22, 46) / lensZoom,
+          20,
+          56,
+        );
+      } else {
+        desiredPos.set(carPos.x + 14, carPos.y + 6, carPos.z + 14);
+        desiredLook.set(carPos.x, carPos.y + 0.8, carPos.z);
+        desiredFov = THREE.MathUtils.clamp(42 / lensZoom, 20, 56);
       }
-      if (bestIdx !== activeBroadcastIdx) {
-        activeBroadcastIdx = bestIdx;
-        snapCam = true;
-      }
-      desiredPos.copy(cams[activeBroadcastIdx].pos);
-      desiredLook.set(carPos.x, carPos.y + 0.8, carPos.z);
-      const baseFov = cams[activeBroadcastIdx].fov;
-      desiredFov = THREE.MathUtils.clamp(baseFov - bestDist * 0.08, 22, 46) / lensZoom;
+      if (presetChanged || camCarChanged) snapCam = true;
+      tcamDirInit = false;
+      camFollowInit = false;
     } else if (preset === 'top') {
       // Elevated 3/4 Side-Above Follow Camera (drag horizontally/vertically to orbit around driver)
-      sampleCurveTangent(curveLut, carT[activeCarIndex], tan);
+      const topCustomPit =
+        Boolean(track.pitLaneInfo.samplePitFrame) &&
+        (pitPhase[camCarIdx] !== 'NONE' || inGarage[camCarIdx] || redInPit[camCarIdx]);
+      if (topCustomPit) track.pitLaneInfo.samplePitFrame!(carVisT[camCarIdx], pt, tan);
+      else sampleCurveTangent(curveLut, carT[camCarIdx], tan);
       if (!topDirInit) {
         carTopDir.copy(tan);
         topDirInit = true;
       } else {
-        carTopDir.lerp(tan, 1 - Math.exp(-dt * 3.2)).normalize();
+        const topRate = speedMultiplier >= 15 ? 10 : speedMultiplier >= 4 ? 6 : 3.2;
+        carTopDir.lerp(tan, 1 - Math.exp(-dt * topRate)).normalize();
       }
       const s = zoomScale * pull;
       const az = Math.atan2(-carTopDir.x, -carTopDir.z) + 0.98 + topYawOffset;
@@ -2341,6 +3122,8 @@ export function createRaceScene(
       desiredLook.copy(targetCar.position).addScaledVector(carTopDir, 2.5 * s);
       desiredLook.y = targetCar.position.y + 0.5;
       desiredFov = 42;
+      followCam = true;
+      tcamDirInit = false;
     } else if (preset === 'heli') {
       // Wide Aerial Helicopter View (world-space smooth follow)
       const s = zoomScale * pull;
@@ -2351,35 +3134,70 @@ export function createRaceScene(
       );
       desiredLook.set(targetCar.position.x, targetCar.position.y + 0.5, targetCar.position.z);
       desiredFov = 44;
+      followCam = true;
+      tcamDirInit = false;
     } else if (preset === 'tcam') {
-      local(0, 1.32, -0.3, desiredPos);
-      local(0, 0.52, 6.5, desiredLook);
-      desiredFov = 54 / lensZoom;
+      // Rigid airbox onboard mount: zero longitudinal lag, damped look direction.
+      camLocalToWorld(targetCar, 0, 1.34, -0.28, desiredPos);
+      camLocalToWorld(targetCar, 0, 0.54, 8.0, desiredLook);
+      tmp.subVectors(desiredLook, desiredPos);
+      if (tmp.lengthSq() > 1e-6) tmp.normalize();
+      else tmp.set(0, 0, 1);
+      if (!tcamDirInit || snapCam || presetChanged || camCarChanged || speedMultiplier >= 15) {
+        tcamLookDir.copy(tmp);
+        tcamDirInit = true;
+      } else {
+        tcamLookDir.lerp(tmp, 1 - Math.exp(-dt * 18)).normalize();
+      }
+      desiredLook.copy(desiredPos).addScaledVector(tcamLookDir, 8.0);
+      desiredFov = THREE.MathUtils.clamp(54 / lensZoom, 46, 62);
+      rigidCam = true;
+      camFollowInit = false;
     } else if (preset === 'chase') {
       const s = zoomScale * pull;
-      local(0.35 * s, 2.1 * s, -5.4 * s, desiredPos);
-      local(0, 0.5, 2.4, desiredLook);
+      camLocalToWorld(targetCar, 0.35 * s, 2.1 * s, -5.4 * s, desiredPos);
+      camLocalToWorld(targetCar, 0, 0.5, 2.4, desiredLook);
       desiredFov = 48;
+      followCam = true;
+      tcamDirInit = false;
     } else if (preset === 'paddock') {
-      // Pit Wall / Paddock Monitor Live Feed (overlooking pit lane + main straight)
-      // Both 1:1 circuits place the pit lane / pit wall on the INSIDE (+lateral) of the main straight.
-      sampleCurvePointTangent(curveLut, 0.06, pt, tan);
+      // Pit Wall / Paddock Monitor Live Feed (multi-circuit pit-side & samplePitFrame aware)
+      const paddockT = pitWallMidT;
+      const useCustomPit = Boolean(track.pitLaneInfo.samplePitFrame);
+      if (useCustomPit) track.pitLaneInfo.samplePitFrame!(paddockT, pt, tan);
+      else sampleCurvePointTangent(curveLut, paddockT, pt, tan);
       pitSide.crossVectors(tan, up).normalize();
+      const pitSign = Math.sign(fastLaneOffset || garagePitSide || 1);
+      const paddockLat = useCustomPit
+        ? -garagePitSide * 3.2
+        : fastLaneOffset - pitSign * Math.min(3.4, Math.max(1.8, Math.abs(fastLaneOffset) * 0.2));
       desiredPos
         .copy(pt)
-        .addScaledVector(pitSide, 13.6)
-        .addScaledVector(tan, -24);
-      desiredPos.y = pt.y + 5.2;
-      if (pitPhase[activeCarIndex] !== 'NONE' || carT[activeCarIndex] < 0.12 || carT[activeCarIndex] > 0.96) {
+        .addScaledVector(pitSide, paddockLat)
+        .addScaledVector(tan, -22);
+      const padGroundY = estimateGroundY(desiredPos.x, desiredPos.z, paddockT, pt.y, false);
+      desiredPos.y = Math.max(pt.y + 5.2, padGroundY + MIN_CAM_GROUND_CLEARANCE_M);
+      const distAlongTrackM = Math.abs(((carT[camCarIdx] - paddockT + 1.5) % 1) - 0.5) * track.length;
+      const focusCarInPaddock =
+        pitPhase[camCarIdx] !== 'NONE' ||
+        inGarage[camCarIdx] ||
+        inPitArc(carT[camCarIdx], entryT, exitT) ||
+        distAlongTrackM < 180;
+      if (focusCarInPaddock) {
         desiredLook.set(targetCar.position.x, targetCar.position.y + 0.8, targetCar.position.z);
       } else {
-        desiredLook.copy(pt).addScaledVector(pitSide, 4).addScaledVector(tan, 38);
+        const lookLat = useCustomPit ? garagePitSide * 2.0 : fastLaneOffset * 0.55;
+        desiredLook.copy(pt).addScaledVector(pitSide, lookLat).addScaledVector(tan, 38);
         desiredLook.y = pt.y + 1.5;
       }
-      desiredFov = 48;
+      desiredFov = THREE.MathUtils.clamp(48 / lensZoom, 28, 56);
+      if (presetChanged || camCarChanged) snapCam = true;
+      tcamDirInit = false;
+      camFollowInit = false;
     } else {
       // Internal 'inspect' camera for Car Livery / Sponsor drawer
-      const d = orbitDist * (speedMultiplier >= 15 ? 1.4 : 1.0);
+      const pullInspect = 1 + (pull - 1) * (0.4 / 0.7);
+      const d = orbitDist * pullInspect;
       desiredPos.set(
         targetCar.position.x + Math.sin(orbitYaw) * Math.cos(orbitPitch) * d,
         targetCar.position.y + Math.sin(orbitPitch) * d + 0.4,
@@ -2388,21 +3206,73 @@ export function createRaceScene(
       tmp.set(0, 0.42, 0);
       desiredLook.copy(targetCar.position).add(tmp);
       desiredFov = 48;
+      followCam = true;
+      tcamDirInit = false;
     }
 
-    if (!camInitialised || snapCam) {
+    if (rigidCam) {
       currentCamPos.copy(desiredPos);
       currentLookAt.copy(desiredLook);
       camInitialised = true;
+      lastCamGroundY = estimateGroundY(currentCamPos.x, currentCamPos.z, carT[camCarIdx], targetCar.position.y, true);
+    } else if (followCam) {
+      const nearFilter = preset === 'chase' || preset === 'inspect';
+      const desiredGroundY = estimateGroundY(desiredPos.x, desiredPos.z, carT[camCarIdx], targetCar.position.y, nearFilter);
+      if (desiredPos.y < desiredGroundY + MIN_CAM_GROUND_CLEARANCE_M) {
+        desiredPos.y = desiredGroundY + MIN_CAM_GROUND_CLEARANCE_M;
+      }
+      camDesiredOffset.subVectors(desiredPos, targetCar.position);
+      camDesiredLookOffset.subVectors(desiredLook, targetCar.position);
+      if (!camInitialised || snapCam || !camFollowInit) {
+        camFollowOffset.copy(camDesiredOffset);
+        camLookOffset.copy(camDesiredLookOffset);
+        camFollowInit = true;
+        camInitialised = true;
+      } else {
+        const followPosRate = speedMultiplier >= 15 ? 18 : speedMultiplier >= 4 ? 13 : 9.5;
+        const followLookRate = speedMultiplier >= 15 ? 24 : speedMultiplier >= 4 ? 18 : 14;
+        camFollowOffset.lerp(camDesiredOffset, 1 - Math.exp(-dt * followPosRate));
+        camLookOffset.lerp(camDesiredLookOffset, 1 - Math.exp(-dt * followLookRate));
+      }
+      currentCamPos.copy(targetCar.position).add(camFollowOffset);
+      currentLookAt.copy(targetCar.position).add(camLookOffset);
+      const nowGroundY = estimateGroundY(currentCamPos.x, currentCamPos.z, carT[camCarIdx], targetCar.position.y, nearFilter);
+      if (currentCamPos.y < nowGroundY + MIN_CAM_GROUND_CLEARANCE_M) {
+        currentCamPos.y = nowGroundY + MIN_CAM_GROUND_CLEARANCE_M;
+        camFollowOffset.y = currentCamPos.y - targetCar.position.y;
+      }
+      lastCamGroundY = nowGroundY;
+    } else {
+      if (!camInitialised || snapCam) {
+        currentCamPos.copy(desiredPos);
+        currentLookAt.copy(desiredLook);
+        camInitialised = true;
+      } else {
+        const camLerp = 1 - Math.exp(-dt * 9.5);
+        currentCamPos.lerp(desiredPos, camLerp);
+        currentLookAt.lerp(desiredLook, 1 - Math.exp(-dt * 14));
+      }
+      if (garageCamActive) {
+        // Hard clamp after smoothing: camera can never drift behind the garage facade / back wall.
+        const relLaneNow = (currentCamPos.x - pt.x) * side.x + (currentCamPos.z - pt.z) * side.z;
+        const overNow = (relLaneNow - garageSafeRel) * garagePitSide;
+        if (overNow > 0) {
+          currentCamPos.x -= side.x * garagePitSide * overNow;
+          currentCamPos.z -= side.z * garagePitSide * overNow;
+        }
+        if (currentCamPos.y < pt.y + MIN_CAM_GROUND_CLEARANCE_M) {
+          currentCamPos.y = pt.y + MIN_CAM_GROUND_CLEARANCE_M;
+        }
+        lastCamGroundY = pt.y;
+      } else {
+        lastCamGroundY = estimateGroundY(currentCamPos.x, currentCamPos.z, carT[camCarIdx], targetCar.position.y, false);
+      }
     }
-    const camLerp = snapCam || speedMultiplier >= 15 ? 1 : 1 - Math.exp(-dt * 9.5);
-    currentCamPos.lerp(desiredPos, camLerp);
-    currentLookAt.lerp(desiredLook, snapCam ? 1 : 1 - Math.exp(-dt * 14));
     camera.position.copy(currentCamPos);
     camera.lookAt(currentLookAt);
 
-    if (Math.abs(camera.fov - desiredFov) > 0.2) {
-      camera.fov = THREE.MathUtils.lerp(camera.fov, desiredFov, snapCam ? 1 : 1 - Math.exp(-dt * 6));
+    if (Math.abs(camera.fov - desiredFov) > 0.05) {
+      camera.fov = THREE.MathUtils.lerp(camera.fov, desiredFov, snapCam || rigidCam ? 1 : 1 - Math.exp(-dt * 8));
       camera.updateProjectionMatrix();
     }
 
@@ -2545,12 +3415,15 @@ export function createRaceScene(
     disposeObjectTree(track.group);
     track = nextTrack;
     curveLut = buildCurveLUT(track.curve);
-    assignPitBoxes(track, garageOrder);
+    assignPitBoxes(track, garageOrder, extraGarageTeam);
     scene.add(track.group);
     pitCrew = createPitCrewSystem(scene, track);
     ({ entryT, wallStartT, wallEndT, exitT, fastLaneOffset, boxLaneOffset, teamBoxes } = track.pitLaneInfo);
     pitLimit = track.pitLaneInfo.speedLimitKmh ?? ACTIVE_REGULATIONS.pitLane.speedLimitKmh;
-    ai = createRaceAI(track, aiPersonalities, aiCallbacks, ACTIVE_REGULATIONS);
+    refreshGarageMetrics();
+    refreshGarageSlots();
+    prevGarageCamFocus = false;
+    ai = createRaceAI(track, aiPersonalities, sceneAiCallbacks, ACTIVE_REGULATIONS);
 
     // Resync car positions when swapping circuits during pre-start / garage / live load
     if (sessionKind === 'RACE' && currentFlag === 'PRE_START') {
@@ -2563,15 +3436,17 @@ export function createRaceScene(
       }
     } else if (sessionKind !== 'RACE') {
       for (let i = 0; i < carCount; i++) {
-        if (inGarage[i]) {
-          const pitSide = boxLaneOffset >= fastLaneOffset ? 1 : -1;
-          carT[i] = teamBoxes[carInputs[i]?.teamShort] ?? teamBoxes.APX;
-          carLane[i] = boxLaneOffset - pitSide * 1.5;
-          carFilteredTarget[i] = boxLaneOffset - pitSide * 1.5;
+        if (inGarage[i] || pitPhase[i] === 'GARAGE_EXIT' || pitPhase[i] === 'GARAGE_ENTRY') {
+          pitRequested[i] = false;
+          pitBoxTimer[i] = 0;
+          pitBoxTotal[i] = 0;
+          placeCarParkedInGarage(i);
         } else if (prevLength > 0 && track.length > 0) {
           carT[i] = (carT[i] * (prevLength / track.length)) % 1;
+          carVisualInit[i] = false;
+        } else {
+          carVisualInit[i] = false;
         }
-        carVisualInit[i] = false;
       }
     } else {
       for (let i = 0; i < carCount; i++) carVisualInit[i] = false;
@@ -2581,33 +3456,45 @@ export function createRaceScene(
     drawMinimap();
     applyLightingPreset(CIRCUITS[circuitId]?.timeOfDay ?? 'TWILIGHT');
     scStage = 'PARKED';
-    scTrackT = track.pitLaneInfo.samplePitFrame ? 0.056 : 0.086;
-    scLane = fastLaneOffset;
+    scTrackT = pitScParkT(track.pitLaneInfo);
+    scLane = scParkLane;
     scSpeed = 0;
     scLightsOn = false;
     scLightsGreen = false;
     prevLeaderT = 0.06;
     prevLeadToScM = track.length;
     topDirInit = false;
+    tcamDirInit = false;
+    camFollowInit = false;
+    activeBroadcastIdx = 0;
+    broadcastCamNeedReset = true;
+    prevCamCarIdx = -1;
     camInitialised = false;
     onReady?.();
   };
 
-  const requestCircuit = (circuitId: CircuitId, order = garageOrder, onReady?: () => void) => {
-    const orderChanged = order.join('|') !== garageOrder.join('|');
-    if (circuitId === requestedCircuitId && !orderChanged) {
-      if (circuitId === currentCircuitId) onReady?.();
+  let pendingOrder = garageOrder;
+  let readyCallbacks: Array<() => void> = [];
+  const requestCircuit = (circuitId: CircuitId, order = pendingOrder, onReady?: () => void) => {
+    if (disposed) return;
+    const key = order.join('|');
+    if (circuitId === requestedCircuitId && key === pendingOrder.join('|')) {
+      if (circuitId === currentCircuitId && key === garageOrder.join('|')) onReady?.();
+      else if (onReady) readyCallbacks.push(onReady);
       return;
     }
     requestedCircuitId = circuitId;
-    garageOrder = order;
+    pendingOrder = [...order];
+    readyCallbacks = onReady ? [onReady] : [];
     const seq = ++circuitLoadSeq;
+    const finish = () => {
+      const callbacks = readyCallbacks;
+      readyCallbacks = [];
+      for (const cb of callbacks) if (!disposed && seq === circuitLoadSeq) cb();
+    };
+    if (currentCircuitId === circuitId && key === garageOrder.join('|')) return finish();
     if (circuitId === 'bahrain') {
-      if (currentCircuitId !== 'bahrain' || orderChanged) {
-        applyLoadedTrack('bahrain', createCircuitTrack('bahrain'), order, onReady);
-      } else {
-        onReady?.();
-      }
+      applyLoadedTrack(circuitId, createCircuitTrack(circuitId), pendingOrder, finish);
       return;
     }
     void loadCircuitTrack(circuitId).then((nextTrack) => {
@@ -2615,19 +3502,16 @@ export function createRaceScene(
         disposeObjectTree(nextTrack.group);
         return;
       }
-      applyLoadedTrack(circuitId, nextTrack, order, onReady);
+      applyLoadedTrack(circuitId, nextTrack, pendingOrder, finish);
+    }, (error) => {
+      if (disposed || seq !== circuitLoadSeq) return;
+      requestedCircuitId = currentCircuitId;
+      pendingOrder = garageOrder;
+      readyCallbacks = [];
+      console.error('Circuit load failed', circuitId, error);
     });
   };
-  if (initialCircuitId !== 'bahrain') {
-    const seq = ++circuitLoadSeq;
-    void loadCircuitTrack(initialCircuitId).then((nextTrack) => {
-      if (disposed || seq !== circuitLoadSeq) {
-        disposeObjectTree(nextTrack.group);
-        return;
-      }
-      applyLoadedTrack(initialCircuitId, nextTrack, garageOrder);
-    });
-  }
+  requestCircuit(initialCircuitId);
 
   return {
     setCameraPreset(p: CameraPreset) {
@@ -2638,6 +3522,12 @@ export function createRaceScene(
         topYawOffset = 0;
         topPitchOffset = 0;
       }
+      if (p === 'tv') {
+        broadcastCamNeedReset = true;
+      }
+      if (p === 'tcam') {
+        tcamDirInit = false;
+      }
       if (p === 'inspect') {
         orbitDist = 5.4;
         orbitYaw = 0.65;
@@ -2647,7 +3537,22 @@ export function createRaceScene(
     setActiveCar(index: number) {
       activeCarIndex = Math.max(0, Math.min(carCount - 1, index));
       topDirInit = false;
+      tcamDirInit = false;
+      camFollowInit = false;
+      broadcastCamNeedReset = true;
     },
+    getCameraState: () => ({
+      preset,
+      camCarIdx: lastCamCarIdx,
+      pos: { x: camera.position.x, y: camera.position.y, z: camera.position.z },
+      lookAt: { x: currentLookAt.x, y: currentLookAt.y, z: currentLookAt.z },
+      fov: camera.fov,
+      zoomScale,
+      pull: smoothedPull,
+      garageCamActive: prevGarageCamFocus,
+      activeBroadcastIdx,
+      groundY: lastCamGroundY,
+    }),
     setMinimapViewSize(cssWidth: number, cssHeight: number) {
       const w = Math.max(40, Math.min(520, Number.isFinite(cssWidth) ? cssWidth : mmCssW));
       const h = Math.max(32, Math.min(420, Number.isFinite(cssHeight) ? cssHeight : mmCssH));
@@ -2672,6 +3577,11 @@ export function createRaceScene(
       resize();
     },
     getQuality: () => currentQuality,
+    consumeSimSeconds() {
+      const seconds = elapsedSimSeconds;
+      elapsedSimSeconds = 0;
+      return seconds;
+    },
     setSpeedMultiplier(mult: SpeedMultiplier) {
       speedMultiplier = mult;
     },
@@ -2686,15 +3596,16 @@ export function createRaceScene(
       }
       if (flag === 'SC' && currentFlag !== 'SC' && currentFlag !== 'SC_IN') {
         scStage = 'EXITING_PIT';
-        scTrackT = track.pitLaneInfo.samplePitFrame ? 0.056 : 0.086;
-        scLane = fastLaneOffset;
-        scSpeed = 55;
+        scTrackT = pitScParkT(track.pitLaneInfo);
+        scLane = scParkLane;
+        scSpeed = 0;
+        scDrive.laneVel = 0;
         scLightsOn = true;
         scLightsGreen = false;
         scEnteredPitOnIn = false;
         prevLeadToScM = track.length;
       }
-      if (flag === 'SC_IN' && (scStage === 'WAITING_LEADER' || scStage === 'EXITING_PIT')) {
+      if (flag === 'SC_IN' && scStage === 'WAITING_LEADER') {
         scStage = 'LEADING';
         scLightsGreen = false;
       }
@@ -2707,7 +3618,7 @@ export function createRaceScene(
           if (pitPhase[i] === 'BOX' || pitPhase[i] === 'EXIT') {
             pitPhase[i] = 'NONE';
             redPitSlot[i] = redSlotCount++;
-            carT[i] = 0.082 - redPitSlot[i] * (7.5 / track.length);
+            carT[i] = pitRedTeleportAnchorT(track.pitLaneInfo) - redPitSlot[i] * (7.5 / track.length);
             carLane[i] = fastLaneOffset;
             carFilteredTarget[i] = fastLaneOffset;
             carSpeed[i] = 0;
@@ -2716,8 +3627,8 @@ export function createRaceScene(
         }
         if (scStage !== 'PARKED') {
           scStage = 'PARKED';
-          scTrackT = track.pitLaneInfo.samplePitFrame ? 0.056 : 0.086;
-          scLane = fastLaneOffset;
+          scTrackT = pitScParkT(track.pitLaneInfo);
+          scLane = scParkLane;
           scSpeed = 0;
           scLightsOn = false;
           scLightsGreen = false;
@@ -2768,7 +3679,7 @@ export function createRaceScene(
       let slot = 0;
       for (const id of orderedCarIds) {
         if (carDnf[id]) continue;
-        const stopT = 0.084 - slot * (6.8 / track.length);
+        const stopT = pitRedSnapAnchorT(track.pitLaneInfo) - slot * (6.8 / track.length);
         redPitSlot[id] = slot++;
         redInPit[id] = true;
         pitPhase[id] = 'NONE';
@@ -2800,7 +3711,7 @@ export function createRaceScene(
           pitPhase[id] = 'NONE';
           pitRequested[id] = false;
           const pitSide = boxLaneOffset >= fastLaneOffset ? 1 : -1;
-          carT[id] = teamBoxes[carInputs[id]?.teamShort] ?? teamBoxes.APX;
+          carT[id] = teamBoxes[carInputs[id]?.teamShort] ?? teamBoxes[DEFAULT_PLAYER_TEAM_SHORT] ?? Object.values(teamBoxes)[0];
           carLane[id] = boxLaneOffset - pitSide * 3;
           carFilteredTarget[id] = boxLaneOffset - pitSide * 3;
           carSpeed[id] = 0;
@@ -2836,14 +3747,14 @@ export function createRaceScene(
         crashYawVel[id] = 0;
         crashSlideLane[id] = startLane;
         const sk = carInputs[id]?.personality?.skill ?? 0.7;
-        launchDelay[id] = 0.16 + (1 - sk) * 0.1 + Math.random() * 0.08;
+        launchDelay[id] = launchReactionSec(id, sk, carInputs[id]?.personality?.consistency ?? 0.8);
         carCrossedLaunchSf[id] = false;
         slot++;
       }
       redSlotCount = 0;
       scStage = 'PARKED';
-      scTrackT = track.pitLaneInfo.samplePitFrame ? 0.056 : 0.086;
-      scLane = fastLaneOffset;
+      scTrackT = pitScParkT(track.pitLaneInfo);
+      scLane = scParkLane;
       scSpeed = 0;
       scLightsOn = false;
       scLightsGreen = false;
@@ -2880,7 +3791,11 @@ export function createRaceScene(
       crashTimer[index] = 0;
       crashYawSpin[index] = 0;
       crashYawVel[index] = 0;
-      carT[index] = 0.98;
+      const qaPitLane = track.pitLaneInfo;
+      const qaPitLaneStartT = qaPitLane.laneStartT ?? qaPitLane.entryT;
+      carT[index] = wrapPitT(
+        qaPitLane.samplePitFrame ? qaPitLane.entryT - 0.002 : qaPitLaneStartT - 0.004,
+      );
       carLane[index] = -4.6;
       carFilteredTarget[index] = -4.6;
       carLaneVel[index] = 0;
@@ -2903,9 +3818,11 @@ export function createRaceScene(
       cmpdA: TyreCompound,
       cmpdB: TyreCompound,
     ) {
+      const lane = track.pitLaneInfo;
+      const laneStartT = lane.laneStartT ?? lane.entryT;
       for (const [idx, tVal, laneVal, cmpd] of [
-        [carA, 0.986, -4.6, cmpdA],
-        [carB, 0.979, -4.6, cmpdB],
+        [carA, wrapPitT(lane.samplePitFrame ? lane.entryT + 0.002 : laneStartT - 0.004), -4.6, cmpdA],
+        [carB, wrapPitT(lane.samplePitFrame ? lane.entryT - 0.002 : laneStartT - 0.011), -4.6, cmpdB],
       ] as const) {
         if (idx < 0 || idx >= carCount) continue;
         carDnf[idx] = false;
@@ -2989,16 +3906,21 @@ export function createRaceScene(
         carDnf[index] = true;
       }
     },
-    setCircuit(circuitId: CircuitId, order = garageOrder, onReady?: () => void) {
+    setCircuit(circuitId: CircuitId, order = pendingOrder, onReady?: () => void) {
       requestCircuit(circuitId, order, onReady);
     },
     resetToGrid(gridPositions?: number[]) {
+      elapsedSimSeconds = 0;
       lastGridPositions = gridPositions ? [...gridPositions] : undefined;
       victoryCeremony?.stop();
       const sfT = 0.06;
       sessionKind = 'RACE';
+      prevGarageCamFocus = false;
       for (let i = 0; i < carCount; i++) {
         inGarage[i] = false;
+        garageAnimProg[i] = 0;
+        garageYawTarget[i] = 0;
+        garageSteerTarget[i] = 0;
         const slot = (gridPositions?.[i] ?? i + 1) - 1;
         // Matches painted Bahrain grid boxes 1:1 — +2.65m keeps front tyres & front wing cleanly BEHIND white line
         const offsetM = 14 + slot * 8 + 2.65;
@@ -3040,13 +3962,15 @@ export function createRaceScene(
         redInPit[i] = false;
         redPitSlot[i] = -1;
         const sk = carInputs[i]?.personality?.skill ?? 0.7;
-        launchDelay[i] = 0.16 + (1 - sk) * 0.10 + Math.random() * 0.08;
+        launchDelay[i] = launchReactionSec(i, sk, carInputs[i]?.personality?.consistency ?? 0.8);
+        carLapsRun[i] = 0;
+        lockupSmokeTimer[i] = 0;
         carCrossedLaunchSf[i] = false;
       }
       redSlotCount = 0;
       scStage = 'PARKED';
-      scTrackT = track.pitLaneInfo.samplePitFrame ? 0.056 : 0.086;
-      scLane = fastLaneOffset;
+      scTrackT = pitScParkT(track.pitLaneInfo);
+      scLane = scParkLane;
       scSpeed = 0;
       scLightsOn = false;
       scLightsGreen = false;
@@ -3054,6 +3978,11 @@ export function createRaceScene(
       launchTimer = 0;
       startCamTimer = 2.4;
       topDirInit = false;
+      tcamDirInit = false;
+      camFollowInit = false;
+      activeBroadcastIdx = 0;
+      broadcastCamNeedReset = true;
+      prevCamCarIdx = -1;
       camInitialised = false;
       stopIncidentReplay();
       replayRingHead = 0;
@@ -3062,16 +3991,17 @@ export function createRaceScene(
       replayTailNeeded = 0;
     },
     setSessionKind(kind: SessionKind) {
+      elapsedSimSeconds = 0;
       sessionKind = kind;
       if (kind !== 'RACE') {
         currentFlag = 'GREEN';
         startCamTimer = 0;
         launchTimer = 25;
+        refreshGarageMetrics();
+        refreshGarageSlots();
+        prevGarageCamFocus = false;
         for (let i = 0; i < carCount; i++) {
           carCrossedLaunchSf[i] = true;
-          const boxT = teamBoxes[carInputs[i]?.teamShort] ?? teamBoxes.APX;
-          inGarage[i] = true;
-          pitPhase[i] = 'NONE';
           pitRequested[i] = false;
           pitBoxTimer[i] = 0;
           pitBoxTotal[i] = 0;
@@ -3080,35 +4010,50 @@ export function createRaceScene(
           crashKind[i] = 'NONE';
           crashTimer[i] = 0;
           crashYawSpin[i] = 0;
-          const pitSide = boxLaneOffset >= fastLaneOffset ? 1 : -1;
-          carT[i] = boxT;
-          carLane[i] = boxLaneOffset - pitSide * 1.5;
-          carFilteredTarget[i] = boxLaneOffset - pitSide * 1.5;
-          carLaneVel[i] = 0;
-          carLaneAcc[i] = 0;
-          carSpeed[i] = 0;
-          carAccel[i] = 0;
-          carVisualInit[i] = false;
+          placeCarParkedInGarage(i);
           cars[i].root.visible = true;
         }
+        topDirInit = false;
+        tcamDirInit = false;
+        camFollowInit = false;
+        activeBroadcastIdx = 0;
+        broadcastCamNeedReset = true;
         camInitialised = false;
       }
     },
     sendCarOut(index: number, compound: TyreCompound) {
       if (index < 0 || index >= carCount || !inGarage[index]) return;
-      const boxT = teamBoxes[carInputs[index]?.teamShort] ?? teamBoxes.APX;
+      refreshGarageMetrics();
+      refreshGarageSlots();
       inGarage[index] = false;
       cars[index].root.visible = true;
       cars[index].setTyreCompound(compound);
       pitCompound[index] = compound;
       pitRequested[index] = false;
-      pitPhase[index] = 'EXIT';
+      doubleStackNotified[index] = false;
+      // V4-03: no teleport — begin smooth GARAGE_EXIT from the car's own bay stall.
+      pitPhase[index] = 'GARAGE_EXIT';
       pitLaneElapsed[index] = 0;
-      carT[index] = boxT;
-      carLane[index] = boxLaneOffset;
-      carFilteredTarget[index] = fastLaneOffset;
-      carSpeed[index] = 48;
-      carVisualInit[index] = false;
+      garageAnimProg[index] = 0;
+      carT[index] = garageStallTFor(index);
+      carLane[index] = garageStallLane;
+      carFilteredTarget[index] = garageStallLane;
+      carLaneVel[index] = 0;
+      carLaneAcc[index] = 0;
+      carSpeed[index] = 0;
+      carAccel[index] = 0;
+      carSteer[index] = 0;
+      // Keep the exact parked pose on frame 0 of the pull-out (no yaw reset to straight).
+      carVisT[index] = carT[index];
+      carVisLane[index] = garageStallLane;
+      carVisLaneMid[index] = garageStallLane;
+      carVisLanePrev[index] = garageStallLane;
+      carVisLaneVel[index] = 0;
+      carYawOffset[index] = -garagePitSide * GARAGE_PARK_YAW;
+      carYawVel[index] = 0;
+      garageYawTarget[index] = -garagePitSide * GARAGE_PARK_YAW;
+      garageSteerTarget[index] = 0;
+      carVisualInit[index] = true;
     },
     isCarInGarage: (index: number) => Boolean(inGarage[index]),
     setCarGarageVisible(index: number, visible: boolean) {
@@ -3143,8 +4088,8 @@ export function createRaceScene(
       for (let i = 0; i < Math.min(2, carCount); i++) cars[i].setSponsors(sponsors);
     },
     setPlayerPitCrewBaseSec(sec: number, teamShort?: string) {
-      // TASK-21: override mengikuti short tim pemain aktif (Mode A/B), fallback APX untuk save lama.
-      const key = teamShort && teamShort.length > 0 ? teamShort : 'APX';
+      // TASK-21: override mengikuti short tim pemain aktif (Mode A/B), fallback ke tim default untuk save lama.
+      const key = teamShort && teamShort.length > 0 ? teamShort : DEFAULT_PLAYER_TEAM_SHORT;
       playerPitCrewTeamShort = key;
       TEAM_CREW_BASE_SEC[key] = Math.max(1.85, Math.min(2.75, sec));
     },
@@ -3158,6 +4103,12 @@ export function createRaceScene(
       for (let i = 0; i < Math.min(carCount, states.length); i++) {
         carInputs[i] = states[i];
         cars[i].setTyreCompound(states[i].tyre);
+      }
+      refreshGarageSlots();
+      if (sessionKind !== 'RACE') {
+        for (let i = 0; i < carCount; i++) {
+          if (inGarage[i]) placeCarParkedInGarage(i);
+        }
       }
     },
     getCarTrackT: (index: number) => carT[index] ?? 0,
@@ -3230,7 +4181,7 @@ export function createRaceScene(
         .then(({ createPodiumCeremony }) => {
           if (disposed || reqSeq !== ceremonyReqSeq || targetTrack !== track) return;
           ceremonyPending = false;
-          victoryCeremony = createPodiumCeremony(scene, track);
+          victoryCeremony = createPodiumCeremony(scene, track, CIRCUITS[currentCircuitId].name);
           victoryCeremony.start(top3);
         })
         .catch(() => {
@@ -3273,7 +4224,9 @@ export function createRaceScene(
       };
     },
     dispose() {
+      if (disposed) return;
       disposed = true;
+      readyCallbacks = [];
       ceremonyReqSeq++;
       circuitLoadSeq++;
       cancelAnimationFrame(rafId);
@@ -3285,17 +4238,8 @@ export function createRaceScene(
       canvas.removeEventListener('wheel', onWheel);
       victoryCeremony?.dispose();
       pitCrew.dispose();
-      scene.remove(track.group);
-      disposeObjectTree(track.group);
-      disposeObjectTree(sky);
-      disposeObjectTree(scGroup);
-      disposeObjectTree(rainLines);
-      debrisGeo.dispose();
-      debrisMat.dispose();
-      sparkGeo.dispose();
-      sparkMat.dispose();
-      smokeGeo.dispose();
-      for (const sm of smokeMats) sm.dispose();
+      // Dispose the 22/24 car rigs too, de-duplicating their shared assets.
+      disposeObjectTree(scene);
       renderer.dispose();
     },
   };

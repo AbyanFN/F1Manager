@@ -11,7 +11,9 @@ import type { BahrainTrack, BroadcastCam } from './bahrainTrack';
 import {
   DEFAULT_GARAGE_TEAMS,
   DEFAULT_TEAM_COLORS,
+  GARAGE_BAY_SPAN_M,
   buildRibbonGeometry,
+  buildTeamGarageBays,
   buildWobbleDiscGeometry,
   canvasTex,
   createGrandstand,
@@ -25,9 +27,10 @@ import {
   makeGroundTexture,
   makeKerbTexture,
   makeRunoffTexture,
-  makeTeamSignTexture,
   sampleTrackFrame,
   validateIndexedGeometries,
+  makePitFloorProfile,
+  drapeAlongPitRoad,
 } from './trackShared';
 
 /**
@@ -382,7 +385,7 @@ export function createSuzukaTrack(): BahrainTrack {
     new THREE.MeshBasicMaterial({ map: makeCheckeredLineTexture() }),
   );
   sfLine.rotation.x = -Math.PI / 2;
-  sfLine.rotation.z = -Math.atan2(sfFrame.tan.x, sfFrame.tan.z);
+  sfLine.rotation.z = Math.atan2(sfFrame.tan.x, sfFrame.tan.z);
   sfLine.position.set(sfFrame.pos.x, sfFrame.pos.y + 0.09, sfFrame.pos.z);
   group.add(sfLine);
 
@@ -394,7 +397,7 @@ export function createSuzukaTrack(): BahrainTrack {
     const lat = slot % 2 === 0 ? -2.8 : 2.8;
     const mark = new THREE.Mesh(gridBoxGeo, lineMat);
     mark.rotation.x = -Math.PI / 2;
-    mark.rotation.z = -Math.atan2(gf.tan.x, gf.tan.z);
+    mark.rotation.z = Math.atan2(gf.tan.x, gf.tan.z);
     mark.position.set(gf.pos.x + gf.right.x * lat, gf.pos.y + 0.09, gf.pos.z + gf.right.z * lat);
     group.add(mark);
   }
@@ -404,7 +407,7 @@ export function createSuzukaTrack(): BahrainTrack {
     samples: SAMPLES,
     lengthM: length,
     uvLenM: 18,
-    latLeft: () => PIT_INNER_LAT - 0.8,
+    latLeft: (t) => Math.min(PIT_INNER_LAT - 0.8, hwAt(t) - 0.3),
     latRight: () => PIT_OUTER_LAT + 0.8,
     yLeft: () => 0.04,
     yRight: () => 0.04,
@@ -428,7 +431,6 @@ export function createSuzukaTrack(): BahrainTrack {
   const garageBoxSpanStart = 0.038;
   const garageBoxSpanEnd = 0.094;
   const teamBoxes: Record<string, number> = {};
-  const garageWidth = 11;
   const pitMidT = (0.0352 + 0.0967) * 0.5;
   const pitMidFrame = sampleTrackFrame(curve, pitMidT);
   const pitYaw = Math.atan2(pitMidFrame.tan.x, pitMidFrame.tan.z);
@@ -442,9 +444,21 @@ export function createSuzukaTrack(): BahrainTrack {
   const pbPlinth = new THREE.Mesh(new THREE.BoxGeometry(pbDepth + 2, pbDrop + 0.5, pbLen + 2), darkConcreteMat);
   pbPlinth.position.set(0, -pbDrop * 0.5 + 0.1, 0);
   pitBuilding.add(pbPlinth);
-  const pbCore = new THREE.Mesh(new THREE.BoxGeometry(pbDepth, 13.5, pbLen), roofMat);
-  pbCore.position.set(0, 6.75, 0);
-  pitBuilding.add(pbCore);
+  // Ground floor set back behind real V4-02 recessed garage bays; upper floors stay full depth.
+  const BAY_FACADE_X = pbDepth * 0.5; // 13.0 local => lat +24.4 m
+  const BAY_DEPTH = 7.5;
+  const BAY_HEIGHT = 4.05;
+  const WALL_HEIGHT = 6.25;
+  const GARAGE_FACADE_LAT = pbFrontLat; // 24.4 m
+  const lowerBackFrontX = BAY_FACADE_X - BAY_DEPTH - 0.15;
+  const pbLower = new THREE.Mesh(
+    new THREE.BoxGeometry(lowerBackFrontX + BAY_FACADE_X, WALL_HEIGHT, pbLen),
+    roofMat,
+  );
+  pbLower.position.set((lowerBackFrontX - BAY_FACADE_X) * 0.5, WALL_HEIGHT * 0.5, 0);
+  const pbUpper = new THREE.Mesh(new THREE.BoxGeometry(pbDepth, 13.5 - WALL_HEIGHT, pbLen), roofMat);
+  pbUpper.position.set(0, WALL_HEIGHT + (13.5 - WALL_HEIGHT) * 0.5, 0);
+  pitBuilding.add(pbLower, pbUpper);
   // Glass hospitality & race control gallery facing main straight (local +X = -right = track side)
   const pbGlass = new THREE.Mesh(new THREE.BoxGeometry(0.6, 4.6, pbLen - 8), glassMat);
   pbGlass.position.set(pbDepth * 0.5 + 0.1, 8.6, 0);
@@ -485,6 +499,16 @@ export function createSuzukaTrack(): BahrainTrack {
   );
   pitBuilding.rotation.y = pitYaw;
   group.add(pitBuilding);
+  // The pit road is not level: floors, walls and roof lines follow it so every garage door meets its pit box
+  const pitFloorY = makePitFloorProfile(
+    curve,
+    pitBuilding.position,
+    pitBuilding.rotation.y,
+    GARAGE_FACADE_LAT,
+    pitMidT - (pbLen * 0.5 + 15) / length,
+    pitMidT + (pbLen * 0.5 + 15) / length,
+  );
+  drapeAlongPitRoad(pitBuilding.children, pitBuilding, pitFloorY);
 
   // Team Office building behind Pit Building (OSM way 184423963) — grounded down to GROUND_Y
   const officeFrame = sampleTrackFrame(curve, 0.0517);
@@ -494,24 +518,34 @@ export function createSuzukaTrack(): BahrainTrack {
   office.rotation.y = Math.atan2(officeFrame.tan.x, officeFrame.tan.z);
   group.add(office);
 
-  // 11 Team Garages facing the track (-right)
+  // 11 team pit boxes + shared V4-02 garage bay row (recessed interiors, gantry, tyre racks, telemetry)
+  const bayZ: number[] = [];
   DEFAULT_GARAGE_TEAMS.forEach((team, idx) => {
     const frac = idx / (DEFAULT_GARAGE_TEAMS.length - 1);
     const tBox = garageBoxSpanStart + frac * (garageBoxSpanEnd - garageBoxSpanStart);
     teamBoxes[team.code] = tBox;
-    const bf = sampleTrackFrame(curve, tBox);
-    const sign = new THREE.Mesh(
-      new THREE.PlaneGeometry(garageWidth, 2.4),
-      new THREE.MeshBasicMaterial({ map: makeTeamSignTexture(team.code, team.fullName, team.color) }),
-    );
-    sign.position.set(
-      bf.pos.x + bf.right.x * (pbFrontLat - 0.35),
-      bf.pos.y + 4.2,
-      bf.pos.z + bf.right.z * (pbFrontLat - 0.35),
-    );
-    sign.rotation.y = Math.atan2(-bf.right.x, -bf.right.z);
-    group.add(sign);
+    bayZ.push((tBox - pitMidT) * length);
   });
+  const garageRow = buildTeamGarageBays({
+    teams: DEFAULT_GARAGE_TEAMS,
+    bayZ,
+    bayWidth: 15.8,
+    bayDepth: BAY_DEPTH,
+    bayHeight: BAY_HEIGHT,
+    wallHeight: WALL_HEIGHT,
+    rowMinZ: -pbLen * 0.5,
+    rowMaxZ: pbLen * 0.5,
+    boxLaneDistance: GARAGE_FACADE_LAT - 18.8,
+    floorY: pitFloorY,
+    stallSpanM: GARAGE_BAY_SPAN_M,
+    nameplateWidth: 22.0,
+    nameplateHeight: 0.95,
+    nameplateY: 5.72,
+    facadeColor: 0xf8fafc,
+    namePrefix: 'suzuka_pit',
+  });
+  garageRow.position.x = BAY_FACADE_X - 0.18;
+  pitBuilding.add(garageRow);
 
   // ---- Start/Finish Gantry & 5 Red Start Lights (legs strictly outside white lines & pit lane!)
   const gantry = new THREE.Group();
@@ -954,6 +988,16 @@ export function createSuzukaTrack(): BahrainTrack {
       exitT: PIT_LANE_END_T,
       fastLaneOffset: 12.6,
       boxLaneOffset: 18.8,
+      speedLimitStartT: 0.03477,
+      speedLimitEndT: 0.11224,
+      garageBayOffset: GARAGE_FACADE_LAT + 0.8,
+      garageBaySpanM: GARAGE_BAY_SPAN_M,
+      laneStartT: PIT_LANE_START_T,
+      laneEndT: PIT_LANE_END_T,
+      pitInnerLat: PIT_INNER_LAT,
+      pitOuterLat: PIT_OUTER_LAT,
+      pitEdgeLeftAt: () => PIT_INNER_LAT - 0.8,
+      pitEdgeRightAt: () => PIT_OUTER_LAT + 0.8,
       teamBoxes,
       teamColors: { ...DEFAULT_TEAM_COLORS },
     },

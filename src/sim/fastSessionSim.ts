@@ -17,9 +17,14 @@ import type {
   TyreCompound,
   WeekendSessionId,
 } from '../types';
+import { computeSprintFuelKg, computeSprintLaps } from '../config/regulations';
 import { createF1Physics, type CarPhysicsInput } from './f1Physics';
+import { LiveConfidence, type ConfidenceRunner } from './driverConfidence';
+import { wearReferenceScale } from './f1Physics';
+import { getCircuitSurface, INTER_CROSSOVER_MM } from './weather';
 import { computeCorrelationRiskPct, getCarPuWearPct, revealCorrelationAtFp1 } from './carDevelopment';
 import { getDaysUntilRace, type CareerStateV2 } from './careerState';
+import { getActivePreSeasonTestingStorageKey } from './saveSlots';
 
 // ===== Deterministic helpers (no Math.random anywhere in this module) =====
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
@@ -41,7 +46,7 @@ function seededUnit(seed: string): number {
 /** Simulation sub-step (detik). 0.75 s ≈ 1/134 lap Bahrain → ~60–150 ms untuk satu sesi penuh. */
 const SIM_DT_SEC = 0.75;
 /** Pit loss (in-lap + stationary + out-lap) di Bahrain ≈ 21.5 s. */
-const PIT_LOSS_SEC = 21.5;
+const DEFAULT_PIT_LOSS_SEC = 21.5;
 const MIN_TYRE_LIFE = 2;
 /** Peluang crash per lap per mobil (deterministik per seed). */
 const CRASH_CHANCE_PER_LAP = 0.0012;
@@ -50,13 +55,20 @@ const MAX_PIT_STOPS = 3;
 // ===== Public types =====
 export type FastSimMode = 'SESSION' | 'QUALI_FULL' | 'RACE' | 'REMAINDER';
 
+import { DEFAULT_PLAYER_TEAM_SHORT } from '../data/teamsDatabase';
+import { getTeamProfile } from './teamStrategy';
+import type { AiRacePlan } from './aiRacePlan';
+
 export interface FastSimCar {
+  consistency?: number;
   /** Index mobil di `drivers[]` — HARUS sama dengan index array (dipakai store practice 0/1). */
   carIdx: number;
   active: boolean;
   isPlayer: boolean;
   teamShort: string;
   code: string;
+  /** Template pit AI (default: DNA tim saja), sama dengan `StrategyContext.racePlan` di 3D. */
+  racePlan?: AiRacePlan | null;
   /** personality.skill (0..1). */
   skill: number;
   paceMode: PaceMode;
@@ -72,6 +84,8 @@ export interface FastSimCar {
   tyre: TyreCompound;
   tyreLife: number;
   confidenceScore?: number;
+  /** driverProgression adaptability (0..100, default 80). */
+  adaptability?: number;
   /** driverProgression smoothness (skala keausan ban). */
   smoothness?: number;
   damage: CarDamageState;
@@ -89,14 +103,20 @@ export interface FastSimRequest {
   seed: string;
   refLapSec: number;
   trackLengthM: number;
+  /** Net pit loss sirkuit (detik), dari `getPitLossSec()`. */
+  pitLossSec?: number;
   /** Durasi sesi timed (FP/Q). 0 untuk race. */
   durationSec: number;
   /** Jumlah lap race (diabaikan untuk timed session). */
   raceLaps: number;
   /** Aturan wajib 2 compound kering (Grand Prix, bukan Sprint). */
   requireTwoCompounds: boolean;
+  /** True saat sesi Sprint FIA (~100 km, fuel proporsional, default 0-stop kering tanpa wajib 2 kompon). */
+  isSprint?: boolean;
   waterDepthMm: number;
   trackTempC: number;
+  airTempC?: number;
+  climateKey?: string;
   cars: FastSimCar[];
   /** Race remainder: lap yang sudah ditempuh tiap mobil di 3D. */
   lapsDone?: number[];
@@ -118,6 +138,8 @@ export interface FastSimEntry {
   dnf: boolean;
   crashed: boolean;
   topSpeedKmh: number;
+  finalConfidence?: number;
+  finalFuelKg?: number;
 }
 
 export interface FastSimResult {
@@ -128,6 +150,7 @@ export interface FastSimResult {
   fastestCarIdx: number;
   fastestLapSec: number;
   elapsedMs: number;
+  initialFuelKg?: number;
 }
 
 // ===== Core headless engine =====
@@ -163,10 +186,31 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
   const trackLen = Math.max(500, req.trackLengthM);
   const refLap = Math.max(30, req.refLapSec);
   const refKmh = (trackLen / refLap) * 3.6;
+  const surface = req.climateKey ? getCircuitSurface(req.climateKey) : null;
   const physics = createF1Physics(n, trackLen);
+  physics.setCircuitParams({
+    trackLengthM: trackLen,
+    refLapSec: refLap,
+    gripMult: surface?.gripMult ?? 1,
+    cornerBias: surface?.cornerBias ?? 'BALANCED',
+    altitudeHeatBiasC: surface?.altitudeHeatBiasC ?? 0,
+  });
   physics.reset();
   const isRace = req.kind === 'RACE';
-  const isWet = req.waterDepthMm >= 0.55;
+  const isSprint = req.isSprint ?? req.sessionId === 'SPRINT';
+  const requireTwoCompounds = !isSprint && req.requireTwoCompounds;
+  const isWet = req.waterDepthMm >= INTER_CROSSOVER_MM;
+  const sprintFuelKg = isSprint
+    ? computeSprintFuelKg(trackLen, Math.max(1, Math.floor(req.raceLaps || computeSprintLaps(trackLen))))
+    : null;
+  const initialFuelKg = sprintFuelKg ?? (n > 0 ? physics.getCar(0).fuelKg : 108);
+  if (sprintFuelKg !== null) {
+    const burnRef = 1.78 * (trackLen / 5412);
+    for (let i = 0; i < n; i++) {
+      const done = req.lapsDone?.[i] ?? 0;
+      physics.getCar(i).fuelKg = Math.max(3, sprintFuelKg - done * burnRef);
+    }
+  }
 
   // Profil kecepatan basis per fraksi lap (0..1): rata-rata 1, tetapi waktu lap = refLap × 1.048 → dinormalkan
   // dengan faktor `1 / 0.9539` agar satu lap referensi fisik = `refLapSec` (paritas 3D).
@@ -189,9 +233,21 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
   const topSpeed = new Float64Array(n);
   const pitTimer = new Float64Array(n);
   const pitStops = new Int32Array(n);
+  const wingRepaired = new Uint8Array(n);
   const tyreLife = new Float64Array(n);
   const compound: TyreCompound[] = [];
   const usedCompounds: TyreCompound[][] = [];
+  const plans = cars.map(c => getTeamProfile(c.teamShort ?? DEFAULT_PLAYER_TEAM_SHORT));
+  const liveConf: LiveConfidence[] = new Array(n);
+  const runners: ConfidenceRunner[] = new Array(n);
+  const progressBuf = new Float64Array(n);
+  const order: number[] = new Array(n);
+  const compareOrder = (a: number, b: number) => progressBuf[b] - progressBuf[a];
+  const inputs: CarPhysicsInput[] = new Array(n);
+  let bestSessionLap = Infinity;
+  const water = clamp(req.waterDepthMm, 0, 5);
+  let neutralUntil = 0;
+  const neutralization: { flag: 'SC' | 'VSC' } = { flag: 'VSC' };
 
   for (let i = 0; i < n; i++) {
     const c = cars[i];
@@ -201,6 +257,36 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
     const target = Math.max(0, Math.floor(req.raceLaps) - (req.lapsDone?.[i] ?? 0));
     lapLimit[i] = isRace ? target : 0;
     if (isRace && target <= 0) finished[i] = 1;
+    liveConf[i] = new LiveConfidence(c.confidenceScore ?? 60);
+    runners[i] = { id: i, position: i + 1, gapSeconds: 0, inPit: false, dnf: !c.active || c.dnf };
+    order[i] = i;
+    inputs[i] = {
+      confidenceScore: isRace ? liveConf[i].score : undefined,
+      t: 0,
+      lane: 0.5,
+      idealLane: 0.5,
+      speedKmh: 0,
+      accelMs2: 0,
+      cornerW: 0,
+      tyre: c.tyre,
+      tyreLife: tyreLife[i],
+      paceMode: c.paceMode,
+      fuelMode: c.fuelMode,
+      inPit: false,
+      flag: 'GREEN',
+      waterDepthMm: req.waterDepthMm,
+      trackTempC: req.trackTempC,
+      airTempC: req.airTempC,
+      wetSpeedMult: c.wetSpeedMult,
+      wetWearMult: c.wetWearMult,
+      wetTempBias: c.wetTempBias,
+      damage: c.damage,
+      dnf: !c.active || c.dnf,
+      carPerf: c.carPerf,
+      puWearPct: c.puWearPct,
+      adaptability: c.adaptability,
+      isPlayer: c.isPlayer,
+    };
   }
 
   const duration = isRace ? 0 : Math.max(30, req.durationSec);
@@ -214,27 +300,64 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
     lapCount[i]++;
     if (lapTime < bestLap[i]) bestLap[i] = lapTime;
     if (!isRace) return;
+    if (lapTime < bestSessionLap) {
+      bestSessionLap = lapTime;
+      liveConf[i].event('PURPLE');
+    }
     // Insiden (deterministik per seed+mobil+lap) → DNF.
-    if (seededUnit(`${req.seed}:crash:${c.carIdx}:${lapsRun[i]}`) < CRASH_CHANCE_PER_LAP) {
+    const consistency = clamp(c.consistency ?? .85, 0, 1);
+    const crashRisk = CRASH_CHANCE_PER_LAP * (1 + (.85 - consistency) * 2)
+      * (1 + water * .45) * (clock < neutralUntil ? .2 : 1);
+    if (seededUnit(`${req.seed}:crash:${c.carIdx}:${lapsRun[i]}`) < crashRisk) {
       crashed[i] = 1;
       speedNow[i] = 0;
+      const draw = seededUnit(`${req.seed}:neutral:${c.carIdx}:${lapsRun[i]}`);
+      if (clock >= neutralUntil && draw < .85) {
+        neutralization.flag = draw < .33 + water * .05 ? 'SC' : 'VSC';
+        neutralUntil = clock + refLap * (neutralization.flag === 'SC' ? 2.5 : 1);
+      }
       return;
     }
-    const mustUseSecondCompound =
-      req.requireTwoCompounds &&
-      pitStops[i] === 0 &&
-      !isWet &&
-      isDryCompound(compound[i]) &&
-      usedCompounds[i].length < 2 &&
-      lapsRun[i] >= Math.max(1, Math.floor(lapLimit[i] * 0.55));
-    const wornOut = tyreLife[i] <= pitThresholdFor(compound[i]);
-    if (pitStops[i] < MAX_PIT_STOPS && (wornOut || mustUseSecondCompound) && lapsRun[i] < lapLimit[i]) {
+    const plan = plans[i];
+    const neutral = clock < neutralUntil;
+    const remLaps = Math.max(0, lapLimit[i] - lapsRun[i]);
+    // Too close to the flag, a change of tyre type no longer earns the stop back.
+    const wrongWet = remLaps > 3 && (isWet ? isDryCompound(compound[i]) : !isDryCompound(compound[i]));
+    const criticalDamage = !wingRepaired[i] && (c.damage.frontWing < 58 || c.damage.rearWing < 55);
+    let shouldPit = false;
+    if (isSprint) {
+      const criticalTyre = tyreLife[i] < 10 && remLaps > 3;
+      shouldPit = criticalTyre || wrongWet || criticalDamage;
+    } else {
+      const mustUseSecondCompound =
+        requireTwoCompounds &&
+        pitStops[i] === 0 &&
+        !isWet &&
+        isDryCompound(compound[i]) &&
+        usedCompounds[i].length < 2 &&
+        lapsRun[i] >= Math.max(1, Math.floor(lapLimit[i] * (.61 - .12 * plan.undercutBias)));
+      const threshold = Math.max(8, pitThresholdFor(compound[i]) + plan.pitThreshold - 30 + (c.racePlan?.pitThresholdShift ?? 0));
+      const wornOut = tyreLife[i] <= (neutral ? Math.max(threshold, plan.scGambleThreshold + (c.racePlan?.scShift ?? 0)) : threshold);
+      shouldPit = wornOut || mustUseSecondCompound || wrongWet || criticalDamage;
+    }
+    if (pitStops[i] < MAX_PIT_STOPS && shouldPit && lapsRun[i] < lapLimit[i]) {
       pitStops[i]++;
-      pitTimer[i] = PIT_LOSS_SEC + 1.5 + seededUnit(`${req.seed}:pit:${c.carIdx}:${lapsRun[i]}`) * 1.6;
-      const next = isWet ? compound[i] : nextDryCompound(compound[i], usedCompounds[i]);
+      if (criticalDamage) wingRepaired[i] = 1;
+      const pitJitter = seededUnit(`${req.seed}:pit:${c.carIdx}:${lapsRun[i]}`) * 1.6;
+      // Net loss already includes the nominal stationary time. Centre the variation on it.
+      pitTimer[i] = (req.pitLossSec ?? DEFAULT_PIT_LOSS_SEC) * (neutral ? .62 : 1) + pitJitter - 0.8;
+      if (pitJitter > 1.25) liveConf[i].event('SLOW_STOP');
+      const next: TyreCompound = isWet
+        ? (water >= 2.3 ? 'WET' : 'INTER')
+        : isSprint
+          ? (remLaps <= 10 ? 'SOFT' : 'MEDIUM')
+          : !isDryCompound(compound[i])
+            ? 'MEDIUM'
+            : nextDryCompound(compound[i], usedCompounds[i]);
       compound[i] = next;
       tyreLife[i] = 100;
-      usedCompounds[i].push(next);
+      if (!usedCompounds[i].includes(next)) usedCompounds[i].push(next);
+      physics.onPitComplete(i, next);
     }
     if (lapsRun[i] >= lapLimit[i]) finished[i] = 1;
   };
@@ -242,37 +365,24 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
   let clock = 0;
   while (clock < maxSimTime) {
     const dt = Math.min(SIM_DT_SEC, maxSimTime - clock);
-    const inputs: CarPhysicsInput[] = [];
+    const flag = clock < neutralUntil ? neutralization.flag : 'GREEN';
     for (let i = 0; i < n; i++) {
       const c = cars[i];
       const running = c.active && !c.dnf && !crashed[i] && !finished[i];
       const tFrac = (((lapDist[i] / trackLen) % 1) + 1) % 1;
       const baseKmh = baseKmhAt(tFrac);
-      inputs.push({
-        confidenceScore: isRace ? c.confidenceScore : undefined,
-        t: tFrac,
-        lane: 0.5,
-        idealLane: 0.5,
-        speedKmh: running ? speedNow[i] : 0,
-        accelMs2: running ? accelNow[i] : 0,
-        cornerW: clamp((285 - baseKmh) / 150, 0, 1),
-        tyre: compound[i],
-        tyreLife: tyreLife[i],
-        paceMode: c.paceMode,
-        fuelMode: c.fuelMode,
-        inPit: pitTimer[i] > 0,
-        flag: 'GREEN',
-        waterDepthMm: req.waterDepthMm,
-        trackTempC: req.trackTempC,
-        wetSpeedMult: c.wetSpeedMult,
-        wetWearMult: c.wetWearMult,
-        wetTempBias: c.wetTempBias,
-        damage: c.damage,
-        dnf: !running,
-        carPerf: c.carPerf,
-        puWearPct: c.puWearPct,
-        isPlayer: c.isPlayer,
-      });
+      const inp = inputs[i];
+      inp.confidenceScore = isRace ? liveConf[i].score : undefined;
+      inp.t = tFrac;
+      inp.speedKmh = running ? speedNow[i] : 0;
+      inp.accelMs2 = running ? accelNow[i] : 0;
+      inp.cornerW = clamp((285 - baseKmh) / 150, 0, 1);
+      inp.tyre = compound[i];
+      inp.tyreLife = tyreLife[i];
+      inp.inPit = pitTimer[i] > 0;
+      inp.flag = flag;
+      inp.dnf = !running;
+      inp.adaptability = c.adaptability;
     }
     physics.step(dt, inputs);
 
@@ -291,7 +401,8 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
       const speedScale =
         skillFactor * paceFactor * (c.paceScale ?? 1) * c.rdPaceBonusFactor * c.setupPaceBonusFactor * snap.speedMultiplier;
       const tFrac = (((lapDist[i] / trackLen) % 1) + 1) % 1;
-      const kmh = pitTimer[i] > 0 ? 0 : Math.min(342, baseKmhAt(tFrac) * speedScale + snap.slipstreamKmh);
+      const limit = flag === 'SC' ? 145 : flag === 'VSC' ? 200 : 342;
+      const kmh = pitTimer[i] > 0 ? 0 : Math.min(limit, baseKmhAt(tFrac) * speedScale + snap.slipstreamKmh);
       accelNow[i] = (kmh - speedNow[i]) / 3.6 / Math.max(0.05, dt);
       speedNow[i] = kmh;
       if (kmh > topSpeed[i]) topSpeed[i] = kmh;
@@ -314,7 +425,8 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
           lapDist[i] += ds;
           // Keausan ban: rumus identik dengan loop 3D `src/main.ts` (baseWearPerSec × circuitWearScale × pace × fizik).
           const paceWear = c.paceMode === 'PUSH' ? 1.38 : c.paceMode === 'STANDARD' ? 1.0 : 0.7;
-          const circuitWearScale = (97.5 / refLap) * (1 + (80 - (c.smoothness ?? 80)) * 0.002);
+          const circuitWearScale =
+            wearReferenceScale(refLap, trackLen, isSprint) * (surface?.abrasionMult ?? 1) * (1 + (80 - (c.smoothness ?? 80)) * 0.002);
           tyreLife[i] = Math.max(
             MIN_TYRE_LIFE,
             tyreLife[i] - baseWearPerSecFor(compound[i]) * circuitWearScale * paceWear * snap.wearMultiplier * dt,
@@ -326,10 +438,26 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
     if (isRace) {
       let allDone = true;
       for (let i = 0; i < n; i++) {
-        if (cars[i].active && !cars[i].dnf && !crashed[i] && !finished[i]) {
+        const isOut = !cars[i].active || cars[i].dnf || Boolean(crashed[i]);
+        progressBuf[i] = isOut ? -1000000 : lapsRun[i] * trackLen + lapDist[i];
+        if (!isOut && !finished[i]) {
           allDone = false;
-          break;
         }
+      }
+      order.sort(compareOrder);
+      const leaderProg = progressBuf[order[0]];
+      for (let rank = 0; rank < n; rank++) {
+        const id = order[rank];
+        const r = runners[id];
+        const isOut = !cars[id].active || cars[id].dnf || Boolean(crashed[id]);
+        r.position = rank + 1;
+        r.gapSeconds = isOut ? 999 : Math.max(0, ((leaderProg - progressBuf[id]) / trackLen) * refLap);
+        r.inPit = pitTimer[id] > 0;
+        r.dnf = isOut;
+      }
+      const isGreen = flag === 'GREEN';
+      for (let i = 0; i < n; i++) {
+        liveConf[i].tick(dt, runners[i], runners, Math.max(1, lapsRun[i] + 1), isGreen, physics.getCar(i).dirtyAirLossPct, false);
       }
       if (allDone) break;
     }
@@ -352,6 +480,8 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
     dnf: Boolean(crashed[i]) || c.dnf,
     crashed: Boolean(crashed[i]),
     topSpeedKmh: topSpeed[i],
+    finalConfidence: isRace ? liveConf[i].score : undefined,
+    finalFuelKg: Number(physics.getCar(i).fuelKg.toFixed(2)),
   }));
 
   let fastestCarIdx = -1;
@@ -371,6 +501,7 @@ export function simulateSession(req: FastSimRequest): FastSimResult {
     fastestCarIdx,
     fastestLapSec,
     elapsedMs: Math.max(0, endedAt - startedAt),
+    initialFuelKg,
   };
 }
 
@@ -469,11 +600,24 @@ function hasLocalStorage(): boolean {
 }
 
 /** Baca state tes pramusim (localStorage). Musim berbeda → reset otomatis. */
-export function loadPreSeasonTestingState(seasonYear: number): PreSeasonTestingState {
+export function loadPreSeasonTestingState(
+  seasonYear: number,
+  storageKey?: string,
+): PreSeasonTestingState {
   const fallback = createPreSeasonTestingState(seasonYear);
   if (!hasLocalStorage()) return fallback;
   try {
-    const raw = localStorage.getItem(PRE_SEASON_TESTING_STORAGE_KEY);
+    // Compatibility guard for legacy harnesses injecting PRE_SEASON_TESTING_STORAGE_KEY directly.
+    const isDefaultSlot = storageKey === undefined;
+    const resolvedKey = storageKey ?? getActivePreSeasonTestingStorageKey();
+    let raw = localStorage.getItem(resolvedKey);
+    if (isDefaultSlot) {
+      const injectedLegacy = localStorage.getItem(PRE_SEASON_TESTING_STORAGE_KEY);
+      if (injectedLegacy !== null) {
+        localStorage.removeItem(PRE_SEASON_TESTING_STORAGE_KEY);
+        raw = injectedLegacy;
+      }
+    }
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<PreSeasonTestingState> | null;
     if (!parsed || typeof parsed !== 'object') return fallback;
@@ -501,29 +645,36 @@ export function loadPreSeasonTestingState(seasonYear: number): PreSeasonTestingS
   }
 }
 
-export function savePreSeasonTestingState(next: PreSeasonTestingState): void {
+export function savePreSeasonTestingState(
+  next: PreSeasonTestingState,
+  storageKey = getActivePreSeasonTestingStorageKey(),
+): void {
   if (!hasLocalStorage()) return;
   try {
-    localStorage.setItem(PRE_SEASON_TESTING_STORAGE_KEY, JSON.stringify(next));
+    localStorage.setItem(storageKey, JSON.stringify(next));
   } catch {
     /* storage penuh / mode privat → state tetap hidup di memori pemanggil */
   }
 }
 
 /** Toggle ON/OFF Pre-Season Testing (New Career Wizard & Hub Settings). */
-export function setPreSeasonTestingEnabled(seasonYear: number, enabled: boolean): PreSeasonTestingState {
-  const st = loadPreSeasonTestingState(seasonYear);
+export function setPreSeasonTestingEnabled(
+  seasonYear: number,
+  enabled: boolean,
+  storageKey = getActivePreSeasonTestingStorageKey(),
+): PreSeasonTestingState {
+  const st = loadPreSeasonTestingState(seasonYear, storageKey);
   st.enabled = enabled;
   st.lastNote = enabled
     ? `Pre-Season Testing ${seasonYear} ON · 3 hari Bahrain (H-3 s/d H-1 sebelum GP pembuka).`
     : `Pre-Season Testing ${seasonYear} OFF · tidak ada sesi tes pramusim.`;
-  savePreSeasonTestingState(st);
+  savePreSeasonTestingState(st, storageKey);
   return st;
 }
 
-/** Ronde pembuka musim: 2026 memulai karir di Bahrain (R4), musim hasil rollover mulai dari R1. */
-export function seasonOpeningRound(seasonYear: number): number {
-  return seasonYear === 2026 ? 4 : 1;
+/** Ronde pembuka musim: selalu R1 (Australian Grand Prix, Melbourne). */
+export function seasonOpeningRound(_seasonYear: number): number {
+  return 1;
 }
 
 export interface PreSeasonDayStatus {
@@ -538,8 +689,11 @@ export interface PreSeasonDayStatus {
  * Hari tes pramusim yang sedang aktif (H-3 = Hari 1, H-2 = Hari 2, H-1 = Hari 3) sebelum GP pembuka musim.
  * Mengembalikan `null` bila toggle OFF, di luar jendela, atau musim sudah berganti.
  */
-export function preSeasonTestDay(state: CareerStateV2): PreSeasonDayStatus | null {
-  const st = loadPreSeasonTestingState(state.seasonYear);
+export function preSeasonTestDay(
+  state: CareerStateV2,
+  storageKey = getActivePreSeasonTestingStorageKey(),
+): PreSeasonDayStatus | null {
+  const st = loadPreSeasonTestingState(state.seasonYear, storageKey);
   if (!st.enabled) return null;
   if (state.raceCompletedThisRound) return null;
   if (state.currentRound !== seasonOpeningRound(state.seasonYear)) return null;
@@ -579,13 +733,14 @@ export function applyPreSeasonTestDay(
   state: CareerStateV2,
   program: PreSeasonProgram,
   result: FastSimResult | null,
+  storageKey = getActivePreSeasonTestingStorageKey(),
 ): PreSeasonTestOutcome {
   const meta = PRE_SEASON_PROGRAMS.find((p) => p.id === program) ?? PRE_SEASON_PROGRAMS[0];
-  const dayInfo = preSeasonTestDay(state);
+  const dayInfo = preSeasonTestDay(state, storageKey);
   if (!dayInfo) {
     return { ok: false, day: 0, program, message: 'Pre-Season Testing window tidak aktif (toggle OFF atau di luar H-3 s.d. H-1 GP pembuka).', familiarityBonusPct: 0 };
   }
-  const st = loadPreSeasonTestingState(state.seasonYear);
+  const st = loadPreSeasonTestingState(state.seasonYear, storageKey);
   const record = st.days.find((d) => d.day === dayInfo.day);
   if (!record || record.done) {
     return { ok: false, day: dayInfo.day, program, message: `Hari tes ${dayInfo.day} sudah dijalankan musim ini.`, familiarityBonusPct: st.familiarityBonusPct };
@@ -628,13 +783,16 @@ export function applyPreSeasonTestDay(
   record.summary = message;
   st.familiarityBonusPct = clamp(st.familiarityBonusPct + meta.familiarityPct, 0, 60);
   st.lastNote = message;
-  savePreSeasonTestingState(st);
+  savePreSeasonTestingState(st, storageKey);
   return { ok: true, day: dayInfo.day, program, message, familiarityBonusPct: st.familiarityBonusPct };
 }
 
 /** Ringkasan singkat state tes pramusim untuk UI Hub. */
-export function preSeasonTestingSummary(seasonYear: number): string {
-  const st = loadPreSeasonTestingState(seasonYear);
+export function preSeasonTestingSummary(
+  seasonYear: number,
+  storageKey = getActivePreSeasonTestingStorageKey(),
+): string {
+  const st = loadPreSeasonTestingState(seasonYear, storageKey);
   if (!st.enabled) return 'OFF';
   const done = st.days.filter((d) => d.done).length;
   return `ON · ${done}/${PRE_SEASON_TESTING_DAYS} hari · familiarity +${st.familiarityBonusPct}%`;

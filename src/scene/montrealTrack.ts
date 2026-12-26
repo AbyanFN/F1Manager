@@ -9,7 +9,9 @@ import type { BahrainTrack, BroadcastCam } from './bahrainTrack';
 import {
   DEFAULT_GARAGE_TEAMS,
   DEFAULT_TEAM_COLORS,
+  GARAGE_BAY_SPAN_M,
   buildRibbonGeometry,
+  buildTeamGarageBays,
   buildWobbleDiscGeometry,
   canvasTex,
   createGrandstand,
@@ -23,7 +25,6 @@ import {
   makeGroundTexture,
   makeKerbTexture,
   makeRunoffTexture,
-  makeTeamSignTexture,
   sampleTrackFrame,
   validateIndexedGeometries,
 } from './trackShared';
@@ -250,7 +251,6 @@ export function createMontrealTrack(): BahrainTrack {
   const glassMat = new THREE.MeshLambertMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.52 });
   const canadaRedMat = new THREE.MeshLambertMaterial({ color: 0xd80621 });
   const quebecBlueMat = new THREE.MeshLambertMaterial({ color: 0x003da5 });
-  const garageDarkMat = new THREE.MeshLambertMaterial({ color: 0x0f172a });
   const crowdMat = new THREE.MeshLambertMaterial({
     map: makeCrowdTexture(['#d80621', '#f8fafc', '#003da5', '#f59e0b', '#10b981', '#0ea5e9', '#ef4444']),
     side: THREE.DoubleSide,
@@ -535,8 +535,19 @@ export function createMontrealTrack(): BahrainTrack {
   const padPlinth = new THREE.Mesh(new THREE.BoxGeometry(padDepth + 1.5, padDrop + 0.4, padLen + 2), darkConcreteMat);
   padPlinth.position.set(0.4, -padDrop * 0.5 + 0.1, 0);
   // Main 3-story architectural body (concrete lower + glass Paddock Club middle + cantilevered timber/white roof)
-  const padLower = new THREE.Mesh(new THREE.BoxGeometry(padDepth, 5.4, padLen), concreteMat);
-  padLower.position.set(0, 2.7, 0);
+  // Ground floor set back behind real V4-02 recessed garage bays (pit is on the LEFT of the track).
+  const BAY_FACADE_X = -padDepth * 0.5; // -13.5 local => lat -23.3 m
+  const BAY_DEPTH = 7.2;
+  const BAY_HEIGHT = 4.0;
+  const WALL_HEIGHT = 5.1;
+  const GARAGE_FACADE_LAT = -36.8 + padDepth * 0.5; // -23.3 m
+  const lowerBackFrontX = BAY_FACADE_X + BAY_DEPTH + 0.1;
+  const lowerBackDepth = padDepth * 0.5 - lowerBackFrontX;
+  const padLower = new THREE.Mesh(
+    new THREE.BoxGeometry(lowerBackDepth, WALL_HEIGHT, padLen),
+    concreteMat,
+  );
+  padLower.position.set(lowerBackFrontX + lowerBackDepth * 0.5, WALL_HEIGHT * 0.5, 0);
   const padMidGlass = new THREE.Mesh(new THREE.BoxGeometry(padDepth + 0.4, 4.2, padLen - 6), glassMat);
   padMidGlass.position.set(-0.1, 7.6, 0);
   const padCedarDeck = new THREE.Mesh(new THREE.BoxGeometry(padDepth + 2.0, 0.8, padLen + 1), cedarWoodMat);
@@ -560,8 +571,8 @@ export function createMontrealTrack(): BahrainTrack {
   }
 
   // Race Control Tower at the south (S/F) end of L'Espace Paddock
-  const rcTower = new THREE.Mesh(new THREE.BoxGeometry(16, 18.5, 26), concreteMat);
-  rcTower.position.set(-3.5, 9.25, 136);
+  const rcTower = new THREE.Mesh(new THREE.BoxGeometry(16, 18.5 - WALL_HEIGHT, 26), concreteMat); // above the garages
+  rcTower.position.set(-3.5, (18.5 + WALL_HEIGHT) * 0.5, 136);
   const rcGlass = new THREE.Mesh(new THREE.BoxGeometry(16.6, 4.2, 22), glassMat);
   rcGlass.position.set(-3.5, 15.2, 136);
   const rcRoof = new THREE.Mesh(new THREE.BoxGeometry(18.5, 1.0, 29), roofWhiteMat);
@@ -591,29 +602,31 @@ export function createMontrealTrack(): BahrainTrack {
   }
   group.add(pitGroup);
 
-  // 11 Illuminated Team Garage Bays & Overhead Signs aligned to `teamBoxes` (at -23.1 m front facade!)
+  // Shared V4-02 garage bay row aligned to `teamBoxes` (pit on LEFT, rotated 180° so +X faces track)
+  const bayZ: number[] = [];
   DEFAULT_GARAGE_TEAMS.forEach((tm) => {
-    const bt = teamBoxes[tm.code];
-    const bf = sampleTrackFrame(curve, bt);
-    const gBay = new THREE.Group();
-    gBay.position.set(bf.pos.x + bf.right.x * -23.15, bf.pos.y, bf.pos.z + bf.right.z * -23.15);
-    gBay.rotation.y = Math.atan2(bf.tan.x, bf.tan.z);
-    const opening = new THREE.Mesh(new THREE.BoxGeometry(0.65, 3.1, 10.4), garageDarkMat);
-    opening.position.set(0.05, 1.55, 0);
-    const colorMat = new THREE.MeshBasicMaterial({ color: tm.color });
-    const frameL = new THREE.Mesh(new THREE.BoxGeometry(0.75, 3.3, 0.5), colorMat);
-    frameL.position.set(0, 1.65, -5.45);
-    const frameR = frameL.clone();
-    frameR.position.z = 5.45;
-    const frameTop = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.35, 11.4), colorMat);
-    frameTop.position.set(0, 3.25, 0);
-    const signTex = makeTeamSignTexture(tm.code, tm.fullName, tm.color);
-    const sign = new THREE.Mesh(new THREE.PlaneGeometry(11.4, 2.1), new THREE.MeshBasicMaterial({ map: signTex }));
-    sign.rotation.y = -Math.PI / 2;
-    sign.position.set(-0.42, 4.55, 0);
-    gBay.add(opening, frameL, frameR, frameTop, sign);
-    group.add(gBay);
+    bayZ.push(-((teamBoxes[tm.code] - paddockCenterT) * length));
   });
+  const garageRow = buildTeamGarageBays({
+    teams: DEFAULT_GARAGE_TEAMS,
+    bayZ,
+    bayWidth: 15.0,
+    bayDepth: BAY_DEPTH,
+    bayHeight: BAY_HEIGHT,
+    wallHeight: WALL_HEIGHT,
+    rowMinZ: -padLen * 0.5,
+    rowMaxZ: padLen * 0.5,
+    boxLaneDistance: Math.abs(GARAGE_FACADE_LAT - PIT_BOX_LAT),
+    stallSpanM: GARAGE_BAY_SPAN_M,
+    nameplateWidth: 20.0,
+    nameplateHeight: 0.9,
+    nameplateY: 4.58,
+    facadeColor: 0xd6dce4,
+    namePrefix: 'montreal_pit',
+  });
+  garageRow.position.set(BAY_FACADE_X + 0.18, 0, 0);
+  garageRow.rotation.y = Math.PI;
+  pitGroup.add(garageRow);
 
   // ---- LANDMARK 1: THE WALL OF CHAMPIONS ("BIENVENUE AU QUÉBEC") — Right (+1) outside of T14 exit!
   // Built as a clean straight concrete wall tangent to T14 exit (t = 0.971..0.982) safely outside kerb (+8.8 m)
@@ -1122,6 +1135,16 @@ export function createMontrealTrack(): BahrainTrack {
       exitT: PIT_LANE_END_T,
       fastLaneOffset: PIT_FAST_LAT,
       boxLaneOffset: PIT_BOX_LAT,
+      speedLimitStartT: 0.99234,
+      speedLimitEndT: 0.09552,
+      garageBayOffset: GARAGE_FACADE_LAT - 0.8,
+      garageBaySpanM: GARAGE_BAY_SPAN_M,
+      laneStartT: PIT_LANE_START_T,
+      laneEndT: PIT_LANE_END_T,
+      pitInnerLat: PIT_INNER_LAT,
+      pitOuterLat: PIT_OUTER_LAT,
+      pitEdgeLeftAt: () => PIT_OUTER_LAT - 44.0,
+      pitEdgeRightAt: (t) => -hwAt(t) + 0.12,
       teamBoxes,
       teamColors: { ...DEFAULT_TEAM_COLORS },
     },

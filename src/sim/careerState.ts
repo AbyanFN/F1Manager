@@ -1,3 +1,13 @@
+import {
+  careerStorageKeyForSlot,
+  ensureSaveSlotsInitialized,
+  getActiveSaveSlotId,
+  getActiveSaveSlotMeta,
+  removeSlotIsolatedData,
+  setActiveSaveSlotId,
+  syncSlotMetaFromCareer,
+  type SaveSlotId,
+} from './saveSlots';
 import { ACTIVE_REGULATIONS } from '../config/regulations';
 import type { CustomNameOverrideMap } from '../config/namingMode';
 import { getRound } from '../config/calendar2026';
@@ -8,12 +18,15 @@ import { awardRaceXp, normalizeDriverGrowth } from './driverDevelopment';
 import { applyRegenRollover, syncRegenDatabase, type RegenState } from './regenGenerator';
 import {
   CAR_ENGINEERS_DATABASE,
+  POWERTRAIN_HEADS_DATABASE,
   RACE_ENGINEERS_DATABASE,
   type CarEngineerRole,
   getCarEngineerById,
 } from '../data/engineersDatabase';
-import type { SponsorTier } from '../data/sponsorsDatabase';
+import { getSponsorById, type SponsorTier } from '../data/sponsorsDatabase';
+import { expireSponsorDeals } from './sponsorship';
 import {
+  DEFAULT_PLAYER_TEAM_SHORT,
   TEAM_FACILITY_KEYS,
   TEAM_SHORT_CODES,
   TEAMS_DATABASE,
@@ -26,22 +39,35 @@ import {
   type TeamShort,
 } from '../data/teamsDatabase';
 import {
-  applyPowertrainInitialAccounting,
   applyPowertrainSeasonRollover,
+  applyPowertrainSetup,
   defaultPowertrainFacilityLevel,
   defaultPowertrainProgramForTeam,
   evaluatePowertrainAduo,
   normalizeStoredPowertrainProgram,
+  PU_SUPPLIERS,
+  quotePowertrainSetup,
   syncPowertrainPhysicsFromState,
+  type PowertrainChoice,
   type PowertrainProgramState,
 } from './powertrainProgram';
+import {
+  applyCustomTeamSignings,
+  resolveCustomTeamRoster,
+  setupAffinityPct,
+  type CustomTeamRosterOverride,
+} from './customTeamSetup';
 // TASK-22: perilaku AI Team Principal (hook race-end & rollover musim). Impor sirkular ini
 // mengikuti pola `powertrainProgram` — kedua modul hanya memanggil fungsi saat runtime.
 import {
   applyAiTeamPrincipalRaceEnd,
+  applyPaddockCoalitionVotes,
   computeAiRegulationVotes,
+  restoreAiMidSeasonSwaps,
   rolloverAiTeamPrincipals,
+  runAiMidSeasonSwaps,
 } from './aiTeamPrincipal';
+import { expireExitUltimatums, raiseExitUltimatums } from './recruitment';
 import {
   archiveSeasonInChampionshipBook,
   compareFiaCountback,
@@ -49,6 +75,14 @@ import {
   normalizeChampionshipBook,
   type ChampionshipBookState,
 } from './driverHistory';
+import {
+  beginPaddockSeason,
+  capturePaddockGala,
+  createDefaultPaddockEventsState,
+  ensurePaddockEvents,
+  normalizePaddockEventsState,
+  type PaddockEventsState,
+} from './paddockEvents';
 
 export const CAREER_SAVE_KEY_V2 = 'f1manager2026.career.v2';
 export const CAREER_SAVE_KEY_V1 = 'f1manager2026.career.v1';
@@ -273,7 +307,7 @@ export interface CorrelationIssue {
 export interface AtrPeriodState {
   periodIndex: number; // 1..6
   periodStartIso: string;
-  allocationPct: number; // 70..115
+  allocationPct: number; // 70..125 before sanctions
   totalWtRuns: number;
   remainingWtRuns: number;
   totalCfdRuns: number;
@@ -282,7 +316,7 @@ export interface AtrPeriodState {
 }
 
 // ===== Power Unit Pool =====
-export const PU_COMPONENT_TYPES = ['ICE', 'TC', 'MGUK', 'ES', 'CE'] as const;
+export const PU_COMPONENT_TYPES = ['ICE', 'TC', 'MGUK', 'ES', 'CE', 'GBX'] as const;
 export type PuComponentType = (typeof PU_COMPONENT_TYPES)[number];
 
 export const PU_FREE_QUOTA: Record<PuComponentType, number> = {
@@ -291,6 +325,7 @@ export const PU_FREE_QUOTA: Record<PuComponentType, number> = {
   MGUK: 3,
   ES: 3,
   CE: 3,
+  GBX: 4,
 };
 
 export const PU_COMPONENT_LABELS: Record<PuComponentType, string> = {
@@ -299,6 +334,7 @@ export const PU_COMPONENT_LABELS: Record<PuComponentType, string> = {
   MGUK: 'MGU-K',
   ES: 'Energy Store',
   CE: 'Control Electronics',
+  GBX: 'Gearbox (RNC)',
 };
 
 export const PU_EXTRA_COST_M: Record<PuComponentType, number> = {
@@ -307,6 +343,7 @@ export const PU_EXTRA_COST_M: Record<PuComponentType, number> = {
   MGUK: 2.2,
   ES: 1.6,
   CE: 1.5,
+  GBX: 1.2,
 };
 
 export interface PuComponent {
@@ -372,6 +409,8 @@ export interface DriverNegotiation {
 
 // ===== Sponsorship & PR =====
 export interface ActiveSponsorState {
+  endSeason?: number;
+  lowTrustRound?: number;
   fameBonusPct?: number;
   tier: SponsorTier;
   sponsorId: string;
@@ -480,7 +519,9 @@ export type ExpenditureCategory =
   | 'OPERATIONS';
 
 // ===== TASK-03: Mode B — Create 12th Team (grid 12 tim / 24 mobil) =====
-export const CUSTOM_TEAM_PRESET_IDS = ['UNDERDOG', 'MIDFIELD', 'BILLIONAIRE'] as const;
+export const CUSTOM_TEAM_PRESET_IDS = [
+  'UNDERDOG', 'MIDFIELD', 'BILLIONAIRE', 'FACTORY_WORKS', 'YOUTH_ACADEMY', 'FALLEN_GIANT',
+] as const;
 export type CustomTeamPresetId = (typeof CUSTOM_TEAM_PRESET_IDS)[number];
 
 export interface CustomTeamPreset {
@@ -493,18 +534,24 @@ export interface CustomTeamPreset {
   objectiveText: string;
   carRating: number;
   blurb: string;
+  /** `WORKS` = pabrikan baru: In-House + dyno Lvl 2 tanpa sewa PU (kosong = CUSTOMER). */
+  puStatus?: TeamDbEntry['puStatus'];
+  /** Fasilitas yang mulai di atas Lvl 1 (kosong = semua klasik Lvl 1). */
+  facilityLevels?: Partial<TeamFacilityLevels>;
+  /** Kondisi (%) fasilitas di `facilityLevels` (kosong = 100). */
+  facilityCondPct?: number;
 }
 
 export const CUSTOM_TEAM_PRESETS: Record<CustomTeamPresetId, CustomTeamPreset> = {
   UNDERDOG: {
     id: 'UNDERDOG',
     label: 'Underdog Privateer',
-    startingBalanceUsd: 18_000_000,
+    startingBalanceUsd: 22_000_000,
     reputation: 30,
     boardConfidence: 55,
     objectiveText: 'Posisi 10 atau lebih tinggi',
-    carRating: 83,
-    blurb: 'Kas $18M · Rep 30 · wajib hemat & bangun fasilitas dari Lvl 1.',
+    carRating: 72,
+    blurb: 'Kas $22M · Rep 30 · sisa tipis setelah sewa mesin, bangun dari Lvl 1.',
   },
   MIDFIELD: {
     id: 'MIDFIELD',
@@ -513,7 +560,7 @@ export const CUSTOM_TEAM_PRESETS: Record<CustomTeamPresetId, CustomTeamPreset> =
     reputation: 48,
     boardConfidence: 55,
     objectiveText: 'Posisi 8 atau lebih tinggi',
-    carRating: 85,
+    carRating: 78,
     blurb: 'Kas $35M · Rep 48 · target papan tengah konstruktor.',
   },
   BILLIONAIRE: {
@@ -523,8 +570,42 @@ export const CUSTOM_TEAM_PRESETS: Record<CustomTeamPresetId, CustomTeamPreset> =
     reputation: 62,
     boardConfidence: 65,
     objectiveText: 'Posisi 6 atau lebih tinggi',
-    carRating: 86,
+    carRating: 83,
     blurb: 'Kas modal luar-cap $75M · Rep 62 · percepat bangun fasilitas & rekrut bintang.',
+  },
+  FACTORY_WORKS: {
+    id: 'FACTORY_WORKS',
+    label: 'Factory Works Entry',
+    startingBalanceUsd: 65_000_000,
+    reputation: 58,
+    boardConfidence: 60,
+    objectiveText: 'Posisi 7 atau lebih tinggi',
+    carRating: 77,
+    blurb: 'Mesin sendiri · Dyno Lvl 2 · tanpa biaya sewa PU.',
+    puStatus: 'WORKS',
+  },
+  YOUTH_ACADEMY: {
+    id: 'YOUTH_ACADEMY',
+    label: 'Youth Academy Project',
+    startingBalanceUsd: 28_000_000,
+    reputation: 42,
+    boardConfidence: 58,
+    objectiveText: 'Posisi 9 atau lebih tinggi',
+    carRating: 75,
+    blurb: 'Skuad talenta muda · Scouting & Simulator Lvl 2.',
+    facilityLevels: { scouting: 2, raceSimulator: 2 },
+  },
+  FALLEN_GIANT: {
+    id: 'FALLEN_GIANT',
+    label: 'Fallen Giant Revival',
+    startingBalanceUsd: 26_000_000,
+    reputation: 72,
+    boardConfidence: 52,
+    objectiveText: 'Posisi 6 atau lebih tinggi',
+    carRating: 75,
+    blurb: 'Nama besar · Design Centre & Wind Tunnel Lvl 2, tapi kondisi tua 55%.',
+    facilityLevels: { designCentre: 2, windTunnel: 2 },
+    facilityCondPct: 55,
   },
 };
 
@@ -638,6 +719,8 @@ export interface GreyAreaInnovation {
   packagingHeatReductionPct: number;
   /** Email rumor FIA >= 65% sudah dikirim (hanya sekali per inovasi). */
   rumorMailSent: boolean;
+  /** V4-14: dinyatakan 100% legal oleh FIA (Heat terkunci 0, kebal TD/DSQ). */
+  fiaCleared?: boolean;
   roundsActive: number;
   endedSeason?: number;
   endedRound?: number;
@@ -656,6 +739,60 @@ export interface GreyAreaSuspiciousRival {
   jumpPct: number;
   detectedSeason: number;
   detectedRound: number;
+  /** V4-14: kekuatan bukti 0..100 & part yang dicurigai. */
+  evidencePct: number;
+  suspectedPart: PartType;
+}
+
+/** V4-14: konsep rahasia yang menunggu keputusan pemain (maks 7 hari). */
+export interface GreyAreaDiscovery {
+  id: string;
+  tier: GreyAreaTier;
+  title: string;
+  concept: string;
+  partType: PartType;
+  sourceRole: GreyAreaSourceRole;
+  sourceEngineerId: string;
+  sourceEngineerName: string;
+  lapGainSec: number;
+  subtleHeatPerRace: number;
+  fullBlastHeatPerRace: number;
+  packagingHeatReductionPct: number;
+  prototypeDays: number;
+  prototypeCostM: number;
+  createdIso: string;
+  expiresIso: string;
+  fromNewRegulation: boolean;
+  /** FIA sudah menjawab klarifikasi: legal, tinggal dibuat prototipenya. */
+  fiaCleared: boolean;
+}
+
+/** V4-14: prototipe rahasia yang sedang dibuat. */
+export interface GreyAreaPrototype extends GreyAreaDiscovery {
+  startedIso: string;
+  completesIso: string;
+  mode: GreyAreaMode;
+}
+
+export type GreyAreaSpyReason = 'HEAT' | 'CRANE' | 'PADDOCK';
+export interface GreyAreaSpyEvent {
+  reason: GreyAreaSpyReason;
+  season: number;
+  round: number;
+  expiresIso: string;
+}
+
+export type PaddockTensionStatus = 'SUSPICION' | 'QUERY' | 'TD_ISSUED' | 'CLEARED';
+/** V4-14: `accuser` mencurigai `target` (short code tim, boleh tim pemain). */
+export interface PaddockTension {
+  accuser: string;
+  target: string;
+  levelPct: number;
+  status: PaddockTensionStatus;
+  partType: PartType;
+  season: number;
+  round: number;
+  note: string;
 }
 
 export interface GreyAreaProtestRecord {
@@ -685,6 +822,24 @@ export interface GreyAreaProgramState {
   suspiciousRivals: GreyAreaSuspiciousRival[];
   protests: GreyAreaProtestRecord[];
   lastSeenSeason: number;
+  // V4-14 (semua merge-safe lewat `normalizeGreyAreaProgram`)
+  pendingDiscovery: GreyAreaDiscovery | null;
+  prototypeInProgress: GreyAreaPrototype | null;
+  spyEvent: GreyAreaSpyEvent | null;
+  /** Id inovasi yang event foto Heat 40%-nya sudah muncul (sekali per inovasi). */
+  spyHeatInnovationId: string;
+  /** Tanggal Eureka terakhir (atau awal pemantauan) untuk jarak antar temuan. */
+  discoveryClockIso: string;
+  discoverySeason: number;
+  discoveriesThisSeason: number;
+  lastHuntIso: string;
+  /** Tanggal hasil "Hunt Loophole"; kosong = tidak ada pencarian. */
+  huntResolvesIso: string;
+  lastTechnicalQueryIso: string;
+  paddockTensions: PaddockTension[];
+  winStreak: { teamShort: string; count: number };
+  /** Tanggal tick harian terakhir (anti dobel). */
+  lastTickIso: string;
 }
 
 export interface DriverLoan {
@@ -1199,18 +1354,57 @@ export interface AiTeamPrincipalIdentity {
 
 /** Ciri khas tiap Team Principal AI untuk 11 tim F1 2026. */
 export const AI_TEAM_PRINCIPAL_IDENTITY: Record<string, AiTeamPrincipalIdentity> = {
-  APX: { tier: 'TITLE_CONTENDER', persona: 'DESIGN_AGGRESSOR', style: 'Agresif Design & Rush sejak FP1' },
-  FER: { tier: 'TITLE_CONTENDER', persona: 'DESIGN_AGGRESSOR', style: 'Tekanan politik & RUSH upgrade' },
-  MCL: { tier: 'TITLE_CONTENDER', persona: 'DESIGN_AGGRESSOR', style: 'Disiplin kas, RUSH di paruh kedua' },
   MER: { tier: 'TITLE_CONTENDER', persona: 'DESIGN_AGGRESSOR', style: 'Efisiensi teknis & jaga Cost Cap' },
+  FER: { tier: 'TITLE_CONTENDER', persona: 'DESIGN_AGGRESSOR', style: 'Tekanan politik & RUSH upgrade' },
   RBR: { tier: 'TITLE_CONTENDER', persona: 'DESIGN_AGGRESSOR', style: 'Rotasi staf cepat & RUSH konstan' },
-  AST: { tier: 'WORKS_RISER', persona: 'FACILITY_BUILDER', style: 'Belanja fasilitas di luar Cost Cap' },
-  AUD: { tier: 'WORKS_RISER', persona: 'FACILITY_BUILDER', style: 'Bangun pabrik & poaching insinyur' },
-  CAD: { tier: 'WORKS_RISER', persona: 'FACILITY_BUILDER', style: 'Riset regulasi & belanja agresif' },
-  WIL: { tier: 'MIDFIELD', persona: 'VALUE_OPERATOR', style: 'Paket upgrade ATR hemat' },
+  MCL: { tier: 'TITLE_CONTENDER', persona: 'DESIGN_AGGRESSOR', style: 'Disiplin kas, RUSH di paruh kedua' },
+  RBS: { tier: 'MIDFIELD', persona: 'VALUE_OPERATOR', style: 'Pengembangan talenta muda & paket ATR tajam' },
   ALP: { tier: 'MIDFIELD', persona: 'VALUE_OPERATOR', style: 'Sangat sensitif biaya crash pembalap' },
   HAA: { tier: 'BACKMARKER', persona: 'MONEYBALL', style: 'Moneyball + Early Research Gamble' },
+  AUD: { tier: 'WORKS_RISER', persona: 'FACILITY_BUILDER', style: 'Bangun pabrik & poaching insinyur' },
+  WIL: { tier: 'MIDFIELD', persona: 'VALUE_OPERATOR', style: 'Paket upgrade ATR hemat' },
+  AST: { tier: 'WORKS_RISER', persona: 'FACILITY_BUILDER', style: 'Belanja fasilitas di luar Cost Cap' },
+  CAD: { tier: 'WORKS_RISER', persona: 'FACILITY_BUILDER', style: 'Riset regulasi & belanja agresif' },
 };
+
+/** V4-15: identitas Team Principal rival di awal 2026 (nama asli + parodi, usia & masa jabat per 2026). */
+export const AI_PRINCIPAL_ROSTER_2026: Record<string, { name: string; parody: string; age: number; tenure: number }> = {
+  MER: { name: 'Toto Wolff', parody: 'Tito Wolfe', age: 54, tenure: 13 },
+  FER: { name: 'Frederic Vasseur', parody: 'Fredo Vasseau', age: 58, tenure: 3 },
+  RBR: { name: 'Laurent Mekies', parody: 'Lorent Mekiez', age: 49, tenure: 1 },
+  MCL: { name: 'Andrea Stella', parody: 'Andro Stellar', age: 55, tenure: 3 },
+  RBS: { name: 'Alan Permane', parody: 'Allan Perman', age: 59, tenure: 1 },
+  ALP: { name: 'Steve Nielsen', parody: 'Stefan Nilsen', age: 61, tenure: 1 },
+  HAA: { name: 'Ayao Komatsu', parody: 'Ayato Komatsuo', age: 50, tenure: 2 },
+  AUD: { name: 'Jonathan Wheatley', parody: 'Jonathon Wheatly', age: 58, tenure: 1 },
+  WIL: { name: 'James Vowles', parody: 'Jamie Vowells', age: 47, tenure: 3 },
+  AST: { name: 'Adrian Newey', parody: 'Adrien Newby', age: 67, tenure: 0 },
+  CAD: { name: 'Graeme Lowdon', parody: 'Graham Lowden', age: 61, tenure: 0 },
+};
+
+const PRINCIPAL_FIRST = ['Marco', 'Henrik', 'Tomas', 'Elena', 'Julien', 'Rafael', 'Ingrid', 'Callum', 'Noemi', 'Kenji', 'Oskar', 'Lucia'];
+const PRINCIPAL_LAST = ['Baldetti', 'Sorvik', 'Quintero', 'Hartwell', 'Delacour', 'Ostermann', 'Pellworth', 'Marchesin', 'Takamori', 'Vandermeer', 'Aldridge', 'Kowalczuk'];
+
+/** V4-15: nama TP generasi baru (fiktif, dipakai di mode REAL & PARODY), deterministik & belum terpakai. */
+export function generatePrincipalName(seed: string, used: ReadonlySet<string>): string {
+  const total = PRINCIPAL_FIRST.length * PRINCIPAL_LAST.length;
+  const start = regHashStr(seed) % total;
+  let name = '';
+  for (let i = 0; i < total; i++) {
+    const n = (start + i * 13) % total;
+    name = `${PRINCIPAL_FIRST[n % PRINCIPAL_FIRST.length]} ${PRINCIPAL_LAST[Math.floor(n / PRINCIPAL_FIRST.length)]}`;
+    if (!used.has(name)) return name;
+  }
+  return name;
+}
+
+/** V4-15: pergantian kursi AI di tengah musim (disimpan agar database pembalap bisa dipulihkan saat load). */
+export interface AiMidSeasonSwap {
+  season: number;
+  round: number;
+  outId: string;
+  inId: string;
+}
 
 export interface AiTeamDesignProject {
   partType: PartType;
@@ -1242,6 +1436,14 @@ export interface AiTeamPrincipalEntry {
   tier: AiTeamTier;
   persona: AiTeamPrincipalPersona;
   style: string;
+  /** V4-15: nama asli Team Principal (tampilkan lewat `aiPrincipalDisplayName` agar mode PARODY ikut). */
+  principalName: string;
+  principalAge: number;
+  /** Musim penuh yang sudah dijalani bersama tim ini. */
+  tenureSeasons: number;
+  /** Musim beruntun gagal target tim (>= 2 → TP diganti saat rollover). */
+  underperformStreak: number;
+  midSeasonSwap: AiMidSeasonSwap | null;
   cashUsd: number;
   costCapLimitM: number;
   costCapSpentM: number;
@@ -1296,8 +1498,10 @@ export function aiTeamBasePersona(tier: AiTeamTier): AiTeamPrincipalPersona {
 }
 
 /** Entri AI Team Principal bawaan satu tim (kas, Cost Cap, fasilitas & persona ikut tim asli). */
-export function defaultAiTeamPrincipalEntry(team: TeamDbEntry): AiTeamPrincipalEntry {
+export function defaultAiTeamPrincipalEntry(team: TeamDbEntry, seasonYear = 2026): AiTeamPrincipalEntry {
   const known = AI_TEAM_PRINCIPAL_IDENTITY[team.short];
+  const boss = AI_PRINCIPAL_ROSTER_2026[team.short];
+  const elapsed = Math.max(0, seasonYear - 2026);
   const tier = aiTeamBaseTier(team);
   const facilityLevels = {} as Record<TeamFacilityKey, number>;
   for (const key of TEAM_FACILITY_KEYS) {
@@ -1309,6 +1513,11 @@ export function defaultAiTeamPrincipalEntry(team: TeamDbEntry): AiTeamPrincipalE
     tier,
     persona: known?.persona ?? aiTeamBasePersona(tier),
     style: known?.style ?? AI_TEAM_TIER_LABELS[tier],
+    principalName: boss?.name ?? generatePrincipalName(`${team.short}:2026`, new Set()),
+    principalAge: (boss?.age ?? 48) + elapsed,
+    tenureSeasons: (boss?.tenure ?? 0) + elapsed,
+    underperformStreak: 0,
+    midSeasonSwap: null,
     cashUsd: Math.max(5_000_000, Math.round(team.startingBalanceUsd ?? 30_000_000)),
     costCapLimitM: AI_TEAM_COST_CAP_M,
     costCapSpentM: AI_TEAM_BASE_COST_CAP_SPENT_M[tier],
@@ -1335,9 +1544,79 @@ export function buildAiTeamPrincipalsForGrid(playerTeamShort: string, seasonYear
   const teams: Record<string, AiTeamPrincipalEntry> = {};
   for (const team of TEAMS_DATABASE) {
     if (team.short === playerTeamShort) continue;
-    teams[team.short] = defaultAiTeamPrincipalEntry(team);
+    teams[team.short] = defaultAiTeamPrincipalEntry(team, seasonYear);
   }
   return { seasonYear, teams, lastNote: 'AI Team Principal aktif untuk seluruh tim rival' };
+}
+
+/** V3-12: roster bawaan seluruh tim dari `TEAMS_DATABASE` (short -> [car #1, car #2]). */
+export function defaultAiTeamRosters(): Record<string, [string, string]> {
+  const rosters: Record<string, [string, string]> = {};
+  for (const team of TEAMS_DATABASE) rosters[team.short] = [team.driverIds[0], team.driverIds[1]];
+  return rosters;
+}
+
+/**
+ * V3-12: normalisasi merge-safe `aiTeamRosters` (save lama / data korup -> fallback
+ * `TEAMS_DATABASE`). Tim pemain diselaraskan dengan `activeSeats`; id retired/duplikat
+ * diganti pembalap bebas agar 20 mobil AI tetap unik.
+ */
+export function normalizeAiTeamRosters(
+  raw: unknown,
+  playerTeamShort: string = DEFAULT_PLAYER_TEAM_SHORT,
+  playerDriverIds: string[] = [],
+): Record<string, [string, string]> {
+  const defaults = defaultAiTeamRosters();
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const known = new Set(DRIVERS_DATABASE.map((d) => d.id));
+  const protectedIds = new Set(playerDriverIds.filter((id) => id && known.has(id)));
+  const used = new Set<string>();
+  const out: Record<string, [string, string]> = {};
+  // Kursi yang ditinggal pembalap bajakan diisi reserve tim itu dulu; pembalap yang sudah punya
+  // kursi di tim lain tidak pernah dipakai sebagai pengganti.
+  const seated = new Set<string>();
+  const reserveOf = new Map<string, string>();
+  for (const team of TEAMS_DATABASE) {
+    if (team.reserveDriverId) reserveOf.set(team.reserveDriverId, team.short);
+    const pair = Array.isArray(src[team.short]) ? (src[team.short] as unknown[]) : [];
+    for (const slot of [0, 1] as const) {
+      const id = pair[slot];
+      seated.add(typeof id === 'string' && known.has(id) ? id : defaults[team.short][slot]);
+    }
+  }
+  for (const team of TEAMS_DATABASE) {
+    const fallback = defaults[team.short];
+    const rawPair = src[team.short];
+    const isPlayer = team.short === playerTeamShort && playerDriverIds.length >= 2;
+    const want: [string, string] = [fallback[0], fallback[1]];
+    if (Array.isArray(rawPair) && typeof rawPair[0] === 'string' && known.has(rawPair[0])
+      && (isPlayer || !protectedIds.has(rawPair[0]))) want[0] = rawPair[0];
+    else if (isPlayer && known.has(playerDriverIds[0])) want[0] = playerDriverIds[0];
+    if (Array.isArray(rawPair) && typeof rawPair[1] === 'string' && known.has(rawPair[1])
+      && (isPlayer || !protectedIds.has(rawPair[1]))) want[1] = rawPair[1];
+    else if (isPlayer && known.has(playerDriverIds[1])) want[1] = playerDriverIds[1];
+    const freePool = DRIVERS_DATABASE
+      .filter((d) => (d.tier === 'F1' || d.tier === 'F1_RESERVE' || (d.superLicencePts >= 40 && d.age >= 18))
+        && !used.has(d.id) && !seated.has(d.id) && (isPlayer || !protectedIds.has(d.id)))
+      .sort((a, b) => Number(b.id === team.reserveDriverId) - Number(a.id === team.reserveDriverId)
+        || Number(reserveOf.has(a.id)) - Number(reserveOf.has(b.id))
+        || Number(Boolean(a.currentTeamShort)) - Number(Boolean(b.currentTeamShort))
+        || Number(b.tier.startsWith('F1')) - Number(a.tier.startsWith('F1'))
+        || Number(a.tier === 'F1_RESERVE') - Number(b.tier === 'F1_RESERVE') || b.ovr - a.ovr)
+      .map((d) => d.id);
+    const pick = (preferred: string, slot: 0 | 1): string => {
+      for (const id of [preferred, fallback[slot], ...freePool]) {
+        if (id && known.has(id) && !used.has(id) && (isPlayer || !protectedIds.has(id))) {
+          used.add(id);
+          return id;
+        }
+      }
+      used.add(preferred);
+      return preferred;
+    };
+    out[team.short] = [pick(want[0], 0), pick(want[1], 1)];
+  }
+  return out;
 }
 function normalizeAiTeamDesign(raw: unknown): AiTeamDesignProject | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -1388,6 +1667,8 @@ export function normalizeAiTeamPrincipals(
   const stored = (r.teams && typeof r.teams === 'object' ? r.teams : {}) as Record<string, unknown>;
   const num = (v: unknown, lo: number, hi: number, fb: number): number =>
     clampNum(typeof v === 'number' && Number.isFinite(v) ? v : fb, lo, hi);
+  const storedNames = new Set<string>();
+  const named = new Set<string>();
   for (const team of TEAMS_DATABASE) {
     const entry = base.teams[team.short];
     if (!entry) continue;
@@ -1399,6 +1680,19 @@ export function normalizeAiTeamPrincipals(
       ? (s.persona as AiTeamPrincipalPersona)
       : entry.persona;
     entry.style = typeof s.style === 'string' && s.style ? s.style : entry.style;
+    if (typeof s.principalName === 'string' && s.principalName.trim()) {
+      entry.principalName = s.principalName.trim().slice(0, 40);
+      storedNames.add(entry.principalName);
+      named.add(team.short);
+    }
+    entry.principalAge = Math.round(num(s.principalAge, 30, 90, entry.principalAge));
+    entry.tenureSeasons = Math.round(num(s.tenureSeasons, 0, 60, entry.tenureSeasons));
+    entry.underperformStreak = Math.round(num(s.underperformStreak, 0, 20, 0));
+    const swap = s.midSeasonSwap as Partial<AiMidSeasonSwap> | null | undefined;
+    entry.midSeasonSwap = swap && typeof swap === 'object' && Number.isInteger(swap.season)
+      && typeof swap.outId === 'string' && typeof swap.inId === 'string'
+      ? { season: swap.season as number, round: Math.round(num(swap.round, 1, 24, 12)), outId: swap.outId, inId: swap.inId }
+      : null;
     entry.cashUsd = Math.round(num(s.cashUsd, 0, 900_000_000, entry.cashUsd));
     entry.costCapLimitM = Number(num(s.costCapLimitM, 100, 400, entry.costCapLimitM).toFixed(2));
     entry.costCapSpentM = Number(num(s.costCapSpentM, 0, 600, entry.costCapSpentM).toFixed(2));
@@ -1427,6 +1721,14 @@ export function normalizeAiTeamPrincipals(
     entry.lastRaceKey = typeof s.lastRaceKey === 'string' ? s.lastRaceKey : '';
     entry.lastNote = typeof s.lastNote === 'string' ? s.lastNote : '';
   }
+  // V4-15: tim yang baru masuk grid AI (pemain pindah tim) tidak boleh memakai TP yang sudah pindah ke tim lain.
+  for (const entry of Object.values(base.teams)) {
+    if (named.has(entry.teamShort) || !storedNames.has(entry.principalName)) continue;
+    entry.principalName = generatePrincipalName(`${entry.teamShort}:${seasonYear}`, storedNames);
+    entry.principalAge = 46;
+    entry.tenureSeasons = 0;
+    storedNames.add(entry.principalName);
+  }
   base.seasonYear = Math.round(num(r.seasonYear, 2020, 2200, seasonYear));
   base.lastNote = typeof r.lastNote === 'string' && r.lastNote ? r.lastNote : base.lastNote;
   return base;
@@ -1446,6 +1748,50 @@ export function ensureAiTeamPrincipals(state: CareerStateV2): AiTeamPrincipalSta
     state.aiTeamPrincipals = normalizeAiTeamPrincipals(existing, playerShort, state.seasonYear ?? 2026);
   }
   return state.aiTeamPrincipals;
+}
+
+// ===== V4-15: ultimatum Performance Exit Clause & dampak morale staf =====
+export interface ExitUltimatum {
+  mailId: string;
+  driverId: string;
+  season: number;
+  bonusUsd: number;
+}
+
+function normalizeExitUltimatums(raw: unknown): ExitUltimatum[] {
+  return Array.isArray(raw) ? raw.filter((u): u is ExitUltimatum => Boolean(u) && typeof u.mailId === 'string'
+    && typeof u.driverId === 'string' && Number.isInteger(u.season) && Number.isFinite(u.bonusUsd) && u.bonusUsd > 0) : [];
+}
+
+/** Klausul keluar di save lama hanya tercatat pada negosiasi yang disepakati. */
+function normalizeExitClauses(contracts: CareerStateV2['contracts'], negotiations: unknown): CareerStateV2['contracts'] {
+  const signed = new Set((Array.isArray(negotiations) ? negotiations : [])
+    .filter((n) => n && n.status === 'ACCEPTED' && n.performanceExitClause === true).map((n) => n.driverId));
+  for (const [id, item] of Object.entries(contracts)) {
+    if (typeof item.exitClause === 'boolean') continue;
+    if (signed.has(id)) item.exitClause = true;
+    else delete item.exitClause;
+  }
+  return contracts;
+}
+
+/**
+ * Pengali kinerja dari rata-rata morale staf: < 45% → 0.95..0.90, >= 85% → 1.03..1.05, sisanya netral.
+ * Slot kosong diabaikan; staf tanpa catatan morale dihitung 70%.
+ */
+export function staffMoraleMultiplier(state: CareerStateV2, ids: readonly (string | null | undefined)[]): number {
+  let sum = 0;
+  let count = 0;
+  for (const id of ids) {
+    if (!id) continue;
+    sum += state.staffMorale?.[id] ?? 70;
+    count++;
+  }
+  if (!count) return 1;
+  const morale = sum / count;
+  if (morale < 45) return 0.95 - 0.05 * (45 - Math.max(0, morale)) / 45;
+  if (morale >= 85) return 1.03 + 0.02 * (Math.min(100, morale) - 85) / 15;
+  return 1;
 }
 
 // ===== TASK-23: Voting Perubahan Regulasi Tahunan FIA (Team Principals Vote) =====
@@ -1522,6 +1868,8 @@ export interface RegulationVotingState {
   lastMajorResetSeason: number;
   proposals: RegulationProposal[];
   lastNote: string;
+  /** V4-14: musim terakhir pemain memakai jatah 1x Political Lobbying. */
+  lastLobbySeason: number;
 }
 
 /** Aturan hasil voting yang berlaku pada musim berjalan (dibaca `getCostCapStatus`, AI, UI). */
@@ -1539,7 +1887,7 @@ export interface ActiveRegulationModifiers {
 }
 
 export function defaultRegulationVotingState(): RegulationVotingState {
-  return { lastCycleSeason: 0, lastMajorResetSeason: 2026, proposals: [], lastNote: '' };
+  return { lastCycleSeason: 0, lastMajorResetSeason: 2026, proposals: [], lastNote: '', lastLobbySeason: 0 };
 }
 
 function normalizeRegulationProposal(raw: unknown): RegulationProposal | null {
@@ -1592,6 +1940,7 @@ export function normalizeRegulationVotingState(raw: unknown): RegulationVotingSt
     if (proposal) base.proposals.push(proposal);
   }
   base.lastNote = typeof r.lastNote === 'string' ? r.lastNote : base.lastNote;
+  base.lastLobbySeason = Math.round(num(r.lastLobbySeason, 0, 2200, 0));
   return base;
 }
 
@@ -1756,6 +2105,8 @@ export function castRegulationVote(
     };
   }
   proposal.playerVote = vote;
+  // V4-14: tim yang sedang mencurigai pemain cenderung memilih berlawanan.
+  const coalition = applyPaddockCoalitionVotes(state, proposal);
   const tally = tallyRegulationVotes(state, proposal);
   voting.lastNote = `Suara pemain ${vote} · ${proposal.title}`;
   return {
@@ -1764,7 +2115,7 @@ export function castRegulationVote(
       tally.yes
     }–${tally.no}, ambang ${tally.threshold} dari ${tally.totalTeams} tim). Hasil resmi diumumkan FIA pada ${
       proposal.closesIso
-    }.`,
+    }.${coalition.length ? ` ${coalition.join(', ')} berkoalisi melawan suara Anda.` : ''}`,
   };
 }
 
@@ -1988,9 +2339,32 @@ export function applyPassedRegulationsAtRollover(state: CareerStateV2, closedSea
   return events;
 }
 
+interface LicencePenalty { dateIso: string; pts: number; reason: string }
+interface RaceReplacement { driverId: string; reason: string; seat?: 0 | 1 }
+
+export interface CashflowMonth {
+  month: string;
+  balanceUsd: number;
+  incomeUsd: number;
+  expenseUsd: number;
+  payrollUsd: number;
+  freightUsd: number;
+}
+
 export interface CareerStateV2 {
+  contracts: Record<string, { endYear: number; salaryM: number; role: string; exitClause?: boolean }>;
+  /** V4-15: pembalap yang mengaktifkan klausul keluar & menunggu jawaban pemain (batas: akhir pekan GP berikutnya). */
+  exitUltimatums: ExitUltimatum[];
+  sponsorRenewals: string[];
+  cashflowHistory: CashflowMonth[];
+  lastFreightKey: string;
+  penaltyPoints: Record<string, LicencePenalty[]>;
+  activeRaceBan: Record<string, number>;
+  servingRaceBans: string[];
+  unavailableDriver: { seat: 0 | 1; round: number; reason: string } | null;
+  raceReplacements: Record<string, RaceReplacement>;
   staffMorale: Record<string, number>;
-  staffRecords: Record<string, { salaryM?: number; contractEndYear?: number; teams: string[]; titles: number[]; employer?: string }>;
+  staffRecords: Record<string, { salaryM?: number; contractEndYear?: number; teams: string[]; titles: number[]; employer?: string; promotedSeason?: number }>;
   pendingPoachOffers: { mailId: string; staffId: string; team: string; salaryM: number; buyoutUsd: number }[];
   principal?: { name: string; country: string; avatar: number };
   commercial?: CommercialState;
@@ -2098,13 +2472,17 @@ export interface CareerStateV2 {
   pressureAndTargets: PressureAndTargetsState;
   /** TASK-21: kelelahan kru pit (triple-header) + program latihan mingguan kru (Manual/Template/Otomatis). */
   pitCrewTraining: PitCrewTrainingState;
-  /** TASK-22: AI Team Principal — Cost Cap/kas/fasilitas + perilaku tiap tim AI (bukan tim pemain). */
+  /** TASK-22: AI Team Principal - Cost Cap/kas/fasilitas + perilaku tiap tim AI (bukan tim pemain). */
   aiTeamPrincipals: AiTeamPrincipalState;
+  /** V3-12: roster 2 pembalap per tim AI (short -> [car #1, car #2] driverDbId), merge-safe. */
+  aiTeamRosters: Record<string, [string, string]>;
   /** TASK-23: voting perubahan regulasi tahunan FIA (proposal paruh musim + hasil Team Principals Vote). */
   regulationVoting: RegulationVotingState;
   /** V3 Fase 1: buku klasemen resmi FIA 2026 (poin per driverDbId, Countback Art. 7.2, H2H, DHL Pit Stop, Career History). */
   championshipBook: ChampionshipBookState;
   feederBook: FeederBook;
+  /** V3-13: paddock dilemmas, FIA Prize Giving Gala snapshot & next-year car launch concept (merge-safe). */
+  paddockEvents: PaddockEventsState;
 }
 
 import { createFeederBook, normalizeFeederBook, simulateFeederRound, finishFeederSeason, initializeFeederLicences,
@@ -2376,7 +2754,106 @@ export function defaultGreyAreaProgram(): GreyAreaProgramState {
     suspiciousRivals: [],
     protests: [],
     lastSeenSeason: 0,
+    pendingDiscovery: null,
+    prototypeInProgress: null,
+    spyEvent: null,
+    spyHeatInnovationId: '',
+    discoveryClockIso: '',
+    discoverySeason: 0,
+    discoveriesThisSeason: 0,
+    lastHuntIso: '',
+    huntResolvesIso: '',
+    lastTechnicalQueryIso: '',
+    paddockTensions: [],
+    winStreak: { teamShort: '', count: 0 },
+    lastTickIso: '',
   };
+}
+
+/** Maksimum entri `paddockTensions` yang disimpan. */
+export const PADDOCK_TENSION_MAX = 8;
+/** Ambang kecurigaan: di atas ini tim menolak lobi & berkoalisi melawan pemain. */
+export const PADDOCK_HOSTILE_PCT = 40;
+
+const isoOr = (v: unknown, fb = ''): string => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : fb);
+
+function normalizeGreyDiscovery(raw: unknown): GreyAreaDiscovery | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Partial<GreyAreaDiscovery>;
+  const createdIso = isoOr(r.createdIso);
+  const expiresIso = isoOr(r.expiresIso);
+  if (!GREY_AREA_TIER_IDS.includes(r.tier as GreyAreaTier) || !createdIso || !expiresIso) return null;
+  const num = (v: unknown, lo: number, hi: number, fb: number): number =>
+    clampNum(typeof v === 'number' && Number.isFinite(v) ? v : fb, lo, hi);
+  const str = (v: unknown, fb: string): string => (typeof v === 'string' && v ? v : fb);
+  return {
+    id: str(r.id, `eureka_${createdIso}`),
+    tier: r.tier as GreyAreaTier,
+    title: str(r.title, 'Grey Area Concept'),
+    concept: str(r.concept, ''),
+    partType: PART_TYPES.includes(r.partType as PartType) ? (r.partType as PartType) : 'UNDERFLOOR',
+    sourceRole:
+      r.sourceRole === 'TECHNICAL_DIRECTOR' || r.sourceRole === 'HEAD_OF_AERO' ? r.sourceRole : 'CHIEF_DESIGNER',
+    sourceEngineerId: str(r.sourceEngineerId, ''),
+    sourceEngineerName: str(r.sourceEngineerName, '-'),
+    lapGainSec: num(r.lapGainSec, 0, 0.6, 0.15),
+    subtleHeatPerRace: num(r.subtleHeatPerRace, 0, 100, 5),
+    fullBlastHeatPerRace: num(r.fullBlastHeatPerRace, 0, 100, 20),
+    packagingHeatReductionPct: num(r.packagingHeatReductionPct, 0, 90, 30),
+    prototypeDays: Math.round(num(r.prototypeDays, 7, 14, 10)),
+    prototypeCostM: num(r.prototypeCostM, 0.8, 2.5, 1.5),
+    createdIso,
+    expiresIso,
+    fromNewRegulation: r.fromNewRegulation === true,
+    fiaCleared: r.fiaCleared === true,
+  };
+}
+
+function normalizeGreyPrototype(raw: unknown): GreyAreaPrototype | null {
+  const base = normalizeGreyDiscovery(raw);
+  if (!base) return null;
+  const r = raw as Partial<GreyAreaPrototype>;
+  const startedIso = isoOr(r.startedIso, base.createdIso);
+  return {
+    ...base,
+    startedIso,
+    completesIso: isoOr(r.completesIso, addDaysIso(startedIso, base.prototypeDays)),
+    mode: r.mode === 'FULL_BLAST' ? 'FULL_BLAST' : 'SUBTLE',
+  };
+}
+
+function normalizePaddockTensions(raw: unknown): PaddockTension[] {
+  if (!Array.isArray(raw)) return [];
+  const statuses: PaddockTensionStatus[] = ['SUSPICION', 'QUERY', 'TD_ISSUED', 'CLEARED'];
+  const num = (v: unknown, fb: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : fb);
+  return raw
+    .filter(
+      (x): x is PaddockTension =>
+        Boolean(x) && typeof x === 'object' && typeof x.accuser === 'string' && typeof x.target === 'string',
+    )
+    .map((x) => ({
+      accuser: x.accuser,
+      target: x.target,
+      levelPct: clampNum(num(x.levelPct, 0), 0, 100),
+      status: statuses.includes(x.status) ? x.status : 'SUSPICION',
+      partType: PART_TYPES.includes(x.partType) ? x.partType : 'UNDERFLOOR',
+      season: num(x.season, 2026),
+      round: num(x.round, 1),
+      note: typeof x.note === 'string' ? x.note : '',
+    }))
+    .slice(0, PADDOCK_TENSION_MAX);
+}
+
+/** V4-14: tingkat permusuhan sebuah tim AI terhadap pemain (0..100, dua arah). */
+export function paddockHostilityPct(state: CareerStateV2, teamShort: string): number {
+  let level = 0;
+  for (const t of state.greyAreaProgram?.paddockTensions ?? []) {
+    const involved =
+      (t.accuser === teamShort && t.target === state.playerTeamId) ||
+      (t.target === teamShort && t.accuser === state.playerTeamId);
+    if (involved) level = Math.max(level, t.levelPct);
+  }
+  return level;
 }
 
 function normalizeGreyInnovation(raw: unknown): GreyAreaInnovation | null {
@@ -2429,6 +2906,7 @@ function normalizeGreyInnovation(raw: unknown): GreyAreaInnovation | null {
     fullBlastHeatPerRace: Math.max(0, num(r.fullBlastHeatPerRace, 20)),
     packagingHeatReductionPct: Math.max(0, Math.min(90, num(r.packagingHeatReductionPct, 30))),
     rumorMailSent: r.rumorMailSent === true,
+    fiaCleared: r.fiaCleared === true,
     roundsActive: Math.max(0, Math.floor(num(r.roundsActive, 0))),
     endedSeason: typeof r.endedSeason === 'number' && Number.isFinite(r.endedSeason) ? r.endedSeason : undefined,
     endedRound: typeof r.endedRound === 'number' && Number.isFinite(r.endedRound) ? r.endedRound : undefined,
@@ -2478,6 +2956,8 @@ export function normalizeGreyAreaProgram(raw: unknown): GreyAreaProgramState {
           jumpPct: Number.isFinite(Number(x.jumpPct)) ? Number(x.jumpPct) : 0,
           detectedSeason: Number.isFinite(Number(x.detectedSeason)) ? Number(x.detectedSeason) : 2026,
           detectedRound: Number.isFinite(Number(x.detectedRound)) ? Number(x.detectedRound) : 1,
+          evidencePct: clampNum(Number.isFinite(Number(x.evidencePct)) ? Number(x.evidencePct) : 40, 0, 100),
+          suspectedPart: PART_TYPES.includes(x.suspectedPart) ? x.suspectedPart : 'UNDERFLOOR',
         }))
     : [];
   const protests: GreyAreaProtestRecord[] = Array.isArray(p.protests)
@@ -2492,6 +2972,10 @@ export function normalizeGreyAreaProgram(raw: unknown): GreyAreaProgramState {
           dateIso: typeof x.dateIso === 'string' ? x.dateIso : '',
         }))
     : [];
+  const count = (v: unknown): number => (Number.isFinite(Number(v)) ? Math.max(0, Math.round(Number(v))) : 0);
+  const spyRaw = p.spyEvent as Partial<GreyAreaSpyEvent> | null | undefined;
+  const spyExpires = isoOr(spyRaw?.expiresIso);
+  const streakRaw = p.winStreak as Partial<GreyAreaProgramState['winStreak']> | undefined;
   return {
     active: normalizeGreyInnovation(p.active),
     history: history.slice(0, 16),
@@ -2503,6 +2987,29 @@ export function normalizeGreyAreaProgram(raw: unknown): GreyAreaProgramState {
     suspiciousRivals: suspiciousRivals.slice(0, 12),
     protests: protests.slice(0, 20),
     lastSeenSeason: Number.isFinite(Number(p.lastSeenSeason)) ? Number(p.lastSeenSeason) : 0,
+    pendingDiscovery: normalizeGreyDiscovery(p.pendingDiscovery),
+    prototypeInProgress: normalizeGreyPrototype(p.prototypeInProgress),
+    spyEvent: spyExpires
+      ? {
+          reason: spyRaw?.reason === 'CRANE' || spyRaw?.reason === 'PADDOCK' ? spyRaw.reason : 'HEAT',
+          season: count(spyRaw?.season),
+          round: count(spyRaw?.round),
+          expiresIso: spyExpires,
+        }
+      : null,
+    spyHeatInnovationId: typeof p.spyHeatInnovationId === 'string' ? p.spyHeatInnovationId : '',
+    discoveryClockIso: isoOr(p.discoveryClockIso),
+    discoverySeason: count(p.discoverySeason),
+    discoveriesThisSeason: count(p.discoveriesThisSeason),
+    lastHuntIso: isoOr(p.lastHuntIso),
+    huntResolvesIso: isoOr(p.huntResolvesIso),
+    lastTechnicalQueryIso: isoOr(p.lastTechnicalQueryIso),
+    paddockTensions: normalizePaddockTensions(p.paddockTensions),
+    winStreak: {
+      teamShort: typeof streakRaw?.teamShort === 'string' ? streakRaw.teamShort : '',
+      count: count(streakRaw?.count),
+    },
+    lastTickIso: isoOr(p.lastTickIso),
   };
 }
 
@@ -2637,8 +3144,7 @@ export const ATR_BASE_WT_RUNS = 320;
 export const ATR_BASE_CFD_ITEMS = 2000;
 
 export function atrAllocationPctForRank(rank: number): number {
-  const r = Math.max(1, Math.min(11, Math.round(rank)));
-  return Math.min(115, 70 + (r - 1) * 5);
+  return 70 + 5 * (clampNum(Math.round(rank), 1, 12) - 1);
 }
 
 export function buildAtrPeriodState(periodIndex: number, periodStartIso: string, constructorRank: number,
@@ -2692,6 +3198,7 @@ export function concordePrizeUsd(rank: number): number {
 
 // Pay on March 1 through December 1. Catch up on late starts and legacy saves.
 export function settleConcorde(state: CareerStateV2): number {
+  syncCashflow(state);
   if (state.concorde.season !== state.seasonYear) {
     const previous = state.seasonHistory[state.seasonHistory.length - 1];
     const points = previous?.teamPoints ?? {};
@@ -2711,6 +3218,7 @@ export function settleConcorde(state: CareerStateV2): number {
   const count = Math.max(0, due - state.concorde.paidMonths);
   const payment = count * state.concorde.prizeUsd / 10;
   state.balanceUsd += payment;
+  syncCashflow(state);
   state.concorde.paidMonths += count;
   return payment;
 }
@@ -2732,6 +3240,20 @@ export function createDefaultPuPool(carKey: string): CarPuPool {
   return { components, installed, extraPurchased };
 }
 
+function mergePuPool(saved: CarPuPool | undefined, key: 'car1' | 'car2'): CarPuPool {
+  const fresh = createDefaultPuPool(key);
+  if (!Array.isArray(saved?.components)) return fresh;
+  const components = saved.components.filter(c => c && PU_COMPONENT_TYPES.includes(c.type));
+  const pool = { components, installed: { ...saved.installed }, extraPurchased: { ...saved.extraPurchased } };
+  for (const type of PU_COMPONENT_TYPES) {
+    const units = components.filter(c => c.type === type);
+    if (!units.length) components.push(...fresh.components.filter(c => c.type === type));
+    if (!units.some(c => c.id === pool.installed[type])) pool.installed[type] = units[0]?.id ?? fresh.installed[type];
+    pool.extraPurchased[type] ??= units.filter(c => c.isExtra).length;
+  }
+  return pool;
+}
+
 export function createDefaultFacilities(): Record<FacilityId, FacilityState> {
   return {
     designCentre: { id: 'designCentre', lvl: 3, max: 5, cond: 92 },
@@ -2741,8 +3263,8 @@ export function createDefaultFacilities(): Record<FacilityId, FacilityState> {
     pitCrew: { id: 'pitCrew', lvl: 3, max: 5, cond: 95 },
     scouting: { id: 'scouting', lvl: 2, max: 5, cond: 94 },
     hospitality: { id: 'hospitality', lvl: 2, max: 5, cond: 88 },
-    // TASK-05: APX adalah tim Works → Powertrain & Dyno Centre Lvl 1; tim Customer Lvl 0 (belum dibuka).
-    powertrainDyno: { id: 'powertrainDyno', lvl: 1, max: 5, cond: 100 },
+    // TASK-05: default MER adalah tim Works mapan → Powertrain & Dyno Centre Lvl 5.
+    powertrainDyno: { id: 'powertrainDyno', lvl: 5, max: 5, cond: 100 },
   };
 }
 
@@ -2796,7 +3318,7 @@ export function createRivalRatingsForPlayerTeam(playerTeamShort: string): Record
 }
 
 export function createDefaultRivalRatings(): Record<string, CarPerformanceProfile> {
-  return createRivalRatingsForPlayerTeam('APX');
+  return createRivalRatingsForPlayerTeam(DEFAULT_PLAYER_TEAM_SHORT);
 }
 
 export function createBaselineBlueprints(): {
@@ -2825,19 +3347,18 @@ export function createBaselineBlueprints(): {
   return { blueprints, stock, fitted: { car1: fittedCar1, car2: fittedCar2 } };
 }
 export function createDefaultCareerState(baseDateIso?: string): CareerStateV2 {
-  const state = buildCareerBase(baseDateIso);
-  settleConcorde(state);
-  return state;
+  return createCareerStateForTeam(DEFAULT_PLAYER_TEAM_SHORT, baseDateIso);
 }
 
 function buildCareerBase(baseDateIso?: string): CareerStateV2 {
   syncRegenDatabase();
-  let dateIso = baseDateIso ?? '2026-03-29';
+  const defaultTeam = getTeamById(DEFAULT_PLAYER_TEAM_SHORT);
+  let dateIso = baseDateIso ?? '2026-02-23';
   if (!baseDateIso) {
     try {
-      dateIso = addDaysIso(getRound(4).startDate, -11);
+      dateIso = addDaysIso(getRound(1).startDate, -11);
     } catch {
-      dateIso = '2026-03-29';
+      dateIso = '2026-02-23';
     }
   }
   const blueprints = createBaselineBlueprints();
@@ -2847,22 +3368,24 @@ function buildCareerBase(baseDateIso?: string): CareerStateV2 {
   const state: CareerStateV2 = {
     version: 2,
     seasonYear: 2026,
-    playerTeamId: 'APX',
+    playerTeamId: defaultTeam.short,
     customTeam: null,
     currentDateIso: dateIso,
-    currentRound: 4,
+    currentRound: 1,
     driverLoans: [],
     seasonHistory: [],
     allTimeRecords: { wins: 0, poles: 0, podiums: 0 },
     hallOfFameRetirees: [],
     raceCompletedThisRound: false,
     sprintCompletedThisRound: false,
-    teamReputation: 74,
-    reputationHistory: [{ dateIso: '2026-01-01', reputation: 74 }],
-    boardConfidence: 55,
+    teamReputation: defaultTeam.reputation,
+    reputationHistory: [{ dateIso: '2026-01-01', reputation: defaultTeam.reputation }],
+    boardConfidence: defaultTeam.boardConfidence,
     customNameOverrides: {},
 
-    balanceUsd: 42_598_313,
+    balanceUsd: defaultTeam.startingBalanceUsd,
+    cashflowHistory: [],
+    lastFreightKey: '',
     bankLoan: null,
     minorityInvestor: false,
     capSanction: null,
@@ -2877,28 +3400,24 @@ function buildCareerBase(baseDateIso?: string): CareerStateV2 {
     driverPoints: {},
 
     activeSeats: {
-      car1DriverId: 'max_verstappen',
-      car2DriverId: 'lando_norris',
-      reserveDriverId: 'arvid_lindblad',
+      car1DriverId: defaultTeam.driverIds[0],
+      car2DriverId: defaultTeam.driverIds[1],
+      reserveDriverId: defaultTeam.reserveDriverId,
     },
-    academyDriverIds: ['freddie_slater', 'kean_nakamura_berta'],
+    academyDriverIds: [...defaultTeam.academyDriverIds],
     fp1RookieDriverIdx: null,
     rookieFp1Counts: [0, 0],
     fp1RookieProcessedRound: 0,
 
-    carEngineers: {
-      TECHNICAL_DIRECTOR: 'pat_symonds',
-      HEAD_OF_AERO: 'guillaume_dezoteux',
-      CHIEF_DESIGNER: 'tim_goss',
-    },
-    raceEngineers: { car1EngineerId: 'gianpiero_lambiase', car2EngineerId: 'will_joseph' },
+    carEngineers: { ...defaultTeam.carEngineerIds },
+    raceEngineers: { ...defaultTeam.raceEngineerIds },
     driverEngineerAffinity: {
-      'max_verstappen::gianpiero_lambiase': 96,
-      'lando_norris::will_joseph': 92,
+      [affinityKey(defaultTeam.driverIds[0], defaultTeam.raceEngineerIds.car1EngineerId)]: defaultTeam.driverEngineerAffinityPct[0],
+      [affinityKey(defaultTeam.driverIds[1], defaultTeam.raceEngineerIds.car2EngineerId)]: defaultTeam.driverEngineerAffinityPct[1],
     },
     gardeningLeaveQueue: [],
 
-    atrState: buildAtrPeriodState(2, '2026-03-02', 3),
+    atrState: buildAtrPeriodState(1, '2026-01-01', defaultTeam.atrRank),
     partBlueprints: blueprints.blueprints,
     activeRdProjects: [],
     manufacturingQueue: [],
@@ -2908,7 +3427,15 @@ function buildCareerBase(baseDateIso?: string): CareerStateV2 {
     nextSeasonResearchByPart: normalizePartResearch(),
     staffMorale: {},
     staffRecords: {},
+    contracts: {},
+    exitUltimatums: [],
+    sponsorRenewals: [],
     pendingPoachOffers: [],
+    penaltyPoints: {},
+    activeRaceBan: {},
+    servingRaceBans: [],
+    unavailableDriver: null,
+    raceReplacements: {},
     puPool: { car1: createDefaultPuPool('car1'), car2: createDefaultPuPool('car2') },
     pendingGridPenalty: { car1: 0, car2: 0 },
     pendingPitLaneStart: { car1: false, car2: false },
@@ -2925,6 +3452,7 @@ function buildCareerBase(baseDateIso?: string): CareerStateV2 {
         tier: 'TITLE',
         sponsorId: 'apex_tech',
         signedIso: '2026-01-10',
+        endSeason: 2026,
         trustPct: 78,
         weekendsEvaluated: 0,
         streakPoints: 0,
@@ -2936,8 +3464,8 @@ function buildCareerBase(baseDateIso?: string): CareerStateV2 {
         sponsorId: 'apex_tech',
         title: 'Apex Tech Innovation Summit',
         payUsd: 450_000,
-        dueIso: '2026-04-05',
-        raceRound: 4,
+        dueIso: '2026-03-02',
+        raceRound: 1,
         resolved: 'PENDING',
       },
     ],
@@ -2947,7 +3475,7 @@ function buildCareerBase(baseDateIso?: string): CareerStateV2 {
         dateIso: dateIso,
         from: 'Board of Directors',
         role: 'Team Ownership',
-        subject: '2026 Season Objectives & ATR Period 2 Allocation',
+        subject: '2026 Season Objectives & ATR Period 1 Allocation',
         body: `Regulasi FIA 2026 Issue 09 resmi berlaku (${ACTIVE_REGULATIONS.specs.minWeightKg} kg min weight, Active Aero X/Z, ${ACTIVE_REGULATIONS.specs.mgukMaxKw} kW MGU-K). Target konstruktor musim ini adalah Posisi 3 atau lebih tinggi. Kuota ATR periode berjalan sudah dialokasikan sesuai posisi klasemen Konstruktor.`,
         tag: 'BOARD',
         unread: true,
@@ -2958,7 +3486,7 @@ function buildCareerBase(baseDateIso?: string): CareerStateV2 {
         from: 'APEX Sponsorship Desk',
         role: 'Commercial Partner',
         subject: 'Sponsorship Obligation — Apex Tech Innovation Summit',
-        body: 'Mitra utama Apex Tech menjadwalkan sesi media pre-Bahrain GP. Kehadiran penuh berpotensi menambah bonus $450,000 ke kas tim sebelum berangkat ke Sakhir.',
+        body: 'Mitra utama Apex Tech menjadwalkan sesi media pre-Australian GP. Kehadiran penuh berpotensi menambah bonus $450,000 ke kas tim sebelum berangkat ke Melbourne.',
         tag: 'SPONSOR',
         unread: true,
       },
@@ -2967,18 +3495,16 @@ function buildCareerBase(baseDateIso?: string): CareerStateV2 {
         dateIso: dateIso,
         from: 'Head of Aerodynamics',
         role: 'R&D Department',
-        subject: 'Bahrain Pre-Season Correlation Report',
-        body: 'Paket Active Aero depan/belakang sudah terkalibrasi untuk karakter high-traction Bahrain. Gunakan ATR Wind Tunnel & CFD untuk proyek Design 2026, dan jaga stok spare part sebelum Race Weekend.',
+        subject: 'Melbourne Pre-Season Correlation Report',
+        body: 'Paket Active Aero depan/belakang sudah terkalibrasi untuk karakter Albert Park Melbourne. Gunakan ATR Wind Tunnel & CFD untuk proyek Design 2026, dan jaga stok spare part sebelum Race Weekend pembuka.',
         tag: 'R&D',
         unread: false,
       },
     ],
     nextMailId: 4,
     facilities: createDefaultFacilities(),
-    // TASK-04: APX adalah tim Works → Full Works (tanpa penghematan Cost Cap; identik perilaku lama).
-    trcProgram: defaultTrcProgramForTeam(getTeamById('APX'), 2026),
-    // TASK-05: APX adalah tim Works → In-House Powertrain Division Lvl 1 (tanpa biaya sewa).
-    powertrainProgram: defaultPowertrainProgramForTeam(getTeamById('APX'), 2026),
+    trcProgram: defaultTrcProgramForTeam(defaultTeam, 2026),
+    powertrainProgram: defaultPowertrainProgramForTeam(defaultTeam, 2026),
     // TASK-08: berat mobil mulai Standard (776 kg), belum ada correlation check / briefing terkirim.
     weightProgram: defaultWeightProgram(),
     pendingCorrelationChecks: [],
@@ -2991,12 +3517,16 @@ function buildCareerBase(baseDateIso?: string): CareerStateV2 {
     // TASK-21: kru pit segar (fatigue 12%) + program latihan mode 🤖 Otomatis (Balanced Safe).
     pitCrewTraining: defaultPitCrewTrainingState(),
     // TASK-22: AI Team Principal untuk 10 tim rival (Cost Cap $215M, kas & fasilitas tim asli).
-    aiTeamPrincipals: buildAiTeamPrincipalsForGrid('APX', 2026),
+    aiTeamPrincipals: buildAiTeamPrincipalsForGrid(defaultTeam.short, 2026),
+    // V3-12: roster AI awal dari TEAMS_DATABASE (pembalap pindah tim tiap rollover).
+    aiTeamRosters: defaultAiTeamRosters(),
     // TASK-23: belum ada siklus voting regulasi (proposal dibuka paruh musim mulai ronde 12).
     regulationVoting: defaultRegulationVotingState(),
     // V3 Fase 1: buku klasemen & sejarah karier pembalap resmi FIA 2026.
     championshipBook: createDefaultChampionshipBook(2026),
     feederBook: createFeederBook(2026),
+    // V3-13: paddock dilemmas, FIA Prize Giving Gala & next-year launch concept.
+    paddockEvents: createDefaultPaddockEventsState(2026, 4),
   };
 
   return state;
@@ -3016,7 +3546,8 @@ export function buildCustomTeamEntry(identity: CustomTeamIdentity): TeamDbEntry 
   const preset = CUSTOM_TEAM_PRESETS[identity.preset] ?? CUSTOM_TEAM_PRESETS.UNDERDOG;
   const roster = getCustomTeamRoster();
   const levels = {} as TeamFacilityLevels;
-  for (const key of TEAM_FACILITY_KEYS) levels[key] = 1;
+  for (const key of TEAM_FACILITY_KEYS) levels[key] = preset.facilityLevels?.[key] ?? 1;
+  const isWorks = preset.puStatus === 'WORKS';
   return {
     short: identity.short as TeamShort,
     name: identity.name,
@@ -3024,8 +3555,8 @@ export function buildCustomTeamEntry(identity: CustomTeamIdentity): TeamDbEntry 
     parodyName: identity.parodyName,
     parodyShortName: identity.parodyShortName,
     base: identity.base,
-    powerUnit: 'Mercedes M17',
-    puStatus: 'CUSTOMER',
+    powerUnit: isWorks ? `${identity.shortName} PU` : 'Mercedes M17',
+    puStatus: isWorks ? 'WORKS' : 'CUSTOMER',
     color: identity.livery.primary,
     livery: { ...identity.livery },
     rating: preset.carRating,
@@ -3045,9 +3576,8 @@ export function buildCustomTeamEntry(identity: CustomTeamIdentity): TeamDbEntry 
   };
 }
 
-/** Inbox seed menyesuaikan identitas tim terpilih (Mode A). APX dibiarkan = teks default TASK-01. */
+/** Inbox seed menyesuaikan identitas tim terpilih (Mode A / B). */
 function personalizeCareerInboxForTeam(state: CareerStateV2, team: TeamDbEntry): void {
-  if (team.short === 'APX') return;
   for (const mail of state.inbox) {
     if (mail.id === 'm1') {
       mail.body = mail.body.replace(
@@ -3070,6 +3600,7 @@ export function createCareerStateForTeam(
   teamShort: TeamShort,
   baseDateIso?: string,
   trcChoice?: TrcChoice | null,
+  puChoice?: PowertrainChoice | null,
 ): CareerStateV2 {
   const team = getTeamById(teamShort);
   const state = buildCareerBase(baseDateIso);
@@ -3094,6 +3625,11 @@ export function createCareerStateForTeam(
     car2DriverId: team.driverIds[1],
     reserveDriverId: team.reserveDriverId,
   };
+  state.aiTeamRosters = normalizeAiTeamRosters(
+    state.aiTeamRosters,
+    team.short,
+    [team.driverIds[0], team.driverIds[1], team.reserveDriverId ?? ''],
+  );
   state.academyDriverIds = [...team.academyDriverIds];
   state.fp1RookieDriverIdx = null;
   state.rookieFp1Counts = [0, 0];
@@ -3107,10 +3643,10 @@ export function createCareerStateForTeam(
     [affinityKey(team.driverIds[1], team.raceEngineerIds.car2EngineerId)]: team.driverEngineerAffinityPct[1],
   };
 
-  // ATR period berjalan mengikuti seed posisi konstruktor tim.
-  state.atrState = buildAtrPeriodState(2, '2026-03-02', team.atrRank);
+  // ATR period berjalan mengikuti seed posisi konstruktor tim (periode 1 untuk awal musim Melbourne R1).
+  state.atrState = buildAtrPeriodState(1, '2026-01-01', team.atrRank);
 
-  // Mobil nyata: performa blueprint awal diskalakan dari rating tim (APX 90 → perfRating 50 default).
+  // Mobil nyata: performa blueprint awal diskalakan dari rating tim (90 → perfRating 50).
   const perfRating = clampNum(50 + (team.rating - 90), 25, 95);
   state.partBlueprints = state.partBlueprints.map((bp) => ({ ...bp, perfRating }));
 
@@ -3120,15 +3656,32 @@ export function createCareerStateForTeam(
   personalizeCareerInboxForTeam(state, team);
 
   // TASK-04: paket Customer TRC vs Full Works (APX + pilihan null = Full Works, tanpa akuntansi tambahan).
-  state.trcProgram = buildTrcProgram(team, trcChoice, state.seasonYear);
+  state.trcProgram = buildTrcProgram(team, alignTrcWithPu(team, trcChoice, puChoice), state.seasonYear);
   applyTrcInitialAccounting(state);
 
-  // TASK-05: program Power Unit bawaan tim (Works = In-House Lvl 1; Customer = sewa 1 musim + biaya luar cap).
-  state.powertrainProgram = defaultPowertrainProgramForTeam(team, state.seasonYear);
-  applyPowertrainInitialAccounting(state);
+  // TASK-05: program Power Unit (bawaan tim, atau pilihan wizard untuk tim Customer).
+  applyPowertrainSetup(state, team, puChoice);
+  syncRosterContracts(state);
   settleConcorde(state);
 
   return state;
+}
+
+/**
+ * Paket TRC mengikuti pilihan PU wizard: mesin sendiri = Full Works, sewa = gearbox + suspensi dari
+ * pabrikan yang sama kecuali pemasok TRC dipilih eksplisit. Tanpa `puChoice` pilihan tidak diubah.
+ */
+function alignTrcWithPu(
+  team: TeamDbEntry,
+  trc?: TrcChoice | null,
+  pu?: PowertrainChoice | null,
+): TrcChoice | null | undefined {
+  if (!pu || team.puStatus === 'WORKS') return trc;
+  const quote = quotePowertrainSetup(team, pu);
+  if (quote.ok && quote.choice.mode === 'IN_HOUSE') return { mode: 'FULL_WORKS' };
+  if (trc && (trc.mode === 'FULL_WORKS' || trc.supplierTeamId)) return trc;
+  const supplier = quote.choice.supplierId;
+  return { mode: 'CUSTOMER_TRC', supplierTeamId: supplier ? PU_SUPPLIERS[supplier].worksTeamShort : null };
 }
 
 // ===== TASK-03: Mode B — Create 12th Team =====
@@ -3277,19 +3830,34 @@ export function getCustomTeamRoster(): CustomTeamRoster {
 
 /**
  * New Career Wizard Mode B (TASK-03): pemain membuat Tim ke-12 (grid 12 tim / 24 mobil).
- * Seluruh 11 tim F1 2026 tetap utuh; semua 7 fasilitas wajib mulai Level 1, kas/reputasi
- * mengikuti 3 preset (belanja tetap tunduk Cost Cap FIA $215M).
+ * Kas, reputasi, dan level fasilitas mengikuti preset (belanja tetap tunduk Cost Cap FIA $215M).
+ * `initialRoster` = pilihan wizard: biaya tanda tangan + buyout dibayar dari kas, dan kursi AI yang
+ * ditinggal pembalap bajakan diisi ulang. `null` = roster free agent bawaan tanpa biaya.
  */
 export function createCareerStateForCustomTeam(
   input: CustomTeamInput,
   presetId: CustomTeamPresetId = 'UNDERDOG',
   baseDateIso?: string,
   trcChoice?: TrcChoice | null,
+  puChoice?: PowertrainChoice | null,
+  initialRoster?: CustomTeamRosterOverride | null,
 ): CareerStateV2 {
   const identity = normalizeCustomTeamInput(input, presetId);
   const preset = CUSTOM_TEAM_PRESETS[identity.preset];
   const state = buildCareerBase(baseDateIso);
   const entry = buildCustomTeamEntry(identity);
+  if (initialRoster) {
+    const roster = resolveCustomTeamRoster(initialRoster);
+    entry.driverIds = roster.driverIds;
+    entry.reserveDriverId = roster.reserveDriverId;
+    entry.academyDriverIds = roster.academyDriverIds;
+    entry.carEngineerIds = roster.carEngineerIds;
+    entry.raceEngineerIds = roster.raceEngineerIds;
+    entry.driverEngineerAffinityPct = [
+      setupAffinityPct(roster.driverIds[0], roster.raceEngineerIds.car1EngineerId),
+      setupAffinityPct(roster.driverIds[1], roster.raceEngineerIds.car2EngineerId),
+    ];
+  }
 
   state.playerTeamId = identity.short;
   state.customTeam = identity;
@@ -3298,11 +3866,11 @@ export function createCareerStateForCustomTeam(
   state.reputationHistory = [{ dateIso: '2026-01-01', reputation: preset.reputation }];
   state.boardConfidence = preset.boardConfidence;
 
-  // Wajib mulai fasilitas Level 1 (kecuali Powertrain & Dyno Centre: Lvl 0 / belum dibuka, TASK-05).
+  // Fasilitas Level 1 kecuali keunikan preset; Powertrain & Dyno Centre Lvl 0 (Lvl 2 untuk pabrikan baru).
   for (const fid of FACILITY_IDS) {
     const fac = state.facilities[fid];
-    fac.lvl = fid === 'powertrainDyno' ? 0 : 1;
-    fac.cond = 100;
+    fac.lvl = getTeamFacilityLevel(entry, fid);
+    fac.cond = preset.facilityLevels && fid in preset.facilityLevels ? preset.facilityCondPct ?? 100 : 100;
   }
 
   state.activeSeats = {
@@ -3310,6 +3878,11 @@ export function createCareerStateForCustomTeam(
     car2DriverId: entry.driverIds[1],
     reserveDriverId: entry.reserveDriverId,
   };
+  state.aiTeamRosters = normalizeAiTeamRosters(
+    state.aiTeamRosters,
+    identity.short,
+    [entry.driverIds[0], entry.driverIds[1], entry.reserveDriverId ?? ''],
+  );
   state.academyDriverIds = [...entry.academyDriverIds];
   state.fp1RookieDriverIdx = null;
   state.rookieFp1Counts = [0, 0];
@@ -3325,7 +3898,7 @@ export function createCareerStateForCustomTeam(
   state.teamPoints[identity.short] = 0;
 
   // ATR period berjalan memakai seed posisi konstruktor ke-12 (alokasi maksimum backmarker).
-  state.atrState = buildAtrPeriodState(2, '2026-03-02', entry.atrRank);
+  state.atrState = buildAtrPeriodState(1, '2026-01-01', entry.atrRank);
 
   // Mobil baru: performa awal dari rating preset Tim ke-12.
   const perfRating = clampNum(50 + (entry.rating - 90), 25, 95);
@@ -3337,12 +3910,13 @@ export function createCareerStateForCustomTeam(
   personalizeCareerInboxForTeam(state, entry);
 
   // TASK-04: Tim ke-12 default Customer TRC (pemasok placeholder Mercedes M17 → MER), bisa pilih Full Works.
-  state.trcProgram = buildTrcProgram(entry, trcChoice, state.seasonYear);
+  state.trcProgram = buildTrcProgram(entry, alignTrcWithPu(entry, trcChoice, puChoice), state.seasonYear);
   applyTrcInitialAccounting(state);
 
   // TASK-05: Tim ke-12 default Customer PU Lease (placeholder Mercedes M17 → MERCEDES, $17.5M/musim luar cap).
-  state.powertrainProgram = defaultPowertrainProgramForTeam(entry, state.seasonYear);
-  applyPowertrainInitialAccounting(state);
+  applyPowertrainSetup(state, entry, puChoice);
+  if (initialRoster) applyCustomTeamSignings(state);
+  syncRosterContracts(state);
   settleConcorde(state);
 
   return state;
@@ -3393,6 +3967,10 @@ export function migrateV1ToV2(v1: Partial<LegacyCareerSaveV1> | null | undefined
     for (const t of TEAM_SHORTS) {
       const v = v1.teamPoints[t];
       if (typeof v === 'number') state.teamPoints[t] = v;
+    }
+    if (typeof v1.teamPoints.APX === 'number') {
+      state.teamPoints[DEFAULT_PLAYER_TEAM_SHORT] =
+        (state.teamPoints[DEFAULT_PLAYER_TEAM_SHORT] ?? 0) + v1.teamPoints.APX;
     }
   }
   if (v1.driverPoints) {
@@ -3485,119 +4063,237 @@ function normalizeStoredTrcProgram(raw: unknown, fallback: TrcProgramState): Trc
   };
 }
 
-export function loadCareerState(): CareerStateV2 {
+function parseV2CareerRecord(parsed: Partial<CareerStateV2>): CareerStateV2 {
+  const def = buildCareerBase();
+  const customTeam = normalizeStoredCustomTeam(parsed.customTeam);
+  const legacyApxSave = !customTeam && typeof parsed.playerTeamId === 'string' && parsed.playerTeamId.trim().toUpperCase() === 'APX';
+  const playerTeamEntry = customTeam ? buildCustomTeamEntry(customTeam) : getTeamById(legacyApxSave ? DEFAULT_PLAYER_TEAM_SHORT : parsed.playerTeamId);
+  const storedSeason = parsed.seasonYear ?? 2026;
+  const trcFallback = defaultTrcProgramForTeam(playerTeamEntry, storedSeason);
+  // TASK-05: merge-safe `powertrainProgram` + fasilitas Powertrain & Dyno Centre untuk save lama.
+  const ptFallback = defaultPowertrainProgramForTeam(playerTeamEntry, storedSeason);
+  const powertrainProgram = normalizeStoredPowertrainProgram(parsed.powertrainProgram, ptFallback, storedSeason);
+  const mergedFacilities: Record<FacilityId, FacilityState> = {
+    ...def.facilities,
+    ...(parsed.facilities ?? {}),
+  };
+  const storedPtFac = (parsed.facilities as Partial<Record<FacilityId, FacilityState>> | undefined)
+    ?.powertrainDyno;
+  if (!storedPtFac) {
+    mergedFacilities.powertrainDyno = {
+      id: 'powertrainDyno',
+      lvl: powertrainProgram.mode === 'IN_HOUSE' ? defaultPowertrainFacilityLevel(playerTeamEntry) : 0,
+      max: 5,
+      cond: 100,
+    };
+  }
+  const mergedTeamPoints: Record<string, number> = { ...def.teamPoints, ...(parsed.teamPoints ?? {}) };
+  if (typeof mergedTeamPoints.APX === 'number') {
+    const apxPts = mergedTeamPoints.APX;
+    delete mergedTeamPoints.APX;
+    if (legacyApxSave || apxPts > 0) {
+      mergedTeamPoints[DEFAULT_PLAYER_TEAM_SHORT] =
+        typeof parsed.teamPoints?.[DEFAULT_PLAYER_TEAM_SHORT] === 'number'
+          ? parsed.teamPoints[DEFAULT_PLAYER_TEAM_SHORT] + apxPts
+          : apxPts;
+    }
+  }
+  const cleanedGarageOrder = Array.isArray(parsed.pitGarageOrder)
+    ? parsed.pitGarageOrder
+        .map((t) => (t === 'APX' ? DEFAULT_PLAYER_TEAM_SHORT : t))
+        .filter((t, i, arr) => t !== 'APX' && arr.indexOf(t) === i)
+    : def.pitGarageOrder;
+  const cleanedRivalRatings: Record<string, CarPerformanceProfile> = {
+    ...createRivalRatingsForPlayerTeam(customTeam ? customTeam.short : playerTeamEntry.short),
+  };
+  if (parsed.rivalTeamRatings && typeof parsed.rivalTeamRatings === 'object') {
+    for (const [k, v] of Object.entries(parsed.rivalTeamRatings)) {
+      if (k === 'APX' || k === playerTeamEntry.short) continue;
+      if (v && typeof v === 'object') cleanedRivalRatings[k] = v;
+    }
+  }
+  const merged: CareerStateV2 = {
+    ...def,
+    ...parsed,
+    customNameOverrides:
+      parsed.customNameOverrides && typeof parsed.customNameOverrides === 'object'
+        ? parsed.customNameOverrides
+        : def.customNameOverrides,
+    customTeam,
+    playerTeamId: customTeam ? customTeam.short : playerTeamEntry.short,
+    pitGarageOrder: cleanedGarageOrder,
+    rivalTeamRatings: cleanedRivalRatings,
+    // TASK-22: merge-safe AI Team Principal (save lama → seluruh tim AI dibuat ulang dari `teamsDatabase`).
+    aiTeamPrincipals: normalizeAiTeamPrincipals(
+      parsed.aiTeamPrincipals,
+      customTeam ? customTeam.short : playerTeamEntry.short,
+      storedSeason,
+    ),
+    trcProgram: normalizeStoredTrcProgram(parsed.trcProgram, trcFallback),
+    powertrainProgram,
+    rdPartFocus:
+      parsed.rdPartFocus && typeof parsed.rdPartFocus === 'object' ? parsed.rdPartFocus : def.rdPartFocus,
+    rdDriverFeedback: Array.isArray(parsed.rdDriverFeedback) ? parsed.rdDriverFeedback : def.rdDriverFeedback,
+    // TASK-07: merge-safe `pendingPitLaneStart` (save lama tanpa field ini → start normal).
+    pendingPitLaneStart: {
+      car1: parsed.pendingPitLaneStart?.car1 === true,
+      car2: parsed.pendingPitLaneStart?.car2 === true,
+    },
+    // TASK-08: merge-safe field baru (save lama → default aman, tanpa correlation check palsu).
+    weightProgram: normalizeWeightProgram(parsed.weightProgram),
+    pendingCorrelationChecks: Array.isArray(parsed.pendingCorrelationChecks)
+      ? parsed.pendingCorrelationChecks
+      : def.pendingCorrelationChecks,
+    correlationIssues: Array.isArray(parsed.correlationIssues) ? parsed.correlationIssues : def.correlationIssues,
+    lastBriefingKey: typeof parsed.lastBriefingKey === 'string' ? parsed.lastBriefingKey : def.lastBriefingKey,
+    // TASK-09: merge-safe program grey-area (save lama → belum ada inovasi aktif).
+    greyAreaProgram: normalizeGreyAreaProgram(parsed.greyAreaProgram),
+    // TASK-20: merge-safe tekanan Board & target finis pre-race (save lama → default aman).
+    pressureAndTargets: normalizePressureAndTargets(parsed.pressureAndTargets),
+    // TASK-21: merge-safe kelelahan & jadwal latihan kru pit (save lama → fatigue 12%, mode 🤖 Otomatis).
+    pitCrewTraining: normalizePitCrewTrainingState(parsed.pitCrewTraining),
+    // TASK-23: merge-safe voting regulasi FIA (save lama → belum ada proposal / aturan hasil voting).
+    regulationVoting: normalizeRegulationVotingState(parsed.regulationVoting),
+    // V3 Fase 1: merge-safe buku klasemen & sejarah karier pembalap.
+    championshipBook: normalizeChampionshipBook(parsed.championshipBook, storedSeason),
+    feederBook: normalizeFeederBook(parsed.feederBook, storedSeason),
+    // V3-13: merge-safe paddock dilemmas, gala & launch concept.
+    paddockEvents: normalizePaddockEventsState(
+      parsed.paddockEvents,
+      storedSeason,
+      typeof parsed.currentRound === 'number' ? parsed.currentRound : 1,
+    ),
+    driverProgression: normalizeDriverGrowth(initializeFeederLicences(
+      parsed.driverProgression && typeof parsed.driverProgression === 'object'
+        && !Array.isArray(parsed.driverProgression)
+        ? parsed.driverProgression
+        : def.driverProgression,
+      storedSeason,
+    )),
+    warehouseStock: parsed.warehouseStock ?? def.warehouseStock,
+    nextSeasonResearchByPart: normalizePartResearch(parsed.nextSeasonResearchByPart, parsed.nextSeasonResearchPts),
+    manufacturingQueue: Array.isArray(parsed.manufacturingQueue)
+      ? parsed.manufacturingQueue
+      : def.manufacturingQueue,
+    facilities: mergedFacilities,
+    puPool: {
+      car1: mergePuPool(parsed.puPool?.car1, 'car1'),
+      car2: mergePuPool(parsed.puPool?.car2, 'car2'),
+    },
+    fittedSpecs: parsed.fittedSpecs ?? def.fittedSpecs,
+    activeSeats: parsed.activeSeats ?? def.activeSeats,
+    ...normalizeRaceDiscipline(parsed),
+    carEngineers: parsed.carEngineers ?? def.carEngineers,
+    raceEngineers: parsed.raceEngineers ?? def.raceEngineers,
+    staffMorale: Object.fromEntries(Object.entries(parsed.staffMorale ?? {}).filter(([, v]) =>
+      typeof v === 'number' && v >= 0 && v <= 100)),
+    contracts: normalizeExitClauses(Object.fromEntries(Object.entries(parsed.contracts ?? {}).filter(([, v]) =>
+      v && Number.isInteger(v.endYear) && Number.isFinite(v.salaryM) && v.salaryM >= 0 && typeof v.role === 'string')),
+      parsed.negotiations),
+    exitUltimatums: normalizeExitUltimatums(parsed.exitUltimatums),
+    sponsorRenewals: Array.isArray(parsed.sponsorRenewals) ? parsed.sponsorRenewals.filter(id => typeof id === 'string') : [],
+    activeSponsors: (Array.isArray(parsed.activeSponsors) ? parsed.activeSponsors : def.activeSponsors)
+      .filter(a => a && typeof a.sponsorId === 'string')
+      .map(a => {
+        const finite = (v: unknown, fallback: number) =>
+          typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+        const tier: SponsorTier = a.tier === 'TITLE' || a.tier === 'PRINCIPAL' || a.tier === 'TECHNICAL'
+          || a.tier === 'ASSOCIATE' ? a.tier : (getSponsorById(a.sponsorId)?.tier ?? 'ASSOCIATE');
+        const deal: ActiveSponsorState = {
+          tier,
+          sponsorId: a.sponsorId,
+          signedIso: typeof a.signedIso === 'string' ? a.signedIso : `${storedSeason}-01-01`,
+          endSeason: Number.isInteger(a.endSeason) ? a.endSeason as number : storedSeason,
+          trustPct: clampNum(finite(a.trustPct, 60), 0, 100),
+          weekendsEvaluated: Math.max(0, Math.round(finite(a.weekendsEvaluated, 0))),
+          streakPoints: Math.max(0, Math.round(finite(a.streakPoints, 0))),
+        };
+        if (typeof a.fameBonusPct === 'number' && Number.isFinite(a.fameBonusPct)) {
+          deal.fameBonusPct = clampNum(a.fameBonusPct, 0, 100);
+        }
+        if (Number.isInteger(a.lowTrustRound)) deal.lowTrustRound = a.lowTrustRound;
+        return deal;
+      }),
+    staffRecords: Object.fromEntries(Object.entries(parsed.staffRecords ?? {}).filter(([, r]) =>
+      r && Array.isArray(r.teams) && r.teams.every(t => typeof t === 'string')
+      && Array.isArray(r.titles) && r.titles.every(Number.isInteger)
+      && (r.salaryM == null || Number.isFinite(r.salaryM))
+      && (r.contractEndYear == null || Number.isInteger(r.contractEndYear))
+      && (r.employer == null || typeof r.employer === 'string'))),
+    pendingPoachOffers: Array.isArray(parsed.pendingPoachOffers) ? parsed.pendingPoachOffers.filter(o =>
+      o && typeof o.mailId === 'string' && typeof o.staffId === 'string' && typeof o.team === 'string'
+      && Number.isFinite(o.salaryM) && o.salaryM > 0 && Number.isFinite(o.buyoutUsd) && o.buyoutUsd > 0) : [],
+    atrState: parsed.atrState ?? def.atrState,
+    cashflowHistory: Array.isArray(parsed.cashflowHistory) ? parsed.cashflowHistory.filter(row =>
+      row && /^\d{4}-(0[1-9]|1[0-2])$/.test(row.month) && Number.isFinite(row.balanceUsd) &&
+      [row.incomeUsd, row.expenseUsd, row.payrollUsd, row.freightUsd].every(n => Number.isFinite(n) && n >= 0)
+    ).slice(-12) : [],
+    lastFreightKey: typeof parsed.lastFreightKey === 'string' ? parsed.lastFreightKey : '',
+    teamPoints: mergedTeamPoints,
+  };
+  if (customTeam && typeof merged.teamPoints[customTeam.short] !== 'number') {
+    merged.teamPoints[customTeam.short] = 0;
+  }
+  syncRegenDatabase(merged.regen);
+  merged.aiTeamRosters = normalizeAiTeamRosters(
+    (parsed as Partial<CareerStateV2>).aiTeamRosters,
+    merged.customTeam ? merged.customTeam.short : merged.playerTeamId,
+    [merged.activeSeats.car1DriverId, merged.activeSeats.car2DriverId, merged.activeSeats.reserveDriverId ?? ''],
+  );
+  restoreAiMidSeasonSwaps(merged);
+  settleConcorde(merged);
+  syncRosterContracts(merged);
+  return merged;
+}
+
+export function loadCareerState(slotId?: SaveSlotId): CareerStateV2 {
   try {
     if (typeof localStorage === 'undefined') return createDefaultCareerState();
-    const raw2 = localStorage.getItem(CAREER_SAVE_KEY_V2);
-    if (raw2) {
-      const parsed = JSON.parse(raw2) as Partial<CareerStateV2>;
-      if (parsed && parsed.version === 2) {
-        const def = buildCareerBase();
-        const customTeam = normalizeStoredCustomTeam(parsed.customTeam);
-        const playerTeamEntry = customTeam ? buildCustomTeamEntry(customTeam) : getTeamById(parsed.playerTeamId);
-        const storedSeason = parsed.seasonYear ?? 2026;
-        const trcFallback = defaultTrcProgramForTeam(playerTeamEntry, storedSeason);
-        // TASK-05: merge-safe `powertrainProgram` + fasilitas Powertrain & Dyno Centre untuk save lama.
-        const ptFallback = defaultPowertrainProgramForTeam(playerTeamEntry, storedSeason);
-        const powertrainProgram = normalizeStoredPowertrainProgram(parsed.powertrainProgram, ptFallback, storedSeason);
-        const mergedFacilities: Record<FacilityId, FacilityState> = {
-          ...def.facilities,
-          ...(parsed.facilities ?? {}),
-        };
-        const storedPtFac = (parsed.facilities as Partial<Record<FacilityId, FacilityState>> | undefined)
-          ?.powertrainDyno;
-        if (!storedPtFac) {
-          mergedFacilities.powertrainDyno = {
-            id: 'powertrainDyno',
-            lvl: powertrainProgram.mode === 'IN_HOUSE' ? 1 : 0,
-            max: 5,
-            cond: 100,
-          };
+    const reg = ensureSaveSlotsInitialized();
+    const targetSlot = slotId ?? reg.activeSlotId;
+
+    // Compatibility guard for legacy test harnesses (e.g. check:career) that inject
+    // CAREER_SAVE_KEY_V2 or CAREER_SAVE_KEY_V1 directly after the registry already exists.
+    if (!slotId) {
+      const injectedV2 = localStorage.getItem(CAREER_SAVE_KEY_V2);
+      if (injectedV2 !== null) {
+        const parsed = JSON.parse(injectedV2) as Partial<CareerStateV2>;
+        if (parsed && parsed.version === 2) {
+          const merged = parseV2CareerRecord(parsed);
+          localStorage.setItem(careerStorageKeyForSlot(targetSlot), JSON.stringify(merged));
+          localStorage.removeItem(CAREER_SAVE_KEY_V2);
+          syncSlotMetaFromCareer(targetSlot, merged);
+          return merged;
         }
-        const merged: CareerStateV2 = {
-          ...def,
-          ...parsed,
-          customNameOverrides:
-            parsed.customNameOverrides && typeof parsed.customNameOverrides === 'object'
-              ? parsed.customNameOverrides
-              : def.customNameOverrides,
-          customTeam,
-          playerTeamId: customTeam ? customTeam.short : getTeamById(parsed.playerTeamId).short,
-          // TASK-22: merge-safe AI Team Principal (save lama → seluruh tim AI dibuat ulang dari `teamsDatabase`).
-          aiTeamPrincipals: normalizeAiTeamPrincipals(
-            parsed.aiTeamPrincipals,
-            customTeam ? customTeam.short : getTeamById(parsed.playerTeamId).short,
-            storedSeason,
-          ),
-          trcProgram: normalizeStoredTrcProgram(parsed.trcProgram, trcFallback),
-          powertrainProgram,
-          rdPartFocus:
-            parsed.rdPartFocus && typeof parsed.rdPartFocus === 'object' ? parsed.rdPartFocus : def.rdPartFocus,
-          rdDriverFeedback: Array.isArray(parsed.rdDriverFeedback) ? parsed.rdDriverFeedback : def.rdDriverFeedback,
-          // TASK-07: merge-safe `pendingPitLaneStart` (save lama tanpa field ini → start normal).
-          pendingPitLaneStart: {
-            car1: parsed.pendingPitLaneStart?.car1 === true,
-            car2: parsed.pendingPitLaneStart?.car2 === true,
-          },
-          // TASK-08: merge-safe field baru (save lama → default aman, tanpa correlation check palsu).
-          weightProgram: normalizeWeightProgram(parsed.weightProgram),
-          pendingCorrelationChecks: Array.isArray(parsed.pendingCorrelationChecks)
-            ? parsed.pendingCorrelationChecks
-            : def.pendingCorrelationChecks,
-          correlationIssues: Array.isArray(parsed.correlationIssues) ? parsed.correlationIssues : def.correlationIssues,
-          lastBriefingKey: typeof parsed.lastBriefingKey === 'string' ? parsed.lastBriefingKey : def.lastBriefingKey,
-          // TASK-09: merge-safe program grey-area (save lama → belum ada inovasi aktif).
-          greyAreaProgram: normalizeGreyAreaProgram(parsed.greyAreaProgram),
-          // TASK-20: merge-safe tekanan Board & target finis pre-race (save lama → default aman).
-          pressureAndTargets: normalizePressureAndTargets(parsed.pressureAndTargets),
-          // TASK-21: merge-safe kelelahan & jadwal latihan kru pit (save lama → fatigue 12%, mode 🤖 Otomatis).
-          pitCrewTraining: normalizePitCrewTrainingState(parsed.pitCrewTraining),
-          // TASK-23: merge-safe voting regulasi FIA (save lama → belum ada proposal / aturan hasil voting).
-          regulationVoting: normalizeRegulationVotingState(parsed.regulationVoting),
-          // V3 Fase 1: merge-safe buku klasemen & sejarah karier pembalap.
-          championshipBook: normalizeChampionshipBook(parsed.championshipBook, storedSeason),
-          feederBook: normalizeFeederBook(parsed.feederBook, storedSeason),
-          driverProgression: normalizeDriverGrowth(initializeFeederLicences(
-            parsed.driverProgression ?? def.driverProgression, storedSeason)),
-          warehouseStock: parsed.warehouseStock ?? def.warehouseStock,
-          nextSeasonResearchByPart: normalizePartResearch(parsed.nextSeasonResearchByPart, parsed.nextSeasonResearchPts),
-          manufacturingQueue: Array.isArray(parsed.manufacturingQueue)
-            ? parsed.manufacturingQueue
-            : def.manufacturingQueue,
-          facilities: mergedFacilities,
-          puPool: parsed.puPool ?? def.puPool,
-          fittedSpecs: parsed.fittedSpecs ?? def.fittedSpecs,
-          activeSeats: parsed.activeSeats ?? def.activeSeats,
-          carEngineers: parsed.carEngineers ?? def.carEngineers,
-          raceEngineers: parsed.raceEngineers ?? def.raceEngineers,
-          staffMorale: Object.fromEntries(Object.entries(parsed.staffMorale ?? {}).filter(([, v]) =>
-            typeof v === 'number' && v >= 0 && v <= 100)),
-          staffRecords: Object.fromEntries(Object.entries(parsed.staffRecords ?? {}).filter(([, r]) =>
-            r && Array.isArray(r.teams) && r.teams.every(t => typeof t === 'string')
-            && Array.isArray(r.titles) && r.titles.every(Number.isInteger)
-            && (r.salaryM == null || Number.isFinite(r.salaryM))
-            && (r.contractEndYear == null || Number.isInteger(r.contractEndYear))
-            && (r.employer == null || typeof r.employer === 'string'))),
-          pendingPoachOffers: Array.isArray(parsed.pendingPoachOffers) ? parsed.pendingPoachOffers.filter(o =>
-            o && typeof o.mailId === 'string' && typeof o.staffId === 'string' && typeof o.team === 'string'
-            && Number.isFinite(o.salaryM) && o.salaryM > 0 && Number.isFinite(o.buyoutUsd) && o.buyoutUsd > 0) : [],
-          atrState: parsed.atrState ?? def.atrState,
-          teamPoints: { ...(parsed.teamPoints ?? def.teamPoints) },
-        };
-        if (customTeam && typeof merged.teamPoints[customTeam.short] !== 'number') {
-          merged.teamPoints[customTeam.short] = 0;
+        return createDefaultCareerState();
+      }
+      const injectedV1 = localStorage.getItem(CAREER_SAVE_KEY_V1);
+      if (injectedV1 !== null) {
+        const parsed1 = JSON.parse(injectedV1) as Partial<LegacyCareerSaveV1>;
+        if (parsed1 && parsed1.version === 1) {
+          const migrated = migrateV1ToV2(parsed1);
+          syncRosterContracts(migrated);
+          localStorage.setItem(careerStorageKeyForSlot(targetSlot), JSON.stringify(migrated));
+          localStorage.removeItem(CAREER_SAVE_KEY_V1);
+          syncSlotMetaFromCareer(targetSlot, migrated);
+          return migrated;
         }
-        settleConcorde(merged);
-        syncRegenDatabase(merged.regen);
-        return merged;
+        return createDefaultCareerState();
       }
     }
-    const raw1 = localStorage.getItem(CAREER_SAVE_KEY_V1);
-    if (raw1) {
-      const parsed1 = JSON.parse(raw1) as Partial<LegacyCareerSaveV1>;
-      if (parsed1 && parsed1.version === 1) {
-        const migrated = migrateV1ToV2(parsed1);
-        localStorage.setItem(CAREER_SAVE_KEY_V2, JSON.stringify(migrated));
+
+    const slotKey = careerStorageKeyForSlot(targetSlot);
+    const rawSlot = localStorage.getItem(slotKey);
+    if (rawSlot) {
+      const parsed = JSON.parse(rawSlot) as { version?: number };
+      if (parsed && parsed.version === 2) {
+        return parseV2CareerRecord(parsed as Partial<CareerStateV2>);
+      }
+      if (parsed && parsed.version === 1) {
+        const migrated = migrateV1ToV2(parsed as Partial<LegacyCareerSaveV1>);
+        syncRosterContracts(migrated);
+        localStorage.setItem(slotKey, JSON.stringify(migrated));
+        syncSlotMetaFromCareer(targetSlot, migrated);
         return migrated;
       }
     }
@@ -3607,16 +4303,39 @@ export function loadCareerState(): CareerStateV2 {
   return createDefaultCareerState();
 }
 
-export function saveCareerState(state: CareerStateV2): void {
+// ===== Slot kosong: karier bawaan ditahan di memori sampai pemain benar-benar memulainya =====
+let holdEmptySlots = false;
+let unclaimedCareer: CareerStateV2 | null = null;
+
+/** Dipanggil `main.ts` saat boot: slot kosong tetap 0/5 sampai `claimCareerSlot()`. */
+export function holdEmptySlotSaves(on = true): void {
+  holdEmptySlots = on;
+  if (!on) unclaimedCareer = null;
+}
+
+/** Pemain masuk ke paddock dengan karier bawaan: simpan ke slot aktif. */
+export function claimCareerSlot(): void {
+  if (!unclaimedCareer) return;
+  const state = unclaimedCareer;
+  unclaimedCareer = null;
+  saveCareerState(state);
+}
+
+export function saveCareerState(state: CareerStateV2, slotId?: SaveSlotId): void {
+  syncRosterContracts(state);
+  syncCashflow(state);
   // TASK-05: sinkronkan modifier fisika Power Unit (dibaca f1Physics untuk mobil pemain).
   syncPowertrainPhysicsFromState(state);
   // TASK-08: sinkronkan modifier berat mobil (dibaca f1Physics untuk mobil pemain).
   syncCarWeightPhysicsFromState(state);
   // TASK-09: sinkronkan bonus lap-time inovasi grey-area aktif (dibaca f1Physics untuk mobil pemain).
   syncGreyAreaPhysicsFromState(state);
+  if (state === unclaimedCareer) return;
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(CAREER_SAVE_KEY_V2, JSON.stringify(state));
+    const targetSlot = slotId ?? getActiveSaveSlotId();
+    localStorage.setItem(careerStorageKeyForSlot(targetSlot), JSON.stringify(state));
+    syncSlotMetaFromCareer(targetSlot, state);
   } catch {
     // Storage unavailable — career simply won't persist.
   }
@@ -3624,9 +4343,32 @@ export function saveCareerState(state: CareerStateV2): void {
 
 let cachedCareerState: CareerStateV2 | null = null;
 
+export function invalidateCareerStateCache(): void {
+  cachedCareerState = null;
+}
+
+export function reloadCareerStateFromActiveSlot(opts?: { persistIfEmpty?: boolean }): CareerStateV2 {
+  cachedCareerState = null;
+  const reg = ensureSaveSlotsInitialized();
+  const activeSlot = reg.activeSlotId;
+  const occupied = Boolean(reg.slots[activeSlot]?.occupied);
+  const loaded = loadCareerState(activeSlot);
+  cachedCareerState = loaded;
+  unclaimedCareer = holdEmptySlots && !occupied && opts?.persistIfEmpty !== true ? loaded : null;
+  syncRegenDatabase(loaded.regen);
+  syncPowertrainPhysicsFromState(loaded);
+  syncCarWeightPhysicsFromState(loaded);
+  syncGreyAreaPhysicsFromState(loaded);
+  if (occupied || opts?.persistIfEmpty === true) {
+    saveCareerState(loaded, activeSlot);
+  }
+  return loaded;
+}
+
 export function getCareerState(): CareerStateV2 {
   if (!cachedCareerState) {
     cachedCareerState = loadCareerState();
+    unclaimedCareer = holdEmptySlots && !getActiveSaveSlotMeta().occupied ? cachedCareerState : null;
     saveCareerState(cachedCareerState);
   }
   return cachedCareerState;
@@ -3638,36 +4380,34 @@ export function setCareerState(state: CareerStateV2): void {
   saveCareerState(state);
 }
 
-export function resetCareerState(teamShort: TeamShort = 'APX', trcChoice?: TrcChoice | null): CareerStateV2 {
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.removeItem(CAREER_SAVE_KEY_V2);
-      localStorage.removeItem(CAREER_SAVE_KEY_V1);
-    }
-  } catch {
-    // ignore storage errors
-  }
-  cachedCareerState = createCareerStateForTeam(teamShort, undefined, trcChoice);
-  saveCareerState(cachedCareerState);
+export function resetCareerState(
+  teamShort: TeamShort = DEFAULT_PLAYER_TEAM_SHORT,
+  trcChoice?: TrcChoice | null,
+  slotId?: SaveSlotId,
+  puChoice?: PowertrainChoice | null,
+): CareerStateV2 {
+  const targetSlot = slotId ?? getActiveSaveSlotId();
+  if (slotId) setActiveSaveSlotId(slotId);
+  removeSlotIsolatedData(targetSlot);
+  cachedCareerState = createCareerStateForTeam(teamShort, undefined, trcChoice, puChoice);
+  saveCareerState(cachedCareerState, targetSlot);
   return cachedCareerState;
 }
 
-/** Mode B (TASK-03): hapus save lama lalu mulai karir baru sebagai Tim ke-12. */
+/** Mode B (TASK-03): hapus save lama di slot aktif lalu mulai karir baru sebagai Tim ke-12. */
 export function resetCareerStateForCustomTeam(
   input: CustomTeamInput,
   presetId: CustomTeamPresetId = 'UNDERDOG',
   trcChoice?: TrcChoice | null,
+  slotId?: SaveSlotId,
+  puChoice?: PowertrainChoice | null,
+  initialRoster?: CustomTeamRosterOverride | null,
 ): CareerStateV2 {
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.removeItem(CAREER_SAVE_KEY_V2);
-      localStorage.removeItem(CAREER_SAVE_KEY_V1);
-    }
-  } catch {
-    // ignore storage errors
-  }
-  cachedCareerState = createCareerStateForCustomTeam(input, presetId, undefined, trcChoice);
-  saveCareerState(cachedCareerState);
+  const targetSlot = slotId ?? getActiveSaveSlotId();
+  if (slotId) setActiveSaveSlotId(slotId);
+  removeSlotIsolatedData(targetSlot);
+  cachedCareerState = createCareerStateForCustomTeam(input, presetId, undefined, trcChoice, puChoice, initialRoster);
+  saveCareerState(cachedCareerState, targetSlot);
   return cachedCareerState;
 }
 // ===== Inbox, Expenditure & Cost Cap =====
@@ -3771,6 +4511,41 @@ export function getCostCapStatus(state: CareerStateV2): {
   };
 }
 
+// Reconcile direct credits (sponsors, prizes, merchandise) before debiting any expense.
+export function syncCashflow(state: CareerStateV2): CashflowMonth {
+  const history = state.cashflowHistory;
+  const month = state.currentDateIso.slice(0, 7);
+  let row = history[history.length - 1];
+  if (!row || row.month !== month) {
+    row = { month, balanceUsd: row?.balanceUsd ?? state.balanceUsd, incomeUsd: 0, expenseUsd: 0, payrollUsd: 0, freightUsd: 0 };
+    history.push(row);
+    if (history.length > 12) history.shift();
+  }
+  const delta = state.balanceUsd - row.balanceUsd;
+  if (delta > 0) row.incomeUsd += delta;
+  if (delta < 0) row.expenseUsd -= delta;
+  row.balanceUsd = state.balanceUsd;
+  return row;
+}
+
+export function wearFacility(state: CareerStateV2, id: FacilityId, amount: 2 | 3 | 4 | 5) {
+  const facility = state.facilities[id];
+  if (facility?.lvl > 0) facility.cond = Math.max(0, facility.cond - amount);
+}
+
+export function chargeRaceFreight(state: CareerStateV2): number {
+  const key = `${state.seasonYear}-R${state.currentRound}`;
+  if (state.lastFreightKey === key) return 0;
+  // The European road leg of the calendar runs from Monaco through Madrid.
+  const amount = state.currentRound >= 8 && state.currentRound <= 16 ? 350_000 : 750_000;
+  recordExpenditure(state, amount, 'OPERATIONS', true);
+  state.lastFreightKey = key;
+  syncCashflow(state).freightUsd += amount;
+  // V4-15: batas jawaban ultimatum pembalap = kedatangan di akhir pekan GP pertama setelah surat dikirim.
+  expireExitUltimatums(state);
+  return amount;
+}
+
 export function recordExpenditure(
   state: CareerStateV2,
   amountUsd: number,
@@ -3779,7 +4554,9 @@ export function recordExpenditure(
 ): void {
   void category;
   const amt = Math.max(0, amountUsd);
+  syncCashflow(state);
   state.balanceUsd -= amt;
+  syncCashflow(state);
   if (countsTowardCostCap) {
     state.costCapSpentM = Number((state.costCapSpentM + amt / 1_000_000).toFixed(3));
   } else {
@@ -3842,6 +4619,8 @@ export function transferPlayerTeam(state: CareerStateV2, teamShort: string): boo
     [affinityKey(team.driverIds[1], team.raceEngineerIds.car2EngineerId)]: team.driverEngineerAffinityPct[1],
   };
   state.boardConfidence = Math.max(35, team.boardConfidence);
+  state.contracts = {};
+  syncRosterContracts(state);
   state.teamReputation = team.reputation;
   if (!Array.isArray(state.reputationHistory)) state.reputationHistory = [];
   state.reputationHistory.push({ dateIso: state.currentDateIso, reputation: team.reputation });
@@ -3998,9 +4777,30 @@ export function affinityKey(driverDbId: string, engineerId: string): string {
 }
 
 export function getDriverProgress(state: CareerStateV2, driverDbId: string): DriverProgressEntry {
-  const prog = state.driverProgression[driverDbId];
-  if (prog) return prog;
+  if (!state.driverProgression || typeof state.driverProgression !== 'object' || Array.isArray(state.driverProgression)) {
+    state.driverProgression = {};
+  }
   const db = DRIVERS_DATABASE.find((d) => d.id === driverDbId);
+  const num = (value: unknown, fallback: number): number =>
+    typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  const raw = state.driverProgression[driverDbId];
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const prog = raw as DriverProgressEntry;
+    prog.ovr = num(prog.ovr, db?.ovr ?? 60);
+    prog.pace = num(prog.pace, db?.pace ?? 60);
+    prog.racecraft = num(prog.racecraft, db?.racecraft ?? 60);
+    prog.smoothness = num(prog.smoothness, db?.smoothness ?? 60);
+    prog.superLicencePts = num(prog.superLicencePts, db?.superLicencePts ?? 0);
+    prog.age = num(prog.age, db?.age ?? 18);
+    prog.feederPts = num(prog.feederPts, 0);
+    const mutable = prog as unknown as Record<string, unknown>;
+    for (const key of ['wetSkill', 'consistency', 'adaptability', 'seasonMorale', 'f2BottomStreak', 'loanStarts', 'potential', 'raceXp']) {
+      if (key in mutable && !(typeof mutable[key] === 'number' && Number.isFinite(mutable[key] as number))) {
+        delete mutable[key];
+      }
+    }
+    return prog;
+  }
   const fallback: DriverProgressEntry = {
     ovr: db?.ovr ?? 60,
     pace: db?.pace ?? 60,
@@ -4014,8 +4814,94 @@ export function getDriverProgress(state: CareerStateV2, driverDbId: string): Dri
   return fallback;
 }
 
+function normalizeRaceDiscipline(raw: Partial<CareerStateV2>) {
+  const penaltyPoints: CareerStateV2['penaltyPoints'] = {};
+  for (const [id, rows] of Object.entries(raw.penaltyPoints ?? {})) {
+    if (!Array.isArray(rows)) continue;
+    penaltyPoints[id] = rows.filter(p => p && Number.isFinite(Date.parse(p.dateIso)) &&
+      [1,2,3].includes(p.pts) && typeof p.reason === 'string');
+  }
+  const absent = raw.unavailableDriver;
+  return {
+    penaltyPoints,
+    activeRaceBan: Object.fromEntries(Object.entries(raw.activeRaceBan ?? {}).filter(([, n]) => n === 1)),
+    servingRaceBans: Array.isArray(raw.servingRaceBans)
+      ? raw.servingRaceBans.filter(id => typeof id === 'string' && raw.activeRaceBan?.[id] === 1) : [],
+    unavailableDriver: absent && absent.round === raw.currentRound && (absent.seat === 0 || absent.seat === 1)
+      && typeof absent.reason === 'string' ? absent : null,
+    raceReplacements: Object.fromEntries(Object.entries(raw.raceReplacements ?? {}).filter(([, sub]) =>
+      sub && typeof sub.driverId === 'string' && typeof sub.reason === 'string'
+      && (sub.seat === undefined || sub.seat === 0 || sub.seat === 1))),
+  };
+}
+
+export function penaltyPointTotal(state: CareerStateV2, id: string) {
+  return (state.penaltyPoints[id] ?? []).reduce((sum, p) => sum + p.pts, 0);
+}
+
+export function addLicencePenalty(state: CareerStateV2, id: string, pts: 1 | 2 | 3, reason: string) {
+  if (!id || state.activeRaceBan[id]) return;
+  (state.penaltyPoints[id] ??= []).push({ dateIso: state.currentDateIso, pts, reason });
+  const total = penaltyPointTotal(state, id);
+  if (total >= 12) state.activeRaceBan[id] = 1;
+  const name = DRIVERS_DATABASE.find(d => d.id === id)?.fullName ?? id;
+  if (total >= 12 || Object.values(state.activeSeats).includes(id)) {
+    addInboxEmail(state, { from: 'FIA', role: 'Stewards', tag: 'FIA',
+      subject: `${name} · ${total}/12${total >= 12 ? ' · BAN 1 GP' : ''}`,
+      body: `${reason} · +${pts} poin penalti · ${state.currentDateIso}` });
+  }
+}
+
+export function raceDriverForSeat(state: CareerStateV2, seat: 0 | 1) {
+  const id = seat === 0 ? state.activeSeats.car1DriverId : state.activeSeats.car2DriverId;
+  return state.raceReplacements[id]?.driverId ?? id;
+}
+
+function prepareRaceReplacements(state: CareerStateV2) {
+  // A reserve can also earn a ban while deputising. Snapshot only bans due this GP.
+  state.servingRaceBans = Object.keys(state.activeRaceBan);
+  const { car1DriverId, car2DriverId, reserveDriverId } = state.activeSeats;
+  const seats = [car1DriverId, car2DriverId];
+  const seed = `absence:${state.playerTeamId}:${state.seasonYear}:${state.currentRound}`;
+  const illness = regSeededUnit(seed) < .015 ? Math.floor(regSeededUnit(seed + ':seat') * 2) : -1;
+  const eligible = (id: string) => {
+    const p = state.driverProgression[id];
+    return p && p.age >= 18 && p.superLicencePts >= 40 && !state.activeRaceBan[id] &&
+      !state.regen?.retired[id] && !seats.includes(id) && !state.driverLoans.some(l => l.driverId === id) &&
+      !Object.values(state.raceReplacements).some(r => r.driverId === id);
+  };
+  function replace(id: string, seat?: 0 | 1) {
+    const ban = !!state.activeRaceBan[id];
+    if (!ban && seat !== illness) return;
+    const reserve = seat !== undefined && reserveDriverId && eligible(reserveDriverId) ? reserveDriverId : null;
+    const replacement = reserve ?? DRIVERS_DATABASE.filter(d => d.tier !== 'F1' && d.id !== reserveDriverId && eligible(d.id))
+      .sort((a,b) => Number(b.tier === 'F1_RESERVE') - Number(a.tier === 'F1_RESERVE') ||
+        state.driverProgression[b.id].ovr - state.driverProgression[a.id].ovr)[0]?.id;
+    if (!replacement) return;
+    const reason = ban ? 'Ban FIA' : regSeededUnit(seed + ':medical') < .5 ? 'Sakit' : 'Cedera ringan';
+    state.raceReplacements[id] = { driverId: replacement, reason, seat };
+    if (seat === undefined) return;
+    state.unavailableDriver ??= { seat, round: state.currentRound, reason };
+    if (!reserve) recordExpenditure(state, 400_000, 'DRIVER_SALARY', false);
+    else state.fp1RookieDriverIdx = null;
+    addInboxEmail(state, { from: 'Race Operations', role: 'Sporting Director', tag: 'RACE',
+      subject: `R${state.currentRound} · Car #${seat + 1} · ${reason}`,
+      body: `${DRIVERS_DATABASE.find(d => d.id === replacement)?.fullName ?? replacement} · ${reserve ? 'Reserve' : 'Darurat · $400k'} · 1 GP` });
+  }
+  replace(car1DriverId, 0);
+  replace(car2DriverId, 1);
+  for (const id of Object.keys(state.activeRaceBan)) {
+    if (!seats.includes(id) && DRIVERS_DATABASE.some(d => d.id === id && d.tier === 'F1')) replace(id);
+  }
+}
+
 export function recordCareerGP(state: CareerStateV2, results: CommercialResult[]) {
+  // A direct simulation may skip the calendar's race-weekend arrival.
+  chargeRaceFreight(state);
+  wearFacility(state, 'pitCrew', 4);
+  wearFacility(state, 'hospitality', 2);
   settleCommercialGP(state, results);
+  syncCashflow(state);
   const grid = state.commercial?.lastGP?.grid;
   const raced = new Set<string>();
   function reward(id: string | undefined, result: CommercialResult) {
@@ -4027,6 +4913,7 @@ export function recordCareerGP(state: CareerStateV2, results: CommercialResult[]
   const records = state.allTimeRecords;
   for (const d of results) {
     const id = d.dbId ?? (d.id != null ? grid?.[d.id] : undefined);
+    if (id && d.dsq && !raced.has(id)) addLicencePenalty(state, id, 3, 'DSQ');
     reward(id, d);
     if (!d.isPlayer || d.dsq) continue;
     if (d.gridPosition === 1) records.poles++;
@@ -4089,12 +4976,116 @@ function launchNextSeasonCar(state: CareerStateV2) {
   state.nextSeasonResearchPts = carry;
 }
 
+function checkRookieDuty(state: CareerStateV2, closing: boolean) {
+  const [car1, car2] = state.rookieFp1Counts.map(n => Math.max(0, 2 - n));
+  const missing = car1 + car2;
+  if (!missing) return;
+  const fine = missing * 350_000;
+  if (closing) {
+    recordExpenditure(state, fine, 'OPERATIONS', false);
+    adjustBoardConfidence(state, -4 * missing);
+  }
+  addInboxEmail(state, {
+    from: 'FIA', role: 'Race Operations', tag: 'FIA',
+    subject: `Rookie FP1 · ${closing ? 'Denda' : 'Pengingat R' + state.currentRound} · ${missing} sesi`,
+    body: `Car #1 kurang ${car1} · Car #2 kurang ${car2} · ${closing ? 'Denda' : 'Risiko'} $${fine / 1000}k · Board −${4 * missing}`,
+  });
+}
+
+export function syncRosterContracts(state: CareerStateV2) {
+  const year = state.seasonYear;
+  const roster = new Set<string>();
+  for (const [slot, id] of Object.entries(state.activeSeats)) {
+    if (!id) continue;
+    const db = DRIVERS_DATABASE.find(d => d.id === id);
+    if (!db) continue;
+    roster.add(id);
+    const role = slot === 'reserveDriverId' ? 'RESERVE' : 'MAIN';
+    state.contracts[id] ??= { role, salaryM: db.salaryM, endYear: Math.max(year, db.contractEndYear) };
+    state.contracts[id].role = role;
+  }
+  const staff = { ...state.carEngineers, ...state.raceEngineers, POWERTRAIN: state.powertrainProgram.headOfPowertrainId };
+  for (const [role, id] of Object.entries(staff)) {
+    if (!id) continue;
+    const db = getCarEngineerById(id) ?? RACE_ENGINEERS_DATABASE.find(e => e.id === id)
+      ?? POWERTRAIN_HEADS_DATABASE.find(e => e.id === id);
+    if (!db) continue;
+    roster.add(id);
+    const record = state.staffRecords[id] ??= { teams: [], titles: [] };
+    const contract = state.contracts[id] ??= { role, salaryM: record.salaryM ?? db.salaryM,
+      endYear: record.contractEndYear ?? year + regHashStr(id) % 3 };
+    contract.role = role;
+    record.contractEndYear = contract.endYear;
+    record.salaryM = contract.salaryM;
+  }
+  for (const id of Object.keys(state.contracts)) if (!roster.has(id)) delete state.contracts[id];
+}
+
+function expireRosterContracts(state: CareerStateV2) {
+  const outgoing = new Set(Object.keys(state.contracts).filter(id => state.contracts[id].endYear < state.seasonYear));
+  if (!outgoing.size) return;
+  const seats = state.activeSeats;
+  const free = (id: string) => !outgoing.has(id) && !state.regen?.retired[id] && !state.contracts[id]
+    && !state.driverLoans.some(l => l.driverId === id) && !state.gardeningLeaveQueue.some(q => q.engineerId === id);
+  const ready = (id: string) => !state.activeRaceBan[id] && state.driverProgression[id]?.age >= 18
+    && state.driverProgression[id]?.superLicencePts >= 40;
+  if (seats.reserveDriverId && outgoing.has(seats.reserveDriverId)) seats.reserveDriverId = null;
+  const candidates = DRIVERS_DATABASE.filter(d => free(d.id) && d.tier !== 'F1' && ready(d.id))
+    .sort((a,b) => Number(!!a.currentTeamShort) - Number(!!b.currentTeamShort) || b.ovr - a.ovr);
+  for (const slot of ['car1DriverId','car2DriverId'] as const) {
+    if (!outgoing.has(seats[slot])) continue;
+    const reserve = seats.reserveDriverId;
+    const replacement = reserve && ready(reserve) ? reserve : candidates.shift()?.id;
+    if (!replacement) {
+      state.contracts[seats[slot]].endYear = state.seasonYear;
+      outgoing.delete(seats[slot]);
+      continue;
+    }
+    if (replacement === reserve) seats.reserveDriverId = null;
+    seats[slot] = replacement;
+    state.academyDriverIds = state.academyDriverIds.filter(id => id !== replacement);
+  }
+  if (!seats.reserveDriverId) seats.reserveDriverId = candidates.shift()?.id ?? null;
+  const available = (e: {id:string; currentTeamShort:string|null}) => free(e.id) && !e.currentTeamShort;
+  for (const role of Object.keys(state.carEngineers) as CarEngineerRole[]) {
+    if (outgoing.has(state.carEngineers[role])) {
+      state.carEngineers[role] = CAR_ENGINEERS_DATABASE.find(e => e.role === role && available(e))?.id ?? '';
+    }
+  }
+  for (const slot of ['car1EngineerId','car2EngineerId'] as const) {
+    if (outgoing.has(state.raceEngineers[slot])) {
+      state.raceEngineers[slot] = RACE_ENGINEERS_DATABASE.find(e => available(e) &&
+        !Object.values(state.raceEngineers).includes(e.id))?.id ?? '';
+    }
+  }
+  const pt = state.powertrainProgram;
+  if (pt.headOfPowertrainId && outgoing.has(pt.headOfPowertrainId))
+    pt.headOfPowertrainId = POWERTRAIN_HEADS_DATABASE.find(available)?.id ?? null;
+  for (const id of outgoing) {
+    const record = state.staffRecords[id];
+    if (record) { delete record.employer; delete record.contractEndYear; }
+    delete state.contracts[id];
+  }
+  syncRosterContracts(state);
+  addInboxEmail(state, { from: 'HR', role: 'Contract Desk', tag: 'CONTRACT',
+    subject: 'Kontrak berakhir · ' + outgoing.size, body: [...outgoing].map(id => id.replace(/_/g, ' ')).join(' · ') });
+}
+
 export function advanceCareerRound(state: CareerStateV2, champions?: { wdc: string; wcc: string | (() => string) },
   displayName: (d: typeof DRIVERS_DATABASE[number]) => string = d => d.fullName): void {
   simulateFeederRound(state);
+  syncRosterContracts(state);
+  for (const id of state.servingRaceBans) {
+    delete state.activeRaceBan[id];
+    state.penaltyPoints[id] = [];
+  }
+  state.raceReplacements = {};
+  state.unavailableDriver = null;
   if (state.currentRound >= 24) {
     const season = state.seasonYear;
+    checkRookieDuty(state, true);
     closeFinancialSeason(state);
+    const finalRank = getConstructorRank(state);
     const wcc = typeof champions?.wcc === 'function' ? champions.wcc() :
       state.capSanction?.reductionPct === 25 ? undefined : champions?.wcc;
     const drivers = DRIVERS_DATABASE.map(d => ({
@@ -4129,23 +5120,37 @@ export function advanceCareerRound(state: CareerStateV2, champions?: { wdc: stri
       if (won && !record.titles.includes(season)) record.titles.push(season);
       state.staffMorale[id] = clampNum((state.staffMorale[id] ?? 70) + (won ? 10 : -2), 0, 100);
     }
+    // V3-13: snapshot FIA Prize Giving Gala while championship book still holds the closing season.
+    capturePaddockGala(state, season);
     state.currentRound = 1;
     state.seasonYear += 1;
+    state.puPool = { car1: createDefaultPuPool('car1'), car2: createDefaultPuPool('car2') };
+    state.rookieFp1Counts = [0, 0];
+    state.fp1RookieProcessedRound = 0;
+    state.fp1RookieDriverIdx = null;
+    state.pendingGridPenalty = { car1: 0, car2: 0 };
+    state.pendingPitLaneStart = { car1: false, car2: false };
     // V3 Fase 1: arsipkan statistik musim ke Career Timeline tiap pembalap & reset klasemen musim baru.
     archiveSeasonInChampionshipBook(book, season, state.seasonYear);
     // TASK-23: aturan hasil Team Principals Vote resmi berlaku musim baru (sebelum poin riset dipotong 50%).
     applyPassedRegulationsAtRollover(state, season);
     settleConcorde(state);
     launchNextSeasonCar(state);
+    // V3-13: new-season paddock slate + pending Next-Year Car Launch Concept (after research carry).
+    beginPaddockSeason(state, state.seasonYear);
     // TASK-04: transisi paket TRC (Customer TRC ↔ Full Works) hanya berlaku di awal musim.
     applyTrcSeasonRollover(state);
     // TASK-05: transisi program PU, kontrak sewa, pendapatan tim Customer, reset jam dyno.
     applyPowertrainSeasonRollover(state);
     applyRegenRollover(state);
+    expireRosterContracts(state);
+    syncRosterContracts(state);
+    expireSponsorDeals(state);
     state.feederBook = createFeederBook(state.seasonYear);
     // TASK-22: rollover AI Team Principal — Concorde internal, sanksi Cost Cap, riset carry-over, silly season.
     // Dipanggil sebelum `teamPoints` direset agar klasemen akhir musim masih bisa dibaca.
     rolloverAiTeamPrincipals(state, season);
+    raiseExitUltimatums(state, season, finalRank);
     for (const { id, name, ovr, series } of drivers) {
       if (state.regen?.retired[id] === state.seasonYear && (series === 'F1' || ovr >= 85)) {
         state.hallOfFameRetirees.push({ id, name, season, ovr });
@@ -4164,11 +5169,20 @@ export function advanceCareerRound(state: CareerStateV2, champions?: { wdc: stri
     for (const team of Object.keys(state.teamPoints)) state.teamPoints[team] = 0;
   } else {
     state.currentRound += 1;
+    if (state.currentRound === 12) {
+      const due = Object.keys(state.contracts).filter(id => state.contracts[id].endYear <= state.seasonYear);
+      if (due.length) addInboxEmail(state, { from: 'HR', role: 'Contract Desk', tag: 'CONTRACT',
+        subject: `EXPIRING · ${due.length} kontrak · ${state.seasonYear}`,
+        body: due.map(id => id.replace(/_/g, ' ')).join(' · ') + ' — Renew Contract di Drivers / Staff.' });
+    }
+    runAiMidSeasonSwaps(state);
+    if (state.currentRound >= 18) checkRookieDuty(state, false);
     // TASK-05: FIA ADUO dievaluasi paruh musim (ronde 12) — bonus dyno hours untuk PU tertinggal >3%.
     if (state.currentRound === 12) evaluatePowertrainAduo(state);
   }
   state.raceCompletedThisRound = false;
   state.sprintCompletedThisRound = false;
+  prepareRaceReplacements(state);
   // TASK-08: cat baru tiap ronde — Bare Carbon bisa dipakai lagi (trust sponsor tetap −2 per pemakaian).
   if (state.weightProgram) {
     state.weightProgram = normalizeWeightProgram(state.weightProgram);
@@ -4177,6 +5191,8 @@ export function advanceCareerRound(state: CareerStateV2, champions?: { wdc: stri
   // TASK-09: program grey-area tetap lintas ronde (Heat & inovasi aktif tidak di-reset di sini;
   // rollover musim & deteksi staf dijalankan `ensureGreyAreaState` di greyAreaInnovation.ts).
   state.greyAreaProgram = normalizeGreyAreaProgram(state.greyAreaProgram);
+  // V3-13: 1–2 dilema paddock kontekstual tiap ~3 GP (plus safety net launch untuk save lama).
+  ensurePaddockEvents(state);
 }
 
 

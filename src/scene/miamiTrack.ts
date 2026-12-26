@@ -9,8 +9,10 @@ import type { BahrainTrack, BroadcastCam } from './bahrainTrack';
 import {
   DEFAULT_GARAGE_TEAMS,
   DEFAULT_TEAM_COLORS,
+  GARAGE_BAY_SPAN_M,
   buildDatePalmCanopyGeometry,
   buildRibbonGeometry,
+  buildTeamGarageBays,
   buildWobbleDiscGeometry,
   createGrandstand,
   createTrackClearanceHelper,
@@ -23,7 +25,6 @@ import {
   makeGroundTexture,
   makeKerbTexture,
   makeRunoffTexture,
-  makeTeamSignTexture,
   sampleTrackFrame,
   validateIndexedGeometries,
 } from './trackShared';
@@ -129,7 +130,6 @@ export function createMiamiTrack(): BahrainTrack {
   const miamiPinkMat = new THREE.MeshLambertMaterial({ color: 0xff4d94 });
   const miamiOrangeMat = new THREE.MeshLambertMaterial({ color: 0xfc4c02 });
   const stadiumTealMat = new THREE.MeshLambertMaterial({ color: 0x008e97 });
-  const garageDarkMat = new THREE.MeshLambertMaterial({ color: 0x111827 });
   const woodMat = new THREE.MeshLambertMaterial({ color: 0xa47551 });
   const crowdMat = new THREE.MeshLambertMaterial({
     map: makeCrowdTexture(['#00b4d8', '#ff4d94', '#f8fafc', '#fc4c02', '#008e97', '#fbbf24', '#38bdf8']),
@@ -243,7 +243,7 @@ export function createMiamiTrack(): BahrainTrack {
     new THREE.MeshBasicMaterial({ map: makeCheckeredLineTexture() }),
   );
   sfLine.rotation.x = -Math.PI / 2;
-  sfLine.rotation.z = -Math.atan2(sfFrame.tan.x, sfFrame.tan.z);
+  sfLine.rotation.z = Math.atan2(sfFrame.tan.x, sfFrame.tan.z);
   sfLine.position.set(sfFrame.pos.x, sfFrame.pos.y + 0.09, sfFrame.pos.z);
   group.add(sfLine);
 
@@ -255,7 +255,7 @@ export function createMiamiTrack(): BahrainTrack {
     const lat = slot % 2 === 0 ? -2.6 : 2.6;
     const mark = new THREE.Mesh(gridBoxGeo, lineMat);
     mark.rotation.x = -Math.PI / 2;
-    mark.rotation.z = -Math.atan2(gf.tan.x, gf.tan.z);
+    mark.rotation.z = Math.atan2(gf.tan.x, gf.tan.z);
     mark.position.set(gf.pos.x + gf.right.x * lat, gf.pos.y + 0.09, gf.pos.z + gf.right.z * lat);
     group.add(mark);
   }
@@ -295,7 +295,6 @@ export function createMiamiTrack(): BahrainTrack {
   const garageBoxSpanStart = 0.025;
   const garageBoxSpanEnd = 0.071;
   const teamBoxes: Record<string, number> = {};
-  const garageWidth = 11;
   const pitMidT = (garageBoxSpanStart + garageBoxSpanEnd) * 0.5;
   const pitMidFrame = sampleTrackFrame(curve, pitMidT);
   const pitYaw = Math.atan2(pitMidFrame.tan.x, pitMidFrame.tan.z);
@@ -309,9 +308,21 @@ export function createMiamiTrack(): BahrainTrack {
   pbPlinth.position.set(0, -pbDrop * 0.5 + 0.1, 0);
   pitBuilding.add(pbPlinth);
 
-  const pbCore = new THREE.Mesh(new THREE.BoxGeometry(pbDepth, 12.2, pbLen), concreteMat);
-  pbCore.position.set(0, 6.1, 0);
-  pitBuilding.add(pbCore);
+  // Ground floor set back behind real V4-02 recessed garage bays; upper floors stay full depth.
+  const BAY_FACADE_X = pbDepth * 0.5; // 11.0 local => lat +23.0 m
+  const BAY_DEPTH = 7.5;
+  const BAY_HEIGHT = 4.05;
+  const WALL_HEIGHT = 6.2;
+  const GARAGE_FACADE_LAT = PIT_OUTER_LAT + 2.4; // 23.0 m
+  const lowerBackFrontX = BAY_FACADE_X - BAY_DEPTH - 0.15;
+  const pbLower = new THREE.Mesh(
+    new THREE.BoxGeometry(lowerBackFrontX + BAY_FACADE_X, WALL_HEIGHT, pbLen),
+    concreteMat,
+  );
+  pbLower.position.set((lowerBackFrontX - BAY_FACADE_X) * 0.5, WALL_HEIGHT * 0.5, 0);
+  const pbUpper = new THREE.Mesh(new THREE.BoxGeometry(pbDepth, 12.2 - WALL_HEIGHT, pbLen), concreteMat);
+  pbUpper.position.set(0, WALL_HEIGHT + (12.2 - WALL_HEIGHT) * 0.5, 0);
+  pitBuilding.add(pbLower, pbUpper);
 
   // Iconic white louvered Paddock Club canopy roof visible on sat-sf-raw.jpg
   const pbRoof = new THREE.Mesh(new THREE.BoxGeometry(pbDepth + 2.0, 0.9, pbLen + 3), roofWhiteMat);
@@ -323,12 +334,6 @@ export function createMiamiTrack(): BahrainTrack {
   pbGlass.position.set(pbDepth * 0.5 + 0.1, 8.2, 0);
   pitBuilding.add(pbGlass);
 
-  for (let g = 0; g < DEFAULT_GARAGE_TEAMS.length; g++) {
-    const gz = -pbLen * 0.42 + (pbLen * 0.84 * g) / (DEFAULT_GARAGE_TEAMS.length - 1);
-    const door = new THREE.Mesh(new THREE.BoxGeometry(0.55, 3.4, 9.6), garageDarkMat);
-    door.position.set(pbDepth * 0.5 + 0.08, 1.7, gz);
-    pitBuilding.add(door);
-  }
   const pbAquaStripe = new THREE.Mesh(new THREE.BoxGeometry(pbDepth + 0.8, 0.85, pbLen + 0.8), miamiAquaMat);
   pbAquaStripe.position.set(0, 11.4, 0);
   pitBuilding.add(pbAquaStripe);
@@ -355,24 +360,31 @@ export function createMiamiTrack(): BahrainTrack {
   pitBuilding.rotation.y = pitYaw;
   group.add(pitBuilding);
 
-  // 11 Team Garage Signs facing the pit lane
+  // 11 team pit boxes + shared V4-02 garage bay row (recessed interiors, gantry, tyre racks, telemetry)
+  const bayZ: number[] = [];
   DEFAULT_GARAGE_TEAMS.forEach((team, idx) => {
     const frac = idx / (DEFAULT_GARAGE_TEAMS.length - 1);
     const tBox = garageBoxSpanStart + frac * (garageBoxSpanEnd - garageBoxSpanStart);
     teamBoxes[team.code] = tBox;
-    const bf = sampleTrackFrame(curve, tBox);
-    const sign = new THREE.Mesh(
-      new THREE.PlaneGeometry(garageWidth, 2.3),
-      new THREE.MeshBasicMaterial({ map: makeTeamSignTexture(team.code, team.fullName, team.color) }),
-    );
-    sign.position.set(
-      bf.pos.x + bf.right.x * (PIT_OUTER_LAT + 0.55),
-      bf.pos.y + 4.5,
-      bf.pos.z + bf.right.z * (PIT_OUTER_LAT + 0.55),
-    );
-    sign.rotation.y = Math.atan2(-bf.right.x, -bf.right.z);
-    group.add(sign);
+    bayZ.push((tBox - pitMidT) * length);
   });
+  const garageRow = buildTeamGarageBays({
+    teams: DEFAULT_GARAGE_TEAMS,
+    bayZ,
+    bayWidth: 15.0,
+    bayDepth: BAY_DEPTH,
+    bayHeight: BAY_HEIGHT,
+    wallHeight: WALL_HEIGHT,
+    rowMinZ: -pbLen * 0.5,
+    rowMaxZ: pbLen * 0.5,
+    boxLaneDistance: GARAGE_FACADE_LAT - 17.8,
+    stallSpanM: GARAGE_BAY_SPAN_M,
+    nameplateWidth: 15.2,
+    facadeColor: 0xd8dee6,
+    namePrefix: 'miami_pit',
+  });
+  garageRow.position.x = BAY_FACADE_X;
+  pitBuilding.add(garageRow);
 
   // ---- Start/Finish Gantry & 5 Red Start Lights (spans BOTH track & pit lane so legs sit 100% outside!)
   const gantry = new THREE.Group();
@@ -978,6 +990,16 @@ export function createMiamiTrack(): BahrainTrack {
       exitT: PIT_LANE_END_T,
       fastLaneOffset: 12.2,
       boxLaneOffset: 17.8,
+      speedLimitStartT: 0.99533,
+      speedLimitEndT: 0.07847,
+      garageBayOffset: GARAGE_FACADE_LAT + 0.8,
+      garageBaySpanM: GARAGE_BAY_SPAN_M,
+      laneStartT: PIT_LANE_START_T,
+      laneEndT: PIT_LANE_END_T,
+      pitInnerLat: PIT_INNER_LAT,
+      pitOuterLat: PIT_OUTER_LAT,
+      pitEdgeLeftAt: () => PIT_INNER_LAT - 0.6,
+      pitEdgeRightAt: () => PIT_OUTER_LAT + 0.6,
       teamBoxes,
       teamColors: { ...DEFAULT_TEAM_COLORS },
     },

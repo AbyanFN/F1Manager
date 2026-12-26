@@ -1,4 +1,5 @@
 import { portrait } from './ui/landscape';
+import { wearReferenceScale } from './sim/f1Physics';
 import { initStartGate } from './ui/startGate';
 import './style.css';
 import { createRaceScene, type CarSimInput } from './scene/raceScene';
@@ -6,17 +7,39 @@ import {
   CIRCUITS,
   CIRCUIT_LIST,
   getCircuitIdForRound,
+  getCircuitForRound,
   isCircuitId,
   type CircuitDefinition,
+  getPitLossSec,
   type CircuitId,
 } from './scene/circuitTracks';
-import { ACTIVE_REGULATIONS, computeRaceLaps } from './config/regulations';
+import { ACTIVE_REGULATIONS, computeRaceLaps, computeSprintFuelKg, computeSprintLaps } from './config/regulations';
 import { createRaceRules } from './sim/raceRules';
 import { createRaceDirector } from './sim/raceDirector';
-import { createF1Physics } from './sim/f1Physics';
-import { createWeatherSystem, getCircuitSurface } from './sim/weather';
-import { chooseRedFlagTyre, evaluateTeamStrategy, getTeamPlanSummary } from './sim/teamStrategy';
-import { createF1Audio } from './audio/f1Audio';
+import { createF1Physics, getTyreThermalZone } from './sim/f1Physics';
+import { createWeatherSystem, getCircuitSurface, INTER_CROSSOVER_MM, type WeatherSnapshot } from './sim/weather';
+import { predictWaterDepthMm } from './sim/weatherStrategy';
+import {
+  applyPlayerPlan,
+  chooseRedFlagTyre,
+  estimatePitLossSec,
+  estimateRejoin,
+  evaluateTeamStrategy,
+  getNextPlannedStop,
+  getPlanStatus,
+  getTeamPlanSummary,
+  pickStrategyCallout,
+  stopFulfilsPlan,
+  type PlannedStop,
+  type RejoinEstimate,
+  type StrategyCallout,
+  type StrategyContext,
+} from './sim/teamStrategy';
+import { createAiRacePlan, findAiRaceEngineer, type AiRacePlan } from './sim/aiRacePlan';
+import { nameOverrideKey, resolveDisplayName } from './config/namingMode';
+import { bindAiRaceLaps } from './sim/driverAI';
+import { aiPowerUnit, applyAiPuGridDrops } from './sim/aiTeamPrincipal';
+import { createF1Audio, DEFAULT_AUDIO_MIXER, type AudioMixerSettings } from './audio/f1Audio';
 import { createRadioVoice } from './audio/hudRadioVoice';
 import { createGameMenu } from './ui/gameMenu';
 import { createHubRaceAlerts, type HubAlert } from './ui/hubRaceAlerts';
@@ -33,25 +56,54 @@ import {
   createWeekendTyreAllocation,
   getDriverInventory,
   getPostPracticeSlickTarget,
+  getRequiredCompoundForSession,
   getReturnDraft,
   getReturnRule,
   getReturnableSets,
   getReturnRecords,
   getSelectedSet,
+  getSessionCompoundLockReason,
   getSetById,
   getSetDisplayTag,
   getSlickTotal,
   isReturnEligible,
   isReturnApplied,
+  isWetTrackFromRecommended,
   loadWeekendTyreAllocation,
   mountBestForSession,
   mountPitSet,
+  mountSet,
   saveWeekendTyreAllocation,
   selectSetForSession,
   toggleReturnDraft,
+  unmountMountedSet,
   type TyreSet,
   type WeekendTyreAllocation,
 } from './sim/tyreAllocation';
+import {
+  TYRE_CLIFF_PCT,
+  addPitStop,
+  autoFixStrategyDrafts,
+  buildWeatherProfileFromSystem,
+  detectDoubleStack,
+  detectWeatherCrossovers,
+  evaluateStrategyPlan,
+  formatDeltaSec,
+  formatPaceShort,
+  formatRaceTimeSec,
+  generateStrategyPresets,
+  getSelectableSetsForStint,
+  movePitLap,
+  removePitStop,
+  selectStintSet,
+  toPhysicsPaceMode,
+  type ActiveRaceStrategyPlan,
+  type LapWeatherPoint,
+  type StrategyPacePlan,
+  type StrategyPlannerContext,
+  type StrategyPresetOption,
+  type StrategyStintDraft,
+} from './sim/raceStrategyPlanner';
 import {
   PIT_LANE_START_GRID_PENALTY_PLACES,
   consumeSparePart,
@@ -64,8 +116,21 @@ import {
   getPitCrewFatiguePct,
   getPitCrewTrainingSpeedBonusSec,
   getPlayerTeam,
+  reloadCareerStateFromActiveSlot,
+  claimCareerSlot,
+  holdEmptySlotSaves,
   saveCareerState,
+  addLicencePenalty,
+  raceDriverForSeat,
 } from './sim/careerState';
+import {
+  getActiveSaveSlotId,
+  getActiveSaveSlotMeta,
+  getActiveTyreAllocationStorageKey,
+  listSaveSlots,
+  setActiveSaveSlotId,
+  type SaveSlotId,
+} from './sim/saveSlots';
 import { getPracticeCar } from './sim/carSetupAndPractice';
 import { developDriver, syncDevelopment } from './sim/driverDevelopment';
 import { LiveConfidence, preparationConfidence } from './sim/driverConfidence';
@@ -86,16 +151,26 @@ import {
 import { getDriverConfidenceBonus, getQualifyingTargetPosition } from './sim/pressureAndTargets';
 import { getDriverDbByCode, getDriverDbById, getDynamicSurnameMap } from './data/driversDatabase';
 import { getRaceEngineerById } from './data/engineersDatabase';
-import { getTeamById, type TeamDbEntry } from './data/teamsDatabase';
+import { DEFAULT_PLAYER_TEAM_SHORT, getTeamById, type TeamDbEntry } from './data/teamsDatabase';
 import { getDriverEngineerAffinity, getRaceEngineerInfoForDriver, raceEngineerEffects } from './sim/staffMarket';
 import { processFp1RookieSession } from './sim/recruitment';
 import { formatSessionDay, getRound } from './config/calendar2026';
 import {
   adjustDriverEmotion,
   createTeamRadioSystem,
+  getRadioDriverSurname,
+  getRadioEngineerCallsign,
+  getRadioTeamName,
+  pruneRadioQueue,
+  resolveRadioMaxSimAgeSec,
   setActiveEngineers,
   setDriverSurnames,
+  setTeamNames,
+  shouldRearmRainWarning,
+  type RadioContext,
   type RadioExchange,
+  type RadioQueueEntry,
+  type RadioSpontaneousKind,
 } from './sim/teamRadio';
 import {
   computeEmotionMood,
@@ -126,13 +201,15 @@ import {
 } from './types';
 
 // Tampilkan layar awal sebelum boot karier agar petunjuk karier tersimpan
-// membaca kondisi penyimpanan asli (tanpa membuat/menimpa state).
-initStartGate();
+// membaca kondisi penyimpanan asli (serta auto-migrasi save legacy ke slot-1).
+const startGateCtrl = initStartGate();
+// Slot kosong tidak diisi diam-diam: Start Gate tetap 0/5 sampai pemain masuk ke hub.
+holdEmptySlotSaves();
 
 const PLAYER_LIVERY: LiveryConfig = {
-  primary: '#161c28',
-  secondary: '#e10600',
-  accent: '#00d2ff',
+  primary: '#8e99a8',
+  secondary: '#0d1117',
+  accent: '#00e6a8',
 };
 
 const fullDamage = (): CarDamageState => ({
@@ -219,11 +296,11 @@ const makeAiDriver = (
   emotion: { stability: 72, mood: 'FOCUSED' },
 });
 
-// Complete 2026 Formula 1 Grid: 11 Teams & 22 Drivers (APX Player Team + 10 2026 Constructors incl. Audi & Cadillac)
+// Complete Real 2026 Formula 1 Grid: 11 Teams & 22 Drivers
 const LIV_FER: LiveryConfig = { primary: '#b80012', secondary: '#141414', accent: '#ffd500' };
 const LIV_MCL: LiveryConfig = { primary: '#ff7a00', secondary: '#141820', accent: '#00b4ff' };
-const LIV_MER: LiveryConfig = { primary: '#8e99a8', secondary: '#0d1117', accent: '#00e6a8' };
 const LIV_RBR: LiveryConfig = { primary: '#141e46', secondary: '#e10600', accent: '#ffd500' };
+const LIV_RBS: LiveryConfig = { primary: '#1d4ed8', secondary: '#f8fafc', accent: '#e10600' };
 const LIV_AST: LiveryConfig = { primary: '#00594f', secondary: '#0d1a18', accent: '#cedc00' };
 const LIV_WIL: LiveryConfig = { primary: '#0038a8', secondary: '#091224', accent: '#00a3e0' };
 const LIV_ALP: LiveryConfig = { primary: '#1d4ed8', secondary: '#111827', accent: '#ff4da6' };
@@ -240,46 +317,21 @@ const ch = (
 ): DriverCharacter => ({ isStar, starTitle, ego, commSkill, temperament });
 
 const drivers: DriverState[] = [
-  // 1. APX — Apex GP Racing (Player Team)
+  // 1. MER — Mercedes-AMG Petronas F1 Team (Default Player Team)
   {
     id: 0,
-    code: 'VER',
-    teamShort: 'APX',
-    teamColor: '#00d2ff',
-    number: 1,
+    code: 'RUS',
+    teamShort: 'MER',
+    teamColor: '#00d2be',
+    number: 63,
     isPlayer: true,
     gridPosition: 2,
     position: 2,
-    gapSeconds: 0.36,
-    tyre: 'SOFT',
-    tyreLife: 78,
-    tyreTemp: 98,
-    ersSoc: 64,
-    aeroMode: 'AUTO',
-    ersMode: 'BALANCED',
-    paceMode: 'STANDARD',
-    pendingPitCompound: 'MEDIUM',
-    pitRequested: false,
-    ...ruleDefaults('SOFT'),
-    livery: { ...PLAYER_LIVERY },
-    personality: p(0.95, 0.91, 0.88, 0.85, 0.72, 0.9, 0.35),
-    character: ch(true, 0.92, 0.72, 'FIERY', '4x WDC STAR'),
-    emotion: { stability: 76, mood: 'FOCUSED' },
-  },
-  {
-    id: 1,
-    code: 'NOR',
-    teamShort: 'APX',
-    teamColor: '#00d2ff',
-    number: 4,
-    isPlayer: true,
-    gridPosition: 4,
-    position: 4,
-    gapSeconds: 1.12,
+    gapSeconds: 0.32,
     tyre: 'MEDIUM',
     tyreLife: 86,
     tyreTemp: 95,
-    ersSoc: 82,
+    ersSoc: 80,
     aeroMode: 'AUTO',
     ersMode: 'BALANCED',
     paceMode: 'STANDARD',
@@ -287,40 +339,65 @@ const drivers: DriverState[] = [
     pitRequested: false,
     ...ruleDefaults('MEDIUM'),
     livery: { ...PLAYER_LIVERY },
-    personality: p(0.89, 0.91, 0.7, 0.72, 0.84, 0.82, 0.15),
-    character: ch(false, 0.66, 0.86, 'CALCULATED', 'TITLE CONTENDER'),
+    personality: p(0.91, 0.91, 0.76, 0.78, 0.76, 0.84, -0.1),
+    character: ch(true, 0.8, 0.88, 'CALCULATED', 'TEAM LEADER'),
     emotion: { stability: 78, mood: 'FOCUSED' },
   },
-  // 2. FER — Scuderia Ferrari
-  makeAiDriver(2, 'LEC', 'FER', '#dc0000', 16, 1, 'SOFT', LIV_FER, p(0.92, 0.85, 0.84, 0.78, 0.76, 0.94, 0.25), ch(true, 0.84, 0.8, 'FIERY', 'FERRARI STAR')),
-  makeAiDriver(3, 'HAM', 'FER', '#dc0000', 44, 5, 'SOFT', LIV_FER, p(0.9, 0.92, 0.72, 0.82, 0.8, 0.85, 0.45), ch(true, 0.86, 0.9, 'CALCULATED', '7x WDC LEGEND')),
-  // 3. MCL — McLaren F1 Team
-  makeAiDriver(4, 'PIA', 'MCL', '#ff8700', 81, 3, 'MEDIUM', LIV_MCL, p(0.87, 0.89, 0.66, 0.75, 0.68, 0.8, -0.05), ch(false, 0.62, 0.92, 'ICEMAN')),
-  makeAiDriver(5, 'BOR', 'MCL', '#ff8700', 5, 11, 'MEDIUM', LIV_MCL, p(0.79, 0.84, 0.7, 0.7, 0.66, 0.76, 0.1), ch(false, 0.44, 0.78, 'TEAM_PLAYER')),
-  // 4. MER — Mercedes-AMG
-  makeAiDriver(6, 'RUS', 'MER', '#00d2be', 63, 6, 'MEDIUM', LIV_MER, p(0.86, 0.88, 0.74, 0.74, 0.72, 0.82, -0.15), ch(true, 0.78, 0.88, 'CALCULATED', 'TEAM LEADER')),
-  makeAiDriver(7, 'ANT', 'MER', '#00d2be', 12, 10, 'SOFT', LIV_MER, p(0.82, 0.8, 0.82, 0.72, 0.7, 0.84, 0.2), ch(false, 0.56, 0.74, 'FIERY')),
-  // 5. RBR — Red Bull Racing
-  makeAiDriver(8, 'TSU', 'RBR', '#2b45d4', 22, 8, 'SOFT', LIV_RBR, p(0.82, 0.81, 0.86, 0.72, 0.65, 0.88, -0.2), ch(false, 0.68, 0.56, 'FIERY')),
-  makeAiDriver(9, 'LAW', 'RBR', '#2b45d4', 30, 12, 'MEDIUM', LIV_RBR, p(0.79, 0.8, 0.84, 0.76, 0.62, 0.82, -0.1), ch(false, 0.64, 0.7, 'FIERY')),
-  // 6. AST — Aston Martin
-  makeAiDriver(10, 'ALO', 'AST', '#006f62', 14, 7, 'HARD', LIV_AST, p(0.86, 0.93, 0.76, 0.95, 0.92, 0.88, 0.5), ch(true, 0.9, 0.84, 'FIERY', '2x WDC STAR')),
-  makeAiDriver(11, 'STR', 'AST', '#006f62', 18, 15, 'HARD', LIV_AST, p(0.72, 0.75, 0.7, 0.64, 0.5, 0.76, -0.3), ch(false, 0.52, 0.62, 'ICEMAN')),
-  // 7. WIL — Williams Racing
-  makeAiDriver(12, 'SAI', 'WIL', '#005aff', 55, 9, 'MEDIUM', LIV_WIL, p(0.84, 0.88, 0.68, 0.82, 0.78, 0.78, 0.1), ch(false, 0.72, 0.94, 'CALCULATED')),
-  makeAiDriver(13, 'ALB', 'WIL', '#005aff', 23, 13, 'MEDIUM', LIV_WIL, p(0.81, 0.86, 0.66, 0.78, 0.74, 0.76, 0.05), ch(false, 0.54, 0.88, 'TEAM_PLAYER')),
-  // 8. ALP — Alpine F1 Team
-  makeAiDriver(14, 'GAS', 'ALP', '#ff4da6', 10, 14, 'SOFT', LIV_ALP, p(0.8, 0.84, 0.74, 0.75, 0.7, 0.78, -0.15), ch(false, 0.68, 0.78, 'CALCULATED')),
-  makeAiDriver(15, 'DOO', 'ALP', '#ff4da6', 7, 19, 'MEDIUM', LIV_ALP, p(0.73, 0.78, 0.72, 0.66, 0.6, 0.72, -0.2), ch(false, 0.45, 0.76, 'TEAM_PLAYER')),
-  // 9. HAA — Haas F1 Team
-  makeAiDriver(16, 'OCO', 'HAA', '#e2e8f0', 31, 16, 'HARD', LIV_HAA, p(0.79, 0.84, 0.78, 0.84, 0.68, 0.76, 0.0), ch(false, 0.74, 0.72, 'FIERY')),
-  makeAiDriver(17, 'BEA', 'HAA', '#e2e8f0', 87, 18, 'MEDIUM', LIV_HAA, p(0.77, 0.79, 0.8, 0.68, 0.64, 0.78, 0.15), ch(false, 0.5, 0.8, 'TEAM_PLAYER')),
-  // 10. AUD — Audi F1 Factory
-  makeAiDriver(18, 'HUL', 'AUD', '#ef4444', 27, 17, 'MEDIUM', LIV_AUD, p(0.81, 0.87, 0.68, 0.78, 0.76, 0.8, 0.25), ch(false, 0.6, 0.86, 'ICEMAN')),
-  makeAiDriver(19, 'BOT', 'AUD', '#ef4444', 77, 20, 'HARD', LIV_AUD, p(0.78, 0.89, 0.58, 0.72, 0.72, 0.76, 0.1), ch(false, 0.48, 0.88, 'TEAM_PLAYER')),
+  {
+    id: 1,
+    code: 'ANT',
+    teamShort: 'MER',
+    teamColor: '#00d2be',
+    number: 12,
+    isPlayer: true,
+    gridPosition: 1,
+    position: 1,
+    gapSeconds: 0,
+    tyre: 'SOFT',
+    tyreLife: 78,
+    tyreTemp: 97,
+    ersSoc: 74,
+    aeroMode: 'AUTO',
+    ersMode: 'BALANCED',
+    paceMode: 'STANDARD',
+    pendingPitCompound: 'MEDIUM',
+    pitRequested: false,
+    ...ruleDefaults('SOFT'),
+    livery: { ...PLAYER_LIVERY },
+    personality: p(0.93, 0.88, 0.84, 0.8, 0.78, 0.88, 0.25),
+    character: ch(true, 0.72, 0.82, 'FIERY', 'RISING STAR'),
+    emotion: { stability: 76, mood: 'FOCUSED' },
+  },
+  // 2. FER — Scuderia Ferrari HP
+  makeAiDriver(2, 'LEC', 'FER', '#dc0000', 16, 4, 'SOFT', LIV_FER, p(0.91, 0.86, 0.84, 0.78, 0.76, 0.92, 0.25), ch(true, 0.84, 0.8, 'FIERY', 'FERRARI STAR')),
+  makeAiDriver(3, 'HAM', 'FER', '#dc0000', 44, 5, 'SOFT', LIV_FER, p(0.9, 0.92, 0.72, 0.82, 0.8, 0.86, 0.45), ch(true, 0.86, 0.9, 'CALCULATED', '7x WDC LEGEND')),
+  // 3. RBR — Oracle Red Bull Racing
+  makeAiDriver(4, 'VER', 'RBR', '#2b45d4', 3, 3, 'SOFT', LIV_RBR, p(0.95, 0.92, 0.88, 0.86, 0.72, 0.9, 0.35), ch(true, 0.92, 0.72, 'FIERY', '4x WDC STAR')),
+  makeAiDriver(5, 'HAD', 'RBR', '#2b45d4', 6, 8, 'MEDIUM', LIV_RBR, p(0.82, 0.81, 0.82, 0.72, 0.66, 0.8, -0.05), ch(false, 0.62, 0.7, 'FIERY')),
+  // 4. MCL — McLaren Mastercard F1 Team
+  makeAiDriver(6, 'NOR', 'MCL', '#ff8700', 1, 6, 'MEDIUM', LIV_MCL, p(0.92, 0.91, 0.74, 0.76, 0.84, 0.84, 0.15), ch(true, 0.74, 0.88, 'CALCULATED', 'DEFENDING WDC')),
+  makeAiDriver(7, 'PIA', 'MCL', '#ff8700', 81, 7, 'MEDIUM', LIV_MCL, p(0.88, 0.9, 0.68, 0.76, 0.7, 0.8, -0.05), ch(false, 0.64, 0.92, 'ICEMAN')),
+  // 5. RBS — Visa Cash App Racing Bulls
+  makeAiDriver(8, 'LAW', 'RBS', '#3b82f6', 30, 9, 'MEDIUM', LIV_RBS, p(0.81, 0.82, 0.82, 0.76, 0.66, 0.8, -0.1), ch(false, 0.62, 0.72, 'FIERY')),
+  makeAiDriver(9, 'LIN', 'RBS', '#3b82f6', 41, 10, 'SOFT', LIV_RBS, p(0.79, 0.79, 0.8, 0.7, 0.68, 0.82, 0.15), ch(false, 0.52, 0.76, 'FIERY')),
+  // 6. ALP — BWT Alpine F1 Team
+  makeAiDriver(10, 'GAS', 'ALP', '#ff4da6', 10, 11, 'SOFT', LIV_ALP, p(0.81, 0.84, 0.74, 0.76, 0.7, 0.78, -0.15), ch(false, 0.68, 0.78, 'CALCULATED')),
+  makeAiDriver(11, 'COL', 'ALP', '#ff4da6', 43, 12, 'MEDIUM', LIV_ALP, p(0.78, 0.79, 0.76, 0.7, 0.64, 0.76, -0.1), ch(false, 0.5, 0.78, 'TEAM_PLAYER')),
+  // 7. HAA — Haas F1 Team
+  makeAiDriver(12, 'OCO', 'HAA', '#e2e8f0', 31, 13, 'HARD', LIV_HAA, p(0.79, 0.84, 0.78, 0.84, 0.68, 0.76, 0.0), ch(false, 0.74, 0.72, 'FIERY')),
+  makeAiDriver(13, 'BEA', 'HAA', '#e2e8f0', 87, 14, 'MEDIUM', LIV_HAA, p(0.78, 0.8, 0.8, 0.68, 0.66, 0.78, 0.15), ch(false, 0.5, 0.8, 'TEAM_PLAYER')),
+  // 8. AUD — Revolut Audi F1 Team
+  makeAiDriver(14, 'HUL', 'AUD', '#ef4444', 27, 15, 'MEDIUM', LIV_AUD, p(0.81, 0.87, 0.68, 0.78, 0.76, 0.8, 0.25), ch(false, 0.6, 0.86, 'ICEMAN')),
+  makeAiDriver(15, 'BOR', 'AUD', '#ef4444', 5, 16, 'MEDIUM', LIV_AUD, p(0.78, 0.84, 0.7, 0.7, 0.66, 0.76, 0.1), ch(false, 0.44, 0.78, 'TEAM_PLAYER')),
+  // 9. WIL — Williams F1 Team
+  makeAiDriver(16, 'SAI', 'WIL', '#005aff', 55, 17, 'MEDIUM', LIV_WIL, p(0.84, 0.88, 0.68, 0.82, 0.78, 0.78, 0.1), ch(false, 0.72, 0.94, 'CALCULATED')),
+  makeAiDriver(17, 'ALB', 'WIL', '#005aff', 23, 18, 'MEDIUM', LIV_WIL, p(0.81, 0.86, 0.66, 0.78, 0.74, 0.76, 0.05), ch(false, 0.54, 0.88, 'TEAM_PLAYER')),
+  // 10. AST — Aston Martin Aramco F1 Team
+  makeAiDriver(18, 'ALO', 'AST', '#006f62', 14, 19, 'HARD', LIV_AST, p(0.85, 0.92, 0.76, 0.94, 0.92, 0.86, 0.5), ch(true, 0.9, 0.84, 'FIERY', '2x WDC STAR')),
+  makeAiDriver(19, 'STR', 'AST', '#006f62', 18, 20, 'HARD', LIV_AST, p(0.72, 0.75, 0.7, 0.64, 0.5, 0.76, -0.3), ch(false, 0.52, 0.62, 'ICEMAN')),
   // 11. CAD — Cadillac F1 Team
   makeAiDriver(20, 'PER', 'CAD', '#facc15', 11, 21, 'HARD', LIV_CAD, p(0.8, 0.84, 0.7, 0.86, 0.78, 0.78, 0.3), ch(false, 0.62, 0.82, 'TEAM_PLAYER')),
-  makeAiDriver(21, 'HAD', 'CAD', '#facc15', 6, 22, 'SOFT', LIV_CAD, p(0.75, 0.77, 0.8, 0.68, 0.62, 0.76, -0.1), ch(false, 0.58, 0.66, 'FIERY')),
+  makeAiDriver(21, 'BOT', 'CAD', '#facc15', 77, 22, 'HARD', LIV_CAD, p(0.78, 0.88, 0.58, 0.72, 0.72, 0.76, 0.1), ch(false, 0.48, 0.88, 'TEAM_PLAYER')),
 ];
 
 /** Optional hook set once the livery drawer inputs exist (keeps sponsor decal editor in sync with deals). */
@@ -333,22 +410,23 @@ function teamLiveryFor(team: TeamDbEntry): LiveryConfig {
 
 /**
  * Mode B (TASK-03): grid 12 tim / 24 mobil. Saat karir aktif memakai `customTeam`, 2 mobil
- * APX dipulihkan sebagai tim AI (slot 22–23, mengambil posisi grid lama pemain) dan 2 mobil
+ * tim default (MER) dipulihkan sebagai tim AI (slot 22–23, mengambil posisi grid lama pemain) dan 2 mobil
  * pemain (slot 0–1) menjadi Tim ke-12 di baris belakang grid (23–24) — tanpa duplikasi identitas.
  */
+const bootCustomTeamShort = getCareerState().customTeam?.short ?? null;
 const customGridActive = (() => {
   const st = getCareerState();
   if (!st.customTeam) return false;
-  const apx = getTeamById('APX');
-  const livery = teamLiveryFor(apx);
+  const defaultTeam = getTeamById(DEFAULT_PLAYER_TEAM_SHORT);
+  const livery = teamLiveryFor(defaultTeam);
   const oldPlayerGrid = [drivers[0].gridPosition, drivers[1].gridPosition];
-  const makeApxCar = (id: number, dbId: string, gridPos: number, tyre: TyreCompound): DriverState => {
+  const makeDefaultCar = (id: number, dbId: string, gridPos: number, tyre: TyreCompound): DriverState => {
     const entry = getDriverDbById(dbId);
     return makeAiDriver(
       id,
       entry?.code ?? `C${id}`,
-      apx.short,
-      apx.color,
+      defaultTeam.short,
+      defaultTeam.color,
       entry?.number ?? 90 + id,
       gridPos,
       tyre,
@@ -358,8 +436,8 @@ const customGridActive = (() => {
     );
   };
   drivers.push(
-    makeApxCar(22, apx.driverIds[0], oldPlayerGrid[0], 'SOFT'),
-    makeApxCar(23, apx.driverIds[1], oldPlayerGrid[1], 'MEDIUM'),
+    makeDefaultCar(22, defaultTeam.driverIds[0], oldPlayerGrid[0], 'SOFT'),
+    makeDefaultCar(23, defaultTeam.driverIds[1], oldPlayerGrid[1], 'MEDIUM'),
   );
   drivers[0].gridPosition = 23;
   drivers[0].position = 23;
@@ -367,6 +445,14 @@ const customGridActive = (() => {
   drivers[1].position = 24;
   return true;
 })();
+
+/** Garage sign and crew colour for the player's own 12th team (Mode B); regular teams are known to the scene. */
+function customGarageTeam() {
+  const st = getCareerState();
+  if (!st.customTeam) return undefined;
+  const team = getPlayerTeam(st);
+  return { code: team.short, fullName: team.name.toUpperCase(), color: parseInt(team.color.slice(1), 16) };
+}
 
 /**
  * Mode A team inheritance (TASK-02): menukar identitas 2 mobil pemain (slot 0/1) dengan
@@ -427,30 +513,53 @@ function syncPlayerTeamGridFromCareer() {
  * physics and race scene) aligned with the career save's active seats & player team (TASK-02).
  * Never replaces the `drivers` array.
  */
+const temporaryAiSeats = new Map<number, string>();
 function syncPlayerRosterFromCareer() {
   const st = getCareerState();
   const team = getPlayerTeam(st);
   const livery = teamLiveryFor(team);
   syncPlayerTeamGridFromCareer();
-  const seatIds = [st.activeSeats.car1DriverId, st.activeSeats.car2DriverId];
-  seatIds.forEach((dbId, seat) => {
-    const d = drivers[seat];
-    if (!d) return;
-    d.teamShort = team.short;
-    d.teamColor = team.color;
-    d.livery = { ...livery };
-    const changed = d.dbId !== dbId;
+  const seatIds = [raceDriverForSeat(st, 0), raceDriverForSeat(st, 1)];
+  // V3-12: petakan tiap slot mobil AI ke roster timnya (`aiTeamRosters[teamShort][slotIndex]`).
+  const rosters = st.aiTeamRosters ?? {};
+  const aiSlotOrder: Record<string, number> = {};
+  const aiRegularBySeat = new Map<number, string>();
+  for (let seat = 2; seat < drivers.length; seat++) {
+    const teamShort = drivers[seat].teamShort;
+    const slot = aiSlotOrder[teamShort] ?? 0;
+    aiSlotOrder[teamShort] = slot + 1;
+    const rosterId = rosters[teamShort]?.[slot];
+    if (rosterId) aiRegularBySeat.set(seat, rosterId);
+  }
+  drivers.forEach((d, seat) => {
+    let dbId: string | undefined;
+    if (seat < 2) {
+      dbId = seatIds[seat];
+    } else {
+      const regular = aiRegularBySeat.get(seat) ?? temporaryAiSeats.get(seat) ?? d.dbId;
+      if (!regular) return;
+      const substitute = st.raceReplacements[regular]?.driverId;
+      if (substitute) temporaryAiSeats.set(seat, regular);
+      else temporaryAiSeats.delete(seat);
+      dbId = substitute ?? regular;
+    }
+    if (!dbId) return;
+    if (seat < 2) {
+      d.teamShort = team.short;
+      d.teamColor = team.color;
+      d.livery = { ...livery };
+    }
     const entry = getDriverDbById(dbId);
     if (!entry) return;
-    if (changed) {
-      d.code = entry.code;
-      d.number = entry.number;
-      d.dbId = dbId;
-      d.personality = { ...entry.personality };
-      d.character = { ...entry.character };
-      d.emotion.stability = developDriver(st, dbId).seasonMorale;
-      d.emotion.mood = computeEmotionMood(d.emotion.stability);
-    }
+    const changed = d.dbId !== dbId;
+    if (!changed) return;
+    d.code = entry.code;
+    d.number = entry.number;
+    d.dbId = dbId;
+    d.personality = { ...entry.personality };
+    d.character = { ...entry.character };
+    d.emotion.stability = developDriver(st, dbId).seasonMorale;
+    d.emotion.mood = computeEmotionMood(d.emotion.stability);
   });
   for (const d of drivers) {
     if (!d.dbId) continue;
@@ -489,18 +598,25 @@ function syncSponsorsAndCrewFromCareer() {
   pitEngineerSeat = -2;
   syncPitEngineer(-1);
   const surnameMap: Record<string, string> = { ...getDynamicSurnameMap() };
+  const teamNameMap: Record<string, string> = {};
+  const playerTeam = getPlayerTeam(st);
+  teamNameMap[playerTeam.short] = playerTeam.name.toUpperCase();
   for (const d of drivers) {
     const db = getDriverDbById(d.dbId ?? '') ?? getDriverDbByCode(d.code);
     if (db) surnameMap[d.code] = db.surname;
+    if (!teamNameMap[d.teamShort]) {
+      teamNameMap[d.teamShort] = getTeamById(d.teamShort).name.toUpperCase();
+    }
   }
   setDriverSurnames(surnameMap);
+  setTeamNames(teamNameMap);
   const engByCode: Record<string, { callsign: string; commSkill: number; affinity: number }> = {};
   for (const d of drivers) {
     const dbId = d.isPlayer
       ? d.id === 0
         ? st.activeSeats.car1DriverId
         : st.activeSeats.car2DriverId
-      : getDriverDbByCode(d.code)?.id ?? '';
+      : d.dbId ?? getDriverDbByCode(d.code)?.id ?? '';
     const info = getRaceEngineerInfoForDriver(st, dbId, d.code, d.teamShort);
     engByCode[d.code] = { callsign: info.callsign, commSkill: info.commSkill, affinity: info.affinity };
   }
@@ -511,7 +627,7 @@ function syncSponsorsAndCrewFromCareer() {
   for (const seat of seats) {
     const engId = seat === 0 ? st.raceEngineers.car1EngineerId : st.raceEngineers.car2EngineerId;
     const eng = getRaceEngineerById(engId);
-    const driverDbId = seat === 0 ? st.activeSeats.car1DriverId : st.activeSeats.car2DriverId;
+    const driverDbId = raceDriverForSeat(st, seat);
     const affinity = eng ? getDriverEngineerAffinity(st, driverDbId, engId) : 50;
     weekend.setRaceEngineerBoost(seat, eng?.ratings.setupFeedback ?? 70, affinity);
   }
@@ -526,24 +642,124 @@ function syncSponsorsAndCrewFromCareer() {
 }
 
 const SF_T = 0.06;
+/** Last track position where a pit call still reaches the car in time on every circuit. */
+const PIT_CALL_T = 0.82;
+const lapsToPitCall = (t: number) => (((PIT_CALL_T - t) % 1) + 1) % 1;
 const lapFracFromSf = (t: number) => (((t - SF_T) % 1) + 1) % 1;
 const hasCrossedLaunchSf = drivers.map(() => false);
 const dirtyAirStreakSec = drivers.map(() => 0);
+const wrongDryTyreStreakSec = drivers.map(() => 0);
+const playerDnfRadioSent = [false, false];
 const teamRadio = createTeamRadioSystem();
 let radioRainWarned = false;
-type RadioItem = { ex: RadioExchange; key: string; queued: number; valid: () => boolean };
-let radioQueue: RadioItem[] = [];
-let onAir: RadioItem | undefined;
+let radioSimClockSec = 0;
+let radioQueue: RadioQueueEntry[] = [];
+let onAir: RadioQueueEntry | undefined;
 let radioElapsed = 0;
 let radioLast = 0;
 const radioIssues = new Set<string>();
 const radioWarnings = new Map<string, { level: string; peak: string; cleared: number }>();
+const radioWarningLastSimSec = new Map<string, number>();
 const radioEl = document.getElementById('radio-toast')!;
-const radioVoice = createRadioVoice(() => f1Audio.radioContext());
+const radioVoice = createRadioVoice(() => f1Audio.radioContext(), {
+  getVoiceGain: () => f1Audio.voiceGainNode(),
+  getVoiceVolume: () => f1Audio.getVoiceVolume(),
+});
 let voiceEnabled = true;
 let awaitingReply = false;
 
-function signalRadio(event: 'start' | 'reply' | 'finish' | 'cancel', item: RadioItem) {
+const isNeutralizedRadioFlag = (f: RaceFlag) =>
+  f === 'SC' || f === 'SC_IN' || f === 'VSC' || f === 'VSC_ENDING' || f === 'RED' || f === 'RED_RETURN';
+
+function getActiveCircuitShortName(): string {
+  const raw = activeCircuit?.shortLabel?.trim();
+  if (!raw) return 'the circuit';
+  if (raw === raw.toUpperCase() && raw.length > 4) {
+    return raw.toLowerCase().replace(/\b\w/g, (ch) => ch.toUpperCase());
+  }
+  return raw;
+}
+
+function findCarAheadCode(d: DriverState): string | null {
+  if (d.position <= 1) return null;
+  const targetPos = d.position - 1;
+  for (let i = 0; i < drivers.length; i++) {
+    const o = drivers[i];
+    if (!o.dnf && o.position === targetPos) return o.code;
+  }
+  return null;
+}
+
+function buildRadioContext(
+  d: DriverState,
+  flag: RaceFlag,
+  wx: WeatherSnapshot,
+  isRace: boolean,
+  extra?: Partial<RadioContext>,
+): RadioContext {
+  const inGarage = !isRace && sceneCtrl.isCarInGarage(d.id);
+  const preStart = isRace && flag === 'PRE_START';
+  return {
+    circuitShortName: getActiveCircuitShortName(),
+    flag,
+    inGarage,
+    preStart,
+    carAheadCode: findCarAheadCode(d),
+    lap: carLaps[d.id],
+    totalLaps: ACTIVE_SESSION_LAPS,
+    waterDepthMm: wx.waterDepthMm,
+    speedMult: speedMultiplier,
+    simTimeSec: radioSimClockSec,
+    isSprint: weekend.getMeta().id === 'SPRINT',
+    ...extra,
+  };
+}
+
+function getScFreePitInfo(carIdx: 0 | 1, isSprint: boolean): { hasFreePitWindow: boolean; pitRecommendedCompound?: TyreCompound } {
+  const d = drivers[carIdx];
+  if (activeCallout && activeCallout.carIdx === carIdx) {
+    return {
+      hasFreePitWindow: activeCallout.call.kind === 'FREE_STOP' || activeCallout.call.kind === 'RAIN_CROSSOVER',
+      pitRecommendedCompound: activeCallout.call.compound,
+    };
+  }
+  const next = getLiveNextStop(carIdx);
+  if (next) {
+    const key = `${carIdx}:FREE_STOP:${next.compound}`;
+    const muted = (calloutMutedUntil.get(key) ?? -1) >= carLaps[carIdx];
+    const inWindow = !muted && carLaps[carIdx] >= Math.max(2, next.windowStart - 4) && d.tyreLife < 72;
+    return {
+      hasFreePitWindow: inWindow,
+      pitRecommendedCompound: inWindow ? next.compound : undefined,
+    };
+  }
+  if (!isSprint && carLaps[carIdx] >= 6 && carLaps[carIdx] < ACTIVE_SESSION_LAPS - 3 && d.tyreLife < 58 && !d.pitRequested && !d.inPit) {
+    return { hasFreePitWindow: true };
+  }
+  return { hasFreePitWindow: false };
+}
+
+function emitPlayerDnfRadio(d: DriverState) {
+  if (!d.isPlayer || weekend.getMeta().kind !== 'RACE' || playerDnfRadioSent[d.id]) return;
+  playerDnfRadioSent[d.id] = true;
+  for (const key of [...radioIssues]) {
+    if (key.startsWith(`${d.id}:`)) radioIssues.delete(key);
+  }
+  const wxNow = weather.getSnapshot(Math.max(1, ...carLaps));
+  displayRadioExchange(
+    teamRadio.maybeEmitSpontaneous(
+      d,
+      'FINISH_RESULT',
+      { isDnf: true, pos: d.position, circuit: getActiveCircuitShortName(), isSprint: weekend.getMeta().id === 'SPRINT' },
+      buildRadioContext(d, rules.getFlag(), wxNow, true),
+    ),
+    `${d.id}:finish`,
+    () => d.dnf && !postRaceOpen,
+    Infinity,
+  );
+}
+
+function signalRadio(event: 'start' | 'reply' | 'finish' | 'cancel', item: RadioQueueEntry) {
   if (event === 'finish' || event === 'cancel') radioVoice.stop();
   else if (voiceEnabled && f1Audio.isEnabled()) {
     const engineer = event === 'start' && item.ex.engineerLine;
@@ -567,15 +783,32 @@ function silenceRaceAudio() {
   hideRadioToast();
   f1Audio.silenceEngine();
 }
-window.addEventListener('pagehide', silenceRaceAudio);
+window.addEventListener('pagehide', () => {
+  silenceRaceAudio();
+  f1Audio.setPageHidden(true);
+});
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) silenceRaceAudio();
+  f1Audio.setPageHidden(document.hidden);
 });
 
-function displayRadioExchange(ex: RadioExchange | null, key = '', valid = () => true) {
-  if (!ex || document.hidden) return;
+function displayRadioExchange(
+  ex: RadioExchange | null,
+  key = '',
+  valid = () => true,
+  maxSimAgeSec?: number,
+) {
+  if (!ex || document.hidden || !valid()) return;
+  const resolvedMaxSimAge = resolveRadioMaxSimAgeSec(ex.tag, speedMultiplier, maxSimAgeSec);
   if (key) radioQueue = radioQueue.filter(item => item.key !== key);
-  radioQueue.push({ ex, key, queued: performance.now(), valid });
+  radioQueue.push({
+    ex,
+    key,
+    queued: performance.now(),
+    queuedSimSec: radioSimClockSec,
+    maxSimAgeSec: resolvedMaxSimAge,
+    valid,
+  });
   radioQueue.sort((a, b) => Number(b.ex.urgent) - Number(a.ex.urgent));
   radioQueue.length = Math.min(6, radioQueue.length);
 }
@@ -591,17 +824,44 @@ document.addEventListener('hud-warning', event => {
   const peak = state && (state.level || now - state.cleared < 1000) ? state.peak : '';
   radioWarnings.set(key, { level, peak: peak === 'red' ? peak : level || peak, cleared: level ? 0 : now });
   if (!level || previous === 'red' || peak === level || peak === 'red' || !d.isPlayer || d.inPit || d.dnf) return;
+  const f = rules.getFlag();
+  const isRace = weekend.getMeta().kind === 'RACE';
+  const inGar = !isRace && sceneCtrl.isCarInGarage(d.id);
+  if (inGar || f === 'PRE_START' || f === 'CHEQUERED' || isNeutralizedRadioFlag(f)) return;
   // The fuel margin targets race distance, even during short practice runs.
-  if (resource === 'fuel' && weekend.getMeta().kind !== 'RACE') return;
+  if (resource === 'fuel' && !isRace) return;
+  if (speedMultiplier >= 15) {
+    const minWarnSim = speedMultiplier >= 30 ? 180 : 90;
+    if (radioSimClockSec - (radioWarningLastSimSec.get(key) ?? -Infinity) < minWarnSim) return;
+  }
+  radioWarningLastSimSec.set(key, radioSimClockSec);
   const urgent = level === 'red';
   const driverLine = resource === 'fuel' ? 'Fuel is short. I need to save.'
     : resource === 'ers' ? 'Battery is low. I need to recharge.'
     : urgent ? 'Tyres are overheating!' : 'Tyres are running hot.';
   displayRadioExchange({
-    driverId: d.id, driverCode: d.code, driverSurname: d.code, driverNumber: d.number,
-    teamName: d.teamShort, driverColor: d.teamColor, driverMood: d.emotion.mood,
-    engineerName: '', engineerLine: null, driverLine, urgent, tag: resource.toUpperCase(),
-  }, key, () => radioWarnings.get(key)?.level === level && !d.inPit && !d.dnf);
+    driverId: d.id,
+    driverCode: d.code,
+    driverSurname: getRadioDriverSurname(d.code),
+    driverNumber: d.number,
+    teamName: getRadioTeamName(d.teamShort),
+    driverColor: d.teamColor,
+    driverMood: d.emotion.mood,
+    engineerName: getRadioEngineerCallsign(d.code),
+    engineerLine: null,
+    driverLine,
+    urgent,
+    tag: resource.toUpperCase(),
+  }, key, () => {
+    const curFlag = rules.getFlag();
+    return radioWarnings.get(key)?.level === level
+      && !d.inPit
+      && !d.dnf
+      && !sceneCtrl.isCarInGarage(d.id)
+      && curFlag !== 'PRE_START'
+      && curFlag !== 'CHEQUERED'
+      && !isNeutralizedRadioFlag(curFlag);
+  });
 });
 
 function tickRadio() {
@@ -619,10 +879,25 @@ function tickRadio() {
     : activeDrvTabs.includes('pit');
   const blocked = pit || flagBannerEl.dataset.deferMessages === 'true'
     || !document.getElementById('replay-pip')!.classList.contains('hidden');
-  radioQueue = radioQueue.filter(item => now - item.queued < 12000 && item.valid());
-  // Validate queued warnings before broadcast. A brief dip must not cut off a spoken line.
-  if (onAir && (blocked || (!radioWarnings.has(onAir.key) && !onAir.valid())
-    || (!onAir.ex.urgent && radioQueue[0]?.ex.urgent))) endRadio('cancel');
+  pruneRadioQueue(radioQueue, now, radioSimClockSec, 12000);
+  // Validate queued warnings before broadcast. A brief dip must not cut off a spoken line,
+  // unless the car entered the pit lane, retired, or the race was red-flagged.
+  if (onAir) {
+    const onAirDrv = drivers[onAir.ex.driverId];
+    const onAirFlag = rules.getFlag();
+    const isFinishOnAir =
+      onAir.ex.tag === 'DNF' ||
+      onAir.ex.tag.includes('WIN') ||
+      onAir.ex.tag.includes('PODIUM') ||
+      onAir.ex.tag.includes('POINTS') ||
+      onAir.ex.tag.includes('FINISH');
+    const onAirStale = radioWarnings.has(onAir.key)
+      ? Boolean(onAirDrv?.inPit || onAirDrv?.dnf || onAirFlag === 'RED' || onAirFlag === 'PRE_START')
+      : !onAir.valid();
+    if (blocked || onAirStale || (!isFinishOnAir && !onAir.ex.urgent && radioQueue[0]?.ex.urgent)) {
+      endRadio('cancel');
+    }
+  }
   const speaking = radioVoice.tick(speedMultiplier === 0, dt);
   if (blocked || speedMultiplier === 0) return;
   if (!onAir) {
@@ -707,8 +982,16 @@ function preparedScore(i: number) {
   const officialTarget = d.dbId ? getQualifyingTargetPosition(career, d.dbId) : 0;
   const target = officialTarget || 1 + drivers.filter(other => overall(other) > overall(d)).length;
   const baseScore = preparationConfidence({
-    familiarity: practice?.familiarity ?? setup.acclimatizationPct,
-    setupMatch: setup.confidencePct,
+    familiarity: d.isPlayer
+      ? (practice?.familiarity ?? setup.acclimatizationPct)
+      : setup.acclimatizationPct > 15
+        ? setup.acclimatizationPct
+        : Math.round(45 + (progress?.adaptability ?? 75) * 0.22),
+    setupMatch: d.isPlayer
+      ? setup.confidencePct
+      : setup.confidencePct > 15
+        ? setup.confidencePct
+        : Math.round(48 + d.personality.skill * 18),
     seasonMorale: morale ?? d.emotion.stability,
     incident: weekendIncidents.has(i) || d.dnf || d.damage.frontWing < 95 || d.damage.floor < 95,
     correlationIssue: d.isPlayer && Boolean(career.correlationIssues?.some(x =>
@@ -721,11 +1004,26 @@ function preparedScore(i: number) {
   return Math.max(0, Math.min(100, baseScore + boost));
 }
 
+const confidenceOf = (i: number) => liveConfidence[i]?.score ?? preparedScore(i);
+
 function confidenceBadge(i: number) {
-  return `CONFIDENCE ${liveConfidence[i]?.score ?? preparedScore(i)}%`;
+  return `CONFIDENCE ${confidenceOf(i)}%`;
 }
 
 const carLaps = drivers.map(() => 1);
+bindAiRaceLaps(carLaps);
+
+function raceStartingGrid() {
+  const order = weekend.getStartingGridOrder();
+  return weekend.getMeta().id === 'RACE' ? applyAiPuGridDrops(getCareerState(), order, drivers) : order;
+}
+
+function lastStopLap(carId: number) {
+  for (let i = pitStopHistory.length - 1; i >= 0; i--) {
+    if (pitStopHistory[i].carId === carId) return pitStopHistory[i].lap;
+  }
+  return undefined;
+}
 const carLapStartMs = drivers.map((_, i) => 97.1 + i * 0.22);
 const carLapElapsed = drivers.map(() => 0);
 const carSectorElapsed = drivers.map(() => 0);
@@ -766,13 +1064,55 @@ const activeDrvTabs: ('tel' | 'set' | 'tac' | 'pit')[] = ['tel', 'tel'];
 const quickTabs: (typeof activeDrvTabs[number] | null)[] = [null, null];
 let quality: QualityPreset = 'ECO';
 let speedMultiplier: SpeedMultiplier = 1;
-let TOTAL_LAPS = computeRaceLaps(5412, ACTIVE_REGULATIONS);
+let GP_TOTAL_LAPS = computeRaceLaps(5412, ACTIVE_REGULATIONS);
+let ACTIVE_SESSION_LAPS = GP_TOTAL_LAPS;
+
+function syncActiveSessionLaps() {
+  const isSprintSession = weekend.getMeta().id === 'SPRINT';
+  ACTIVE_SESSION_LAPS = isSprintSession
+    ? computeSprintLaps(activeCircuit.lengthM, ACTIVE_REGULATIONS)
+    : GP_TOTAL_LAPS;
+}
+
+function applySessionFuelLoad(isSprintSession: boolean) {
+  if (!isSprintSession) return;
+  const sprintFuelKg = computeSprintFuelKg(activeCircuit.lengthM, ACTIVE_SESSION_LAPS);
+  for (let i = 0; i < drivers.length; i++) {
+    physics.getCar(i).fuelKg = sprintFuelKg;
+  }
+}
 
 const canvas = document.getElementById('gl-canvas') as HTMLCanvasElement;
 const minimapCanvas = document.getElementById('minimap-canvas') as HTMLCanvasElement;
 const sessionInfoEl = document.getElementById('session-info') as HTMLElement;
 const fpsEl = document.getElementById('fps-counter') as HTMLElement;
 const qualityLabelEl = document.getElementById('quality-label') as HTMLElement;
+// HUD restore point: every restyled rule is scoped to `.hud-v2`, so dropping the class brings the old HUD back at once.
+const HUD_STYLE_KEY = 'f1manager2026.hudStyle';
+const hudStyleBtn = document.getElementById('hud-style-btn') as HTMLButtonElement;
+function applyHudStyle(classic: boolean) {
+  document.getElementById('race-stage')!.classList.toggle('hud-v2', !classic);
+  hudStyleBtn.textContent = classic ? 'HUD: Lama' : 'HUD: Baru';
+  hudStyleBtn.setAttribute('aria-pressed', String(!classic));
+}
+function readHudStyle(): string | null {
+  try {
+    return localStorage.getItem(HUD_STYLE_KEY);
+  } catch {
+    return null;
+  }
+}
+applyHudStyle(readHudStyle() === 'classic');
+hudStyleBtn.addEventListener('click', () => {
+  const classic = document.getElementById('race-stage')!.classList.contains('hud-v2');
+  applyHudStyle(classic);
+  try {
+    localStorage.setItem(HUD_STYLE_KEY, classic ? 'classic' : 'new');
+  } catch {
+    // Storage blocked: the choice still holds until reload.
+  }
+});
+
 const qualityBtn = document.getElementById('quality-btn') as HTMLButtonElement;
 const lbListEl = document.getElementById('lb-list') as HTMLElement;
 const lbPanelEl = document.getElementById('leaderboard-panel') as HTMLElement;
@@ -807,6 +1147,17 @@ let incidentTimeout: number | undefined;
 const physics = createF1Physics(drivers.length);
 const weather = createWeatherSystem('bahrain');
 const f1Audio = createF1Audio();
+(window as unknown as { __f1AudioDebug?: () => ReturnType<typeof f1Audio.getDebugState> }).__f1AudioDebug =
+  () => f1Audio.getDebugState();
+let prevStartLightsCount = 0;
+const prevPlayerPitPhase: [string, string] = ['NONE', 'NONE'];
+let latestWaterDepthMm = 0;
+let viewedLockupIntensity = 0;
+let lastViewedAudioCar = -1;
+let lockupLastMs = performance.now();
+let audioMixerPopEl: HTMLDivElement | null = null;
+let audioMixerBtnEl: HTMLButtonElement | null = null;
+let audioMixToggleBtnEl: HTMLButtonElement | null = null;
 let prevWetTrack = false;
 let rainScCooldownSec = 0;
 
@@ -832,11 +1183,20 @@ let weekend = createWeekendController(
   drivers.length,
   getRound(activeRoundNumber).isSprint,
   CIRCUITS[getCircuitIdForRound(activeRoundNumber)].refLapSec,
+  computeSprintLaps(getCircuitForRound(activeRoundNumber).lengthM, ACTIVE_REGULATIONS),
 );
 
+// V4-19: Isolasi penyimpanan alokasi ban FIA per save slot aktif.
+function loadSlotTyreAllocation(round: number, isSprint: boolean, carCount: number): WeekendTyreAllocation {
+  return loadWeekendTyreAllocation(round, isSprint, carCount, getActiveTyreAllocationStorageKey());
+}
+function saveSlotTyreAllocation(alloc: WeekendTyreAllocation): boolean {
+  return saveWeekendTyreAllocation(alloc, getActiveTyreAllocationStorageKey());
+}
+
 // TASK-10: alokasi ban FIA per race weekend (13/12 set slick + 4 Inter + 3 Wet per mobil).
-// Dipersist di localStorage per ronde/format sehingga reload tidak mereset inventaris ban.
-let tyreAllocation: WeekendTyreAllocation = loadWeekendTyreAllocation(
+// Dipersist di localStorage per slot/ronde/format sehingga reload tidak mereset inventaris ban.
+let tyreAllocation: WeekendTyreAllocation = loadSlotTyreAllocation(
   activeRoundNumber,
   getRound(activeRoundNumber).isSprint,
   drivers.length,
@@ -845,7 +1205,7 @@ let tyreAllocation: WeekendTyreAllocation = loadWeekendTyreAllocation(
 function resetTyreAllocationForWeekend() {
   const round = getRound(activeRoundNumber);
   tyreAllocation = createWeekendTyreAllocation(round.round, round.isSprint, drivers.length);
-  saveWeekendTyreAllocation(tyreAllocation);
+  saveSlotTyreAllocation(tyreAllocation);
 }
 
 /**
@@ -859,18 +1219,25 @@ function configureWeekendForRound(roundNumber: number) {
     drivers.length,
     round.isSprint,
     CIRCUITS[getCircuitIdForRound(round.round)].refLapSec,
+    computeSprintLaps(getCircuitForRound(round.round).lengthM, ACTIVE_REGULATIONS),
   );
-  tyreAllocation = loadWeekendTyreAllocation(round.round, round.isSprint, drivers.length);
+  tyreAllocation = loadSlotTyreAllocation(round.round, round.isSprint, drivers.length);
   raceSessionStarted = false;
   sessionEndModalOpen = false;
   sessionEndModalShown = false;
   setupModalOpen = false;
   postRaceOpen = false;
+  strategyPlannerOpen = false;
+  strategySetPickerStint = null;
+  strategyLockedSessionKey = null;
+  activeRacePlans[0] = null;
+  activeRacePlans[1] = null;
   carLaps.fill(1);
   carLapElapsed.fill(0);
   document.getElementById('session-end-modal')?.classList.add('hidden');
   document.getElementById('setup-modal')?.classList.add('hidden');
   document.getElementById('postrace-modal')?.classList.add('hidden');
+  document.getElementById('strategy-planner-modal')?.classList.add('hidden');
   syncCircuitRuntime();
   syncSponsorsAndCrewFromCareer();
   showToast(`R${round.round} · ${round.gp} · ${round.isSprint ? 'SPRINT' : 'STANDARD'} WEEKEND`, 'info', 2600);
@@ -882,19 +1249,34 @@ function configureWeekendForRound(roundNumber: number) {
  */
 function applyCircuitRuntime(circuit: CircuitDefinition) {
   activeCircuit = circuit;
-  TOTAL_LAPS = computeRaceLaps(circuit.lengthM, ACTIVE_REGULATIONS);
+  GP_TOTAL_LAPS = computeRaceLaps(circuit.lengthM, ACTIVE_REGULATIONS);
+  weekend.setSprintLaps(computeSprintLaps(circuit.lengthM, ACTIVE_REGULATIONS));
+  syncActiveSessionLaps();
   rules.setTrackLength(circuit.lengthM);
-  weather.setClimate(circuit.climateKey);
-  physics.setTrackLength(circuit.lengthM);
+  weather.setClimate(circuit.climateKey, circuit.refLapSec);
+  const surface = getCircuitSurface(circuit.climateKey);
+  physics.setCircuitParams({
+    trackLengthM: circuit.lengthM,
+    refLapSec: circuit.refLapSec,
+    gripMult: surface.gripMult,
+    cornerBias: surface.cornerBias,
+    altitudeHeatBiasC: surface.altitudeHeatBiasC,
+  });
   sceneCtrl.setCircuit(circuit.id, getCareerState().pitGarageOrder, () => {
     syncMinimapChrome();
     syncMinimapSize();
     refreshCircuitDebugUi();
   });
   const distEl = document.getElementById('hq-distance');
-  if (distEl) distEl.textContent = `${TOTAL_LAPS} Laps (> ${ACTIVE_REGULATIONS.race.targetDistanceKm} km)`;
+  if (distEl) distEl.textContent = `${GP_TOTAL_LAPS} Laps (> ${ACTIVE_REGULATIONS.race.targetDistanceKm} km)`;
   const padTitle = document.querySelector('.pad-title');
   if (padTitle) padTitle.textContent = `PITWALL BAY // ${circuit.shortLabel}`;
+  const wxCircuitEl = document.getElementById('rv-circuit');
+  if (wxCircuitEl) wxCircuitEl.textContent = circuit.climateKey.toUpperCase();
+  document.title = `F1 Manager Mobile 3D — ${circuit.shortLabel}`;
+  document.querySelectorAll('[data-circuit-label]').forEach((el) => {
+    el.textContent = circuit.shortLabel;
+  });
   // 07-minimap: follow the new circuit (title + real geometry bounds/backing store) even while paused.
   syncMinimapChrome();
   syncMinimapSize();
@@ -905,7 +1287,7 @@ function applyCircuitRuntime(circuit: CircuitDefinition) {
 function syncCircuitRuntime() {
   const circuit =
     debugCircuitOverride === 'auto'
-      ? CIRCUITS[getCircuitIdForRound(activeRoundNumber)]
+      ? getCircuitForRound(activeRoundNumber)
       : CIRCUITS[debugCircuitOverride];
   applyCircuitRuntime(circuit);
 }
@@ -916,7 +1298,7 @@ function refreshCircuitDebugUi() {
   const overrideOn = debugCircuitOverride !== 'auto';
   const status =
     `${overrideOn ? 'DEBUG OVERRIDE' : 'FOLLOW ROUND'}: ${c.name} · ${(c.lengthM / 1000).toFixed(3)} km · ` +
-    `${TOTAL_LAPS} lap · ref ${c.refLapSec.toFixed(1)} s · iklim ${c.climateKey}` +
+    `${GP_TOTAL_LAPS} lap (Sprint ${computeSprintLaps(c.lengthM, ACTIVE_REGULATIONS)}L) · ref ${c.refLapSec.toFixed(1)} s · iklim ${c.climateKey}` +
     (overrideOn ? ` · (ronde karir R${activeRoundNumber} tidak berubah)` : ` · Ronde ${activeRoundNumber}`);
   const hqStatus = document.getElementById('hq-circuit-status');
   if (hqStatus) hqStatus.textContent = status;
@@ -938,8 +1320,8 @@ function setDebugCircuit(val: string) {
   const c = activeCircuit;
   showToast(
     debugCircuitOverride === 'auto'
-      ? `DEV CIRCUIT · FOLLOW ROUND (${c.shortLabel} · ${TOTAL_LAPS} lap)`
-      : `DEV CIRCUIT · OVERRIDE ${c.shortLabel} (${c.lengthM} m · ${TOTAL_LAPS} lap · ref ${c.refLapSec.toFixed(1)} s)`,
+      ? `DEV CIRCUIT · FOLLOW ROUND (${c.shortLabel} · ${GP_TOTAL_LAPS} lap)`
+      : `DEV CIRCUIT · OVERRIDE ${c.shortLabel} (${c.lengthM} m · ${GP_TOTAL_LAPS} lap · ref ${c.refLapSec.toFixed(1)} s)`,
     'info',
     2800,
   );
@@ -949,6 +1331,1201 @@ let setupDriverId: 0 | 1 = 0;
 let setupModalOpen = false;
 let sessionEndModalOpen = false;
 let sessionEndModalShown = false;
+
+// ===== V4-11: Pre-Race Tyre Strategy Planner State & Controller =====
+type StrategyPlannerMode = 'PRE_RACE' | 'HUB_PREVIEW';
+const STRAT_CMPD_COLOR: Record<TyreCompound, string> = {
+  SOFT: '#ef4444',
+  MEDIUM: '#f59e0b',
+  HARD: '#e2e8f0',
+  INTER: '#22c55e',
+  WET: '#38bdf8',
+};
+const activeRacePlans: [ActiveRaceStrategyPlan | null, ActiveRaceStrategyPlan | null] = [null, null];
+/** Planned stops already served per player car, i.e. the index of the stint being driven. */
+const planStintIdx: [number, number] = [0, 0];
+/** Pit target accepted from a strategy callout; takes precedence over the locked plan until served. */
+const pitCallTargets: [PlannedStop | null, PlannedStop | null] = [null, null];
+const newPlannedStop = (): PlannedStop => ({ lap: 0, windowStart: 0, windowEnd: 0, compound: 'MEDIUM' });
+const plannedStopBuf: [PlannedStop, PlannedStop] = [newPlannedStop(), newPlannedStop()];
+const rejoinBuf: RejoinEstimate = { position: 1, aheadId: -1, gapAheadSec: 0 };
+let activeCallout: { carIdx: 0 | 1; call: StrategyCallout; expiresLap: number } | null = null;
+/** Callout key -> last lap on which that same call stays silent. */
+const calloutMutedUntil = new Map<string, number>();
+let nextCalloutCheckMs = 0;
+
+function resetLiveStrategy() {
+  planStintIdx.fill(0);
+  pitCallTargets.fill(null);
+  activeCallout = null;
+  calloutMutedUntil.clear();
+  nextCalloutCheckMs = 0;
+}
+
+/** Race approach per car, decided on the grid by its race engineer. */
+const aiRacePlans: AiRacePlan[] = [];
+
+function planRaceForAllCars(sessionId: string) {
+  const st = getCareerState();
+  const playerEngineers = [st.raceEngineers.car1EngineerId, st.raceEngineers.car2EngineerId];
+  const seed = `${st.seasonYear}:${activeRoundNumber}:${activeCircuit.id}:${sessionId}`;
+  aiRacePlans.length = 0;
+  for (const d of drivers) {
+    const engineer = d.id < 2
+      ? getRaceEngineerById(playerEngineers[d.id])
+      : findAiRaceEngineer(d.code, d.teamShort, playerEngineers);
+    const mate = drivers.find((o) => o.id < d.id && o.teamShort === d.teamShort);
+    aiRacePlans[d.id] = createAiRacePlan(
+      d, d.gridPosition, engineer?.ratings.strategyCalls, seed, sessionId === 'SPRINT', mate && aiRacePlans[mate.id]?.template,
+    );
+  }
+}
+
+function getLivePlan(carIdx: 0 | 1): ActiveRaceStrategyPlan | null {
+  const plan = activeRacePlans[carIdx];
+  return plan && plan.sessionId === weekend.getMeta().id && plan.totalLaps === ACTIVE_SESSION_LAPS ? plan : null;
+}
+
+/** A wet call on a track that stays dry (or slicks on one that stays wet) no longer means anything. */
+function isStaleForWeather(target: PlannedStop): boolean {
+  const wx = weather.getSnapshot(Math.max(...carLaps));
+  const wetTarget = target.compound === 'INTER' || target.compound === 'WET';
+  const soonMm = predictWaterDepthMm(wx, 3);
+  return wetTarget ? wx.waterDepthMm < 0.3 && soonMm < 0.3
+    : wx.waterDepthMm >= INTER_CROSSOVER_MM && soonMm >= INTER_CROSSOVER_MM;
+}
+
+function getLiveNextStop(carIdx: 0 | 1): PlannedStop | null {
+  const target = pitCallTargets[carIdx];
+  if (target && carLaps[carIdx] <= target.windowEnd && !isStaleForWeather(target)) return target;
+  const plan = getLivePlan(carIdx);
+  const next = plan
+    ? getNextPlannedStop(plan, planStintIdx[carIdx], lastStopLap(carIdx), plannedStopBuf[carIdx])
+    : null;
+  if (target) {
+    // Drop the expired call and the compound it loaded, unless the player already picked another one.
+    pitCallTargets[carIdx] = null;
+    const d = drivers[carIdx];
+    if (!d.pitRequested && d.pendingPitCompound === target.compound && next) d.pendingPitCompound = next.compound;
+  }
+  return next;
+}
+
+/** Advances the plan after a tyre change (pit stop or free red-flag change). */
+function notePlanStop(carIdx: 0 | 1, compound: TyreCompound) {
+  const plan = getLivePlan(carIdx);
+  const fulfilsCall = pitCallTargets[carIdx] !== null;
+  pitCallTargets[carIdx] = null;
+  if (!plan) return;
+  if (fulfilsCall ? plan.stints.length > planStintIdx[carIdx] + 1
+    : stopFulfilsPlan(plan, planStintIdx[carIdx], carLaps[carIdx], compound)) planStintIdx[carIdx]++;
+  const next = plan.stints[planStintIdx[carIdx] + 1];
+  if (next) drivers[carIdx].pendingPitCompound = next.compound;
+}
+
+function getLivePitLossSec(d: DriverState): number {
+  return estimatePitLossSec(
+    getPitLossSec(activeRoundNumber, activeCircuit),
+    d.unservedPenaltySec,
+    d.damage.frontWing < 65,
+    rules.getFlag(),
+  );
+}
+
+function rejoinText(d: DriverState): string {
+  const r = estimateRejoin(drivers, d.id, getLivePitLossSec(d), rejoinBuf);
+  return r.aheadId < 0
+    ? 'REJOIN ~P1 (LEAD)'
+    : `REJOIN ~P${r.position} (+${r.gapAheadSec.toFixed(1)}s behind ${drivers[r.aheadId].code})`;
+}
+
+function planText(carIdx: 0 | 1, next: PlannedStop | null): { text: string; win: string; status: string } {
+  if (!next) {
+    return getLivePlan(carIdx)
+      ? { text: `PLAN: TO FLAG (${drivers[carIdx].tyre[0]})`, win: '', status: '' }
+      : { text: 'PLAN: —', win: '', status: '' };
+  }
+  const status = getPlanStatus(next, carLaps[carIdx]);
+  const label = pitCallTargets[carIdx] ? 'CALL' : 'PLAN';
+  return {
+    text: `${label}: BOX L${next.lap} → ${next.compound[0]}`,
+    win: `(Win L${next.windowStart}–L${next.windowEnd})`,
+    status,
+  };
+}
+
+const PLAN_STATUS_LABEL: Record<string, string> = {
+  ON_SCHEDULE: 'ON SCHEDULE',
+  IN_WINDOW: 'IN WINDOW',
+  OVERDUE: 'OVERDUE',
+};
+
+/** Creates the plan bar lazily and refreshes only what changed. */
+function syncPlanBar(id: string, anchor: Element | null, carIdx: 0 | 1, isRace: boolean) {
+  let bar = document.getElementById(id);
+  if (!bar) {
+    if (!anchor) return;
+    bar = document.createElement('div');
+    bar.id = id;
+    bar.className = 'plan-bar';
+    for (const tag of ['b', 'em', 'i', 'span']) bar.append(document.createElement(tag));
+    anchor.after(bar);
+  }
+  bar.classList.toggle('hidden', !isRace);
+  if (!isRace) return;
+  const d = drivers[carIdx];
+  const { text, win, status } = planText(carIdx, getLiveNextStop(carIdx));
+  const phase = sceneCtrl.getPitInfo(carIdx).phase;
+  const rejoin = d.dnf ? 'DNF' : phase !== 'NONE' ? 'IN PIT LANE' : rejoinText(d);
+  const [planEl, winEl, statusEl, rejoinEl] = bar.children;
+  if (planEl.textContent !== text) planEl.textContent = text;
+  if (winEl.textContent !== win) winEl.textContent = win;
+  const statusLabel = PLAN_STATUS_LABEL[status] ?? '';
+  if (statusEl.textContent !== statusLabel) {
+    statusEl.textContent = statusLabel;
+    bar.dataset.status = status;
+  }
+  if (rejoinEl.textContent !== rejoin) rejoinEl.textContent = rejoin;
+}
+
+/** 1–2 tap Active Race Plan / Callout strip inside the SET tab. */
+function syncSetPlanStrip(carIdx: 0 | 1, isRace: boolean) {
+  const id = `d${carIdx}-set-plan`;
+  let strip = document.getElementById(id) as HTMLButtonElement | null;
+  if (!strip) {
+    const pane = document.getElementById(`d${carIdx}-pane-set`);
+    if (!pane) return;
+    strip = document.createElement('button');
+    strip.id = id;
+    strip.type = 'button';
+    strip.className = 'set-plan-bar hidden';
+    strip.append(document.createElement('span'), document.createElement('b'));
+    strip.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (activeCallout && activeCallout.carIdx === carIdx) {
+        acceptCallout();
+        return;
+      }
+      const next = getLiveNextStop(carIdx);
+      if (!next) return;
+      openPit(carIdx);
+      if (cornerCards.matches) pitDraft[carIdx] = next.compound;
+      else drivers[carIdx].pendingPitCompound = next.compound;
+      syncUI();
+    });
+    pane.prepend(strip);
+  }
+  const d = drivers[carIdx];
+  if (!isRace || d.dnf) {
+    strip.classList.add('hidden');
+    return;
+  }
+  const [labelEl, ctaEl] = strip.children;
+  if (activeCallout && activeCallout.carIdx === carIdx) {
+    const call = activeCallout.call;
+    const text = `⚡ ${calloutTitle(call)} → ${call.compound[0]}`;
+    const cta = 'PIT →';
+    strip.classList.remove('hidden');
+    if (strip.dataset.status !== 'CALLOUT') strip.dataset.status = 'CALLOUT';
+    if (strip.dataset.kind !== call.kind) strip.dataset.kind = call.kind;
+    if (labelEl.textContent !== text) labelEl.textContent = text;
+    if (ctaEl.textContent !== cta) ctaEl.textContent = cta;
+    return;
+  }
+  const next = getLiveNextStop(carIdx);
+  if (!next) {
+    strip.classList.add('hidden');
+    return;
+  }
+  const status = getPlanStatus(next, carLaps[carIdx]);
+  const text = `PLAN L${next.lap} → ${next.compound[0]}`;
+  const cta = `${PLAN_STATUS_LABEL[status] || 'PIT'} →`;
+  strip.classList.remove('hidden');
+  if (strip.dataset.status !== status) strip.dataset.status = status;
+  if (strip.dataset.kind) delete strip.dataset.kind;
+  if (labelEl.textContent !== text) labelEl.textContent = text;
+  if (ctaEl.textContent !== cta) ctaEl.textContent = cta;
+}
+
+const calloutKey = (carIdx: number, call: StrategyCallout) => `${carIdx}:${call.kind}:${call.compound}`;
+
+function dismissCallout(muteLaps: number) {
+  if (!activeCallout) return;
+  const { carIdx, call } = activeCallout;
+  calloutMutedUntil.set(calloutKey(carIdx, call), carLaps[carIdx] + muteLaps);
+  activeCallout = null;
+}
+
+function pickCalloutFor(carIdx: 0 | 1, wx: WeatherSnapshot): StrategyCallout | null {
+  const d = drivers[carIdx];
+  const isSprint = weekend.getMeta().id === 'SPRINT';
+  const toEntry = lapsToPitCall(sceneCtrl.getCarTrackT(carIdx));
+  return pickStrategyCallout(d, drivers, {
+    lap: carLaps[carIdx],
+    totalLaps: ACTIVE_SESSION_LAPS,
+    flag: rules.getFlag(),
+    isSprint,
+    weather: wx,
+    mustUseSecondDry: !isSprint && !rules.checkMandatoryTyres(d.usedCompounds),
+    nextStop: getLiveNextStop(carIdx),
+    strategyError: raceEngineerEffects(getCareerState(), carIdx).strategyError,
+    lastPitLap: lastStopLap,
+    lapSec: activeCircuit.refLapSec,
+    pitLossSec: getPitLossSec(activeRoundNumber, activeCircuit),
+    lapsToPitEntry: toEntry,
+    entryIsNextLap: toEntry > lapsToPitCall(SF_T),
+  });
+}
+
+function updateActiveCallout(wx: WeatherSnapshot) {
+  if (activeCallout) {
+    const { carIdx, call, expiresLap } = activeCallout;
+    const d = drivers[carIdx];
+    if (d.dnf || d.inPit || d.pitRequested || carLaps[carIdx] > expiresLap) dismissCallout(4);
+    else {
+      const now = pickCalloutFor(carIdx, wx);
+      if (now?.kind === call.kind && now.compound === call.compound) activeCallout.call = now;
+      // The pit lane widens the gap to a covered rival at once, so that call stands for its lap.
+      else if (call.kind !== 'COVER_RIVAL' || rules.getFlag() !== 'GREEN' || now?.kind === 'RAIN_CROSSOVER') dismissCallout(2);
+    }
+  }
+  if (activeCallout) return;
+  const first: 0 | 1 = viewedCarIdx === 1 ? 1 : 0;
+  for (const carIdx of [first, (1 - first) as 0 | 1]) {
+    if (pitCallTargets[carIdx]) continue;
+    const call = pickCalloutFor(carIdx, wx);
+    if (!call || (calloutMutedUntil.get(calloutKey(carIdx, call)) ?? 0) >= carLaps[carIdx]) continue;
+    activeCallout = { carIdx, call, expiresLap: carLaps[carIdx] + (call.kind === 'COVER_RIVAL' ? 0 : 2) };
+    if (!gameMenu?.isVisible()) f1Audio.playFlagAlert('CALLOUT');
+    return;
+  }
+}
+
+function calloutTitle(call: StrategyCallout): string {
+  if (call.kind === 'UNDERCUT') return `Undercut ${call.rivalCode}`;
+  if (call.kind === 'COVER_RIVAL') return `${call.rivalCode} baru pit`;
+  if (call.kind === 'FREE_STOP') return `Pit murah saat ${rules.getFlag()}`;
+  return call.compound === 'INTER' || call.compound === 'WET' ? 'Hujan' : 'Trek mengering';
+}
+
+const TYRE_NAME_ID: Record<TyreCompound, string> = { SOFT: 'soft', MEDIUM: 'medium', HARD: 'hard', INTER: 'inter', WET: 'basah' };
+
+/** 1 tap: load the called compound and lap into the PIT panel. Boxing stays the player's decision. */
+function acceptCallout() {
+  if (!activeCallout) return;
+  const { carIdx, call } = activeCallout;
+  const lap = Math.max(call.targetLap, carLaps[carIdx]);
+  pitCallTargets[carIdx] = { lap, windowStart: lap, windowEnd: lap + 2, compound: call.compound };
+  drivers[carIdx].pendingPitCompound = call.compound;
+  dismissCallout(6);
+  openPit(carIdx);
+  if (cornerCards.matches) pitDraft[carIdx] = call.compound;
+  showToast(`${drivers[carIdx].code}: target pit lap ${lap}, ban ${TYRE_NAME_ID[call.compound]}`, 'info', 2000);
+  syncUI();
+}
+
+function syncStrategyCallout(wx: WeatherSnapshot, isRace: boolean) {
+  let pill = document.getElementById('strat-callout') as HTMLButtonElement | null;
+  if (!pill) {
+    pill = document.createElement('button');
+    pill.id = 'strat-callout';
+    pill.type = 'button';
+    pill.className = 'hidden';
+    pill.append(document.createElement('b'), document.createElement('span'));
+    pill.addEventListener('click', (e) => {
+      e.stopPropagation();
+      acceptCallout();
+    });
+    document.querySelector('.race-stage')?.append(pill);
+  }
+  if (!isRace) activeCallout = null;
+  else if (performance.now() >= nextCalloutCheckMs) {
+    nextCalloutCheckMs = performance.now() + 500;
+    updateActiveCallout(wx);
+  }
+  pill.classList.toggle('hidden', !activeCallout);
+  if (!activeCallout) return;
+  const { carIdx, call } = activeCallout;
+  const title = `${drivers[carIdx].code} · ${calloutTitle(call)}`;
+  const action = `Ganti ban ${TYRE_NAME_ID[call.compound]} ${call.lapsAway > 0 ? `di lap ${call.targetLap}` : 'lap ini'}`;
+  pill.dataset.kind = call.kind;
+  if (pill.children[0].textContent !== title) pill.children[0].textContent = title;
+  if (pill.children[1].textContent !== action) pill.children[1].textContent = action;
+  const label = `${title}. ${action}. Ketuk untuk mengisi menu PIT`;
+  if (pill.ariaLabel !== label) pill.ariaLabel = label;
+}
+
+let strategyPlannerOpen = false;
+let strategyPlannerMode: StrategyPlannerMode = 'PRE_RACE';
+let strategyPlannerCarIdx: 0 | 1 = 0;
+let strategyPlannerSessionId: 'RACE' | 'SPRINT' = 'RACE';
+let strategyPlannerTotalLaps = 57;
+let strategyPlannerWeather: LapWeatherPoint[] = [];
+let strategyPlannerPresets: [StrategyPresetOption[], StrategyPresetOption[]] = [[], []];
+/** Last hand-made plan per car, so trying a template never throws it away. */
+const strategyManualDrafts: [StrategyStintDraft[] | null, StrategyStintDraft[] | null] = [null, null];
+let strategyPlannerDrafts: [StrategyStintDraft[], StrategyStintDraft[]] = [[], []];
+let strategyPlannerPresetMeta: [
+  { id: ActiveRaceStrategyPlan['presetId']; label: string },
+  { id: ActiveRaceStrategyPlan['presetId']; label: string },
+] = [
+  { id: 'CUSTOM', label: 'Manual' },
+  { id: 'CUSTOM', label: 'Manual' },
+];
+let strategyPlannerEvalPlans: [ActiveRaceStrategyPlan | null, ActiveRaceStrategyPlan | null] = [null, null];
+let strategySetPickerStint: number | null = null;
+let strategyLockedSessionKey: string | null = null;
+let strategyDragPitIdx: number | null = null;
+let strategyListenersBound = false;
+
+const STRAT_SVG_W = 640;
+const STRAT_PAD_L = 42;
+const STRAT_PAD_R = 20;
+const STRAT_RIBBON_Y = 12;
+const STRAT_RIBBON_H = 16;
+const STRAT_PLOT_T = 46;
+const STRAT_PLOT_B = 206;
+const STRAT_PLOT_W = STRAT_SVG_W - STRAT_PAD_L - STRAT_PAD_R;
+const STRAT_PLOT_H = STRAT_PLOT_B - STRAT_PLOT_T;
+
+function currentStrategySessionKey(): string {
+  const m = weekend.getMeta();
+  return `${getCareerState().seasonYear}:R${activeRoundNumber}:${m.id}:${activeCircuit.id}`;
+}
+
+function playerRaceEngineer(carIdx: 0 | 1) {
+  const { car1EngineerId, car2EngineerId } = getCareerState().raceEngineers;
+  return getRaceEngineerById(carIdx === 0 ? car1EngineerId : car2EngineerId);
+}
+
+/** Who drew up the templates and how far to trust them. */
+function strategyEngineerHtml(carIdx: 0 | 1): string {
+  const eng = playerRaceEngineer(carIdx);
+  if (!eng) return '<div class="strat-eng weak"><b>No race engineer</b><span>Templates are rough guesses</span></div>';
+  const name = resolveDisplayName(eng.fullName, eng.parodyFullName, getCareerState().customNameOverrides, nameOverrideKey('race_engineer', eng.id))
+    .replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+  const rating = Math.round(eng.ratings.strategyCalls);
+  const [cls, note] = rating >= 90 ? ['sharp', 'Sharp pit calls'] : rating >= 78 ? ['', 'Solid pit calls'] : ['weak', 'Pit laps may be off'];
+  return `<div class="strat-eng ${cls}"><b>${name}</b><span>STRATEGY ${rating} · ${note}</span></div>`;
+}
+
+function buildStrategyContext(carIdx: 0 | 1): StrategyPlannerContext {
+  const isSprint = strategyPlannerSessionId === 'SPRINT';
+  const d = drivers[carIdx];
+  const prog = d?.dbId ? getCareerState().driverProgression[d.dbId] : undefined;
+  const inv = getDriverInventory(tyreAllocation, carIdx) ?? null;
+  return {
+    carIdx,
+    sessionId: strategyPlannerSessionId,
+    isSprint,
+    totalLaps: strategyPlannerTotalLaps,
+    trackLengthM: activeCircuit.lengthM,
+    refLapSec: activeCircuit.refLapSec,
+    pitLossSec: getPitLossSec(activeRoundNumber, activeCircuit),
+    engineerRating: playerRaceEngineer(carIdx)?.ratings.strategyCalls ?? 50,
+    driverSeed: `${d?.code ?? carIdx}:${activeCircuit.id}:${getCareerState().seasonYear}`,
+    aggression: d?.personality.aggression,
+    climateKey: activeCircuit.climateKey,
+    smoothness: prog?.smoothness ?? 80,
+    tyrePreservation: gameMenu?.getCarPerformanceProfile(carIdx)?.tyrePreservation ?? 1.0,
+    inventory: inv,
+    weatherByLap: strategyPlannerWeather,
+  };
+}
+
+function draftsFromPlan(plan: ActiveRaceStrategyPlan): StrategyStintDraft[] {
+  return plan.stints.map((s) => ({
+    startLap: s.startLap,
+    endLap: s.endLap,
+    compound: s.compound,
+    setId: s.setId,
+    startLifePct: s.startLifePct,
+    fresh: s.fresh,
+    pace: s.pace,
+  }));
+}
+
+function reevaluateStrategyCar(carIdx: 0 | 1) {
+  const ctx = buildStrategyContext(carIdx);
+  const baseTime = strategyPlannerPresets[carIdx][0]?.plan.totalRaceTimeSec;
+  const meta = strategyPlannerPresetMeta[carIdx];
+  strategyPlannerEvalPlans[carIdx] = evaluateStrategyPlan(
+    ctx,
+    strategyPlannerDrafts[carIdx],
+    meta.id,
+    meta.label,
+    baseTime,
+  );
+  // Sync bound setIds back into draft so UI reflects auto-assigned real sets.
+  if (strategyPlannerEvalPlans[carIdx]) {
+    strategyPlannerDrafts[carIdx] = draftsFromPlan(strategyPlannerEvalPlans[carIdx]!);
+    if (meta.id === 'CUSTOM') strategyManualDrafts[carIdx] = strategyPlannerDrafts[carIdx];
+  }
+}
+
+function strategyLapToX(lap: number, totalLaps: number): number {
+  const denom = Math.max(1, totalLaps - 1);
+  return STRAT_PAD_L + ((lap - 1) / denom) * STRAT_PLOT_W;
+}
+
+function strategyLifeToY(lifePct: number): number {
+  const clamped = Math.max(0, Math.min(100, lifePct));
+  return STRAT_PLOT_T + ((100 - clamped) / 100) * STRAT_PLOT_H;
+}
+
+function strategyClientXToLap(clientX: number, svgEl: SVGSVGElement): number {
+  const rect = svgEl.getBoundingClientRect();
+  if (rect.width <= 0) return 1;
+  const svgX = ((clientX - rect.left) / rect.width) * STRAT_SVG_W;
+  const frac = Math.max(0, Math.min(1, (svgX - STRAT_PAD_L) / STRAT_PLOT_W));
+  return Math.round(1 + frac * Math.max(1, strategyPlannerTotalLaps - 1));
+}
+
+function wxColorAtPoint(pt: LapWeatherPoint): string {
+  if (pt.waterDepthMm >= 2.3) return '#0284c7';
+  if (pt.waterDepthMm >= 0.55) return '#0ea5e9';
+  if (pt.condition === 'HEAVY_RAIN') return '#1d4ed8';
+  if (pt.condition === 'LIGHT_RAIN') return '#0ea5e9';
+  if (pt.condition === 'CLOUDY') return '#64748b';
+  return '#f59e0b';
+}
+
+function renderStrategySvg(plan: ActiveRaceStrategyPlan) {
+  const svg = document.getElementById('strat-svg') as SVGSVGElement | null;
+  if (!svg) return;
+  const total = plan.totalLaps;
+  const wx = strategyPlannerWeather;
+  const crossovers = detectWeatherCrossovers(wx);
+
+  // Weather ribbon gradient stops
+  const gradStops: string[] = [];
+  const step = Math.max(1, Math.floor(wx.length / 18));
+  for (let i = 0; i < wx.length; i += step) {
+    const pct = wx.length <= 1 ? 0 : (i / (wx.length - 1)) * 100;
+    gradStops.push(`<stop offset="${pct.toFixed(1)}%" stop-color="${wxColorAtPoint(wx[i])}"/>`);
+  }
+  if (wx.length > 0) {
+    gradStops.push(`<stop offset="100%" stop-color="${wxColorAtPoint(wx[wx.length - 1])}"/>`);
+  }
+
+  // Horizontal grid lines & Y axis labels
+  const gridLevels = [100, 75, 50, TYRE_CLIFF_PCT, 0];
+  let gridSvg = '';
+  for (const lv of gridLevels) {
+    const y = strategyLifeToY(lv);
+    const isCliff = lv === TYRE_CLIFF_PCT;
+    gridSvg += `<line x1="${STRAT_PAD_L}" y1="${y.toFixed(1)}" x2="${STRAT_SVG_W - STRAT_PAD_R}" y2="${y.toFixed(1)}" stroke="${isCliff ? 'rgba(239,68,68,0.82)' : 'rgba(148,163,184,0.14)'}" stroke-width="${isCliff ? 1.5 : 1}"${isCliff ? ' stroke-dasharray="6 4"' : ''}/>`;
+    gridSvg += `<text x="${STRAT_PAD_L - 6}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5" font-weight="800" fill="${isCliff ? '#f87171' : '#64748b'}">${lv}%</text>`;
+  }
+  const cliffY = strategyLifeToY(TYRE_CLIFF_PCT);
+  gridSvg += `<rect x="${STRAT_PAD_L}" y="${cliffY.toFixed(1)}" width="${STRAT_PLOT_W}" height="${(STRAT_PLOT_B - cliffY).toFixed(1)}" fill="rgba(239,68,68,0.06)"/>`;
+  gridSvg += `<text x="${STRAT_PAD_L + 5}" y="${(cliffY + 11).toFixed(1)}" text-anchor="start" font-size="8.5" font-weight="900" fill="#f87171" letter-spacing="0.06em" opacity="0.9">TYRE CLIFF 30%</text>`;
+
+  // X-axis lap ticks
+  const tickEvery = total <= 22 ? 4 : total <= 45 ? 8 : 10;
+  let xTicks = '';
+  const tickSet = new Set<number>([1, total]);
+  for (let l = tickEvery; l < total; l += tickEvery) tickSet.add(l);
+  for (const l of Array.from(tickSet).sort((a, b) => a - b)) {
+    const x = strategyLapToX(l, total);
+    xTicks += `<line x1="${x.toFixed(1)}" y1="${STRAT_PLOT_B}" x2="${x.toFixed(1)}" y2="${STRAT_PLOT_B + 4}" stroke="rgba(148,163,184,0.35)" stroke-width="1"/>`;
+    xTicks += `<text x="${x.toFixed(1)}" y="${STRAT_PLOT_B + 15}" text-anchor="middle" font-size="9" font-weight="700" fill="#94a3b8">L${l}</text>`;
+  }
+
+  // Crossover vertical markers
+  let crossSvg = '';
+  for (const m of crossovers.slice(0, 4)) {
+    const x = strategyLapToX(m.lap, total);
+    const col = m.to === 'WET' ? '#38bdf8' : m.to === 'INTER' ? '#22c55e' : '#f59e0b';
+    crossSvg += `<line x1="${x.toFixed(1)}" y1="${STRAT_RIBBON_Y + STRAT_RIBBON_H}" x2="${x.toFixed(1)}" y2="${STRAT_PLOT_B}" stroke="${col}" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.75"/>`;
+    crossSvg += `<rect x="${(x - 19).toFixed(1)}" y="${(STRAT_RIBBON_Y + 2).toFixed(1)}" width="38" height="12" rx="4" fill="#0f172a" stroke="${col}" stroke-width="1"/>`;
+    crossSvg += `<text x="${x.toFixed(1)}" y="${(STRAT_RIBBON_Y + 11).toFixed(1)}" text-anchor="middle" font-size="7.5" font-weight="900" fill="${col}">${m.label}</text>`;
+  }
+
+  // Pit window pill brackets
+  let winSvg = '';
+  for (let sIdx = 0; sIdx < plan.stints.length - 1; sIdx++) {
+    const st = plan.stints[sIdx];
+    const wx1 = strategyLapToX(st.pitWindow[0], total);
+    const wx2 = strategyLapToX(st.pitWindow[1], total);
+    winSvg += `<rect x="${wx1.toFixed(1)}" y="${STRAT_PLOT_T}" width="${Math.max(4, wx2 - wx1).toFixed(1)}" height="${STRAT_PLOT_H}" fill="rgba(56,189,248,0.08)" stroke="rgba(56,189,248,0.28)" stroke-width="1" stroke-dasharray="2 2"/>`;
+  }
+
+  // Degradation curve paths per stint
+  let curvesSvg = '';
+  for (let sIdx = 0; sIdx < plan.stints.length; sIdx++) {
+    const st = plan.stints[sIdx];
+    const pts = plan.curve.filter((c) => c.stintIndex === sIdx);
+    if (pts.length === 0) continue;
+    const color = STRAT_CMPD_COLOR[st.compound];
+    const startX = strategyLapToX(st.startLap, total);
+    const startY = strategyLifeToY(st.startLifePct);
+    let d = `M ${startX.toFixed(1)} ${startY.toFixed(1)}`;
+    for (const p of pts) {
+      d += ` L ${strategyLapToX(p.lap, total).toFixed(1)} ${strategyLifeToY(p.lifePct).toFixed(1)}`;
+    }
+    const endPt = pts[pts.length - 1];
+    const endX = strategyLapToX(endPt.lap, total);
+    const endY = strategyLifeToY(endPt.lifePct);
+    // Subtle area fill under stint curve
+    const areaD = `${d} L ${endX.toFixed(1)} ${STRAT_PLOT_B} L ${startX.toFixed(1)} ${STRAT_PLOT_B} Z`;
+    curvesSvg += `<path d="${areaD}" fill="${color}" opacity="0.09"/>`;
+    curvesSvg += `<path d="${d}" fill="none" stroke="${color}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>`;
+    // Start point marker
+    curvesSvg += `<circle cx="${startX.toFixed(1)}" cy="${startY.toFixed(1)}" r="3.2" fill="#0f172a" stroke="${color}" stroke-width="1.8"/>`;
+    // End of stint % badge
+    const badgeCol = endPt.lifePct < TYRE_CLIFF_PCT ? '#fca5a5' : color;
+    const labelX = Math.max(STRAT_PAD_L + 18, Math.min(STRAT_SVG_W - STRAT_PAD_R - 18, endX - (sIdx < plan.stints.length - 1 ? 16 : 12)));
+    const labelY = Math.max(STRAT_PLOT_T + 14, endY - 12);
+    curvesSvg += `<rect x="${(labelX - 18).toFixed(1)}" y="${(labelY - 9).toFixed(1)}" width="36" height="14" rx="4" fill="#0b1220" stroke="${badgeCol}" stroke-width="1"/>`;
+    curvesSvg += `<text x="${labelX.toFixed(1)}" y="${(labelY + 1).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="900" fill="${badgeCol}">${Math.round(endPt.lifePct)}%</text>`;
+    // Stint compound label along top of plot
+    const midX = (startX + endX) * 0.5;
+    curvesSvg += `<text x="${midX.toFixed(1)}" y="${(STRAT_PLOT_T - 5).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="900" fill="${color}">S${sIdx + 1} · ${st.compound[0]} (${formatPaceShort(st.pace)})</text>`;
+  }
+
+  // Draggable pit handles
+  const otherIdx: 0 | 1 = strategyPlannerCarIdx === 0 ? 1 : 0;
+  const dsCheck = detectDoubleStack(
+    strategyPlannerEvalPlans[0],
+    strategyPlannerEvalPlans[1],
+  );
+  const conflictLaps = new Set<number>();
+  if (dsCheck.hasConflict) {
+    for (const c of dsCheck.conflicts) {
+      conflictLaps.add(strategyPlannerCarIdx === 0 ? c.car1Lap : c.car2Lap);
+    }
+  }
+
+  let handlesSvg = '';
+  for (let pIdx = 0; pIdx < plan.pitLaps.length; pIdx++) {
+    const pitLap = plan.pitLaps[pIdx];
+    const x = strategyLapToX(pitLap, total);
+    const isConflict = conflictLaps.has(pitLap);
+    const isDragging = strategyDragPitIdx === pIdx;
+    const hCol = isConflict ? '#f59e0b' : '#38bdf8';
+    const nextCmpd = plan.stints[pIdx + 1]?.compound ?? 'MEDIUM';
+    handlesSvg += `<g class="strat-pit-handle${isDragging ? ' dragging' : ''}" data-pit-idx="${pIdx}" role="slider" aria-label="Pit stop ${pIdx + 1} lap" aria-valuenow="${pitLap}" aria-valuemin="2" aria-valuemax="${total - 1}">`;
+    // Wide invisible touch target for mobile fingers
+    handlesSvg += `<rect x="${(x - 18).toFixed(1)}" y="${STRAT_PLOT_T}" width="36" height="${STRAT_PLOT_B + 32 - STRAT_PLOT_T}" fill="transparent"/>`;
+    handlesSvg += `<line x1="${x.toFixed(1)}" y1="${STRAT_PLOT_T}" x2="${x.toFixed(1)}" y2="${STRAT_PLOT_B}" stroke="${hCol}" stroke-width="2" stroke-dasharray="4 3"/>`;
+    handlesSvg += `<rect class="strat-handle-pill" x="${(x - 22).toFixed(1)}" y="${(STRAT_PLOT_B + 19).toFixed(1)}" width="44" height="20" rx="10" fill="${isConflict ? '#78350f' : '#0c4a6e'}" stroke="${hCol}" stroke-width="1.5"/>`;
+    handlesSvg += `<text x="${x.toFixed(1)}" y="${(STRAT_PLOT_B + 32).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="900" fill="#f8fafc">⇄ L${pitLap}</text>`;
+    // Small compound dot at pit exit
+    handlesSvg += `<circle cx="${x.toFixed(1)}" cy="${(STRAT_PLOT_T + 10).toFixed(1)}" r="7" fill="#0f172a" stroke="${STRAT_CMPD_COLOR[nextCmpd]}" stroke-width="1.8"/>`;
+    handlesSvg += `<text x="${x.toFixed(1)}" y="${(STRAT_PLOT_T + 13).toFixed(1)}" text-anchor="middle" font-size="8" font-weight="900" fill="${STRAT_CMPD_COLOR[nextCmpd]}">${nextCmpd[0]}</text>`;
+    handlesSvg += `</g>`;
+  }
+
+  // Reference tick for teammate pit laps (subtle dashed dot)
+  const matePlan = strategyPlannerEvalPlans[otherIdx];
+  let mateSvg = '';
+  if (matePlan) {
+    for (const ml of matePlan.pitLaps) {
+      const mx = strategyLapToX(ml, total);
+      mateSvg += `<polygon points="${mx.toFixed(1)},${STRAT_RIBBON_Y + STRAT_RIBBON_H + 1} ${(mx - 4).toFixed(1)},${STRAT_RIBBON_Y + STRAT_RIBBON_H + 7} ${(mx + 4).toFixed(1)},${STRAT_RIBBON_Y + STRAT_RIBBON_H + 7}" fill="#94a3b8" opacity="0.75"/>`;
+    }
+  }
+
+  const maxRain = wx.reduce((m, p) => Math.max(m, p.rainPct), 0);
+  const wxLegend = `<text x="${STRAT_PAD_L - 6}" y="${(STRAT_RIBBON_Y + 11.5).toFixed(1)}" text-anchor="end" font-size="8.5" font-weight="900" fill="#94a3b8">WX</text>
+    <rect x="${STRAT_PAD_L}" y="${STRAT_RIBBON_Y}" width="${STRAT_PLOT_W}" height="${STRAT_RIBBON_H}" rx="4" fill="url(#strat-wx-grad)" opacity="0.88"/>
+    <text x="${STRAT_PAD_L + 6}" y="${(STRAT_RIBBON_Y + 11.5).toFixed(1)}" font-size="8" font-weight="900" fill="#0f172a">RAIN PEAK ${Math.round(maxRain)}%</text>`;
+
+  svg.innerHTML = `<defs><linearGradient id="strat-wx-grad" x1="0%" y1="0%" x2="100%" y2="0%">${gradStops.join('')}</linearGradient></defs>
+    ${wxLegend}
+    ${mateSvg}
+    ${crossSvg}
+    ${gridSvg}
+    ${winSvg}
+    ${curvesSvg}
+    ${xTicks}
+    ${handlesSvg}`;
+}
+
+const PICKER_COMPOUNDS: readonly TyreCompound[] = ['SOFT', 'MEDIUM', 'HARD', 'INTER', 'WET'];
+
+/** Always-visible stock: sets per compound that no stint of this plan uses yet. */
+function renderStrategyStock(carIdx: 0 | 1) {
+  const dock = document.getElementById('strat-stint-dock');
+  if (!dock) return;
+  let bar = document.getElementById('strat-stock');
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'strat-stock';
+    dock.before(bar);
+  }
+  const drafts = strategyPlannerDrafts[carIdx];
+  const opts = getSelectableSetsForStint(getDriverInventory(tyreAllocation, carIdx), drafts, -1);
+  bar.innerHTML = `<b>SISA BAN</b>${PICKER_COMPOUNDS.map((c) => {
+    const sets = opts.filter((o) => o.set.compound === c);
+    const left = sets.filter((o) => o.available).length;
+    return `<span class="${left ? '' : 'none'}" title="${left} dari ${sets.length} set ${TYRE_NAME_ID[c]} belum dipakai di rencana ini"><i class="strat-dot c-${c[0]}">${c[0]}</i>${left}<small>/${sets.length}</small></span>`;
+  }).join('')}`;
+}
+
+function renderStrategySetPopover(carIdx: 0 | 1) {
+  const pop = document.getElementById('strat-set-popover');
+  if (!pop) return;
+  if (strategySetPickerStint === null) {
+    pop.classList.add('hidden');
+    return;
+  }
+  const sIdx = strategySetPickerStint;
+  const inv = getDriverInventory(tyreAllocation, carIdx);
+  const drafts = strategyPlannerDrafts[carIdx];
+  const curDraft = drafts[sIdx];
+  if (!curDraft) {
+    pop.classList.add('hidden');
+    return;
+  }
+  const opts = getSelectableSetsForStint(inv, drafts, sIdx);
+  const columns = PICKER_COMPOUNDS.map((c) => {
+    const sets = opts.filter((o) => o.set.compound === c);
+    const free = sets.filter((o) => o.available);
+    const mine = curDraft.compound === c;
+    const best = free[0]?.set.id;
+    const chips = sets.map((o) => {
+      const state = o.inUseByStint !== null ? `Tukar stint ${o.inUseByStint + 1}` : o.set.id === curDraft.setId ? 'Dipilih' : o.set.fresh ? 'Baru' : 'Bekas';
+      return `<button class="strat-set-opt${o.set.id === curDraft.setId ? ' selected' : ''}${o.available ? '' : ' in-use'}" type="button" data-pick-set="${o.set.id}" data-pick-stint="${sIdx}"><b>${Math.round(o.set.lifePct)}%</b><small>${state}</small></button>`;
+    }).join('');
+    return `<div class="strat-pop-col">
+      <button class="strat-pop-cmpd c-${c[0]}${mine ? ' selected' : ''}" type="button" ${best && !mine ? `data-pick-set="${best}" data-pick-stint="${sIdx}"` : 'disabled'}>
+        <i class="strat-dot c-${c[0]}">${c[0]}</i><span>${TYRE_NAME_ID[c]}</span><small>sisa ${free.filter((o) => o.set.id !== curDraft.setId).length}</small>
+      </button>${chips || '<em>habis</em>'}
+    </div>`;
+  }).join('');
+
+  pop.innerHTML = `<div class="strat-pop-head"><span>PILIH BAN · STINT ${sIdx + 1} (LAP ${curDraft.startLap}–${curDraft.endLap})</span><button class="strat-pop-close" type="button" id="strat-pop-close" aria-label="Tutup pilihan ban">✕</button></div>
+    <div class="strat-pop-grid">${columns}</div>`;
+  pop.classList.remove('hidden');
+
+  pop.querySelector('#strat-pop-close')?.addEventListener('click', () => {
+    strategySetPickerStint = null;
+    renderStrategyPlanner();
+  });
+  pop.querySelectorAll<HTMLButtonElement>('[data-pick-set]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const setId = btn.dataset.pickSet;
+      const stIdx = Number(btn.dataset.pickStint ?? '0');
+      if (!setId) return;
+      const invNow = getDriverInventory(tyreAllocation, carIdx);
+      const now = strategyPlannerDrafts[carIdx];
+      const other = now.findIndex((s, i) => i !== stIdx && s.setId === setId);
+      if (other >= 0) {
+        // The set belongs to another stint: the two stints trade tyres.
+        const next = now.map((s) => ({ ...s }));
+        for (const [to, from] of [[stIdx, other], [other, stIdx]]) {
+          const { compound, startLifePct, fresh, setId: id } = now[from];
+          Object.assign(next[to], { compound, startLifePct, fresh, setId: id });
+        }
+        strategyPlannerDrafts[carIdx] = next;
+      } else strategyPlannerDrafts[carIdx] = selectStintSet(now, stIdx, setId, invNow);
+      strategyPlannerPresetMeta[carIdx] = { id: 'CUSTOM', label: 'Manual' };
+      strategySetPickerStint = null;
+      reevaluateStrategyCar(carIdx);
+      renderStrategyPlanner();
+    });
+  });
+}
+
+function renderStrategyPlanner() {
+  const modal = document.getElementById('strategy-planner-modal');
+  if (!modal || !strategyPlannerOpen) return;
+
+  const carIdx = strategyPlannerCarIdx;
+  const plan0 = strategyPlannerEvalPlans[0];
+  const plan1 = strategyPlannerEvalPlans[1];
+  const plan = strategyPlannerEvalPlans[carIdx];
+  if (!plan) return;
+
+  const isSprint = strategyPlannerSessionId === 'SPRINT';
+  const titleEl = document.getElementById('strat-title');
+  if (titleEl) {
+    titleEl.textContent = isSprint ? 'SPRINT STRATEGY' : 'RACE STRATEGY';
+  }
+  const metaEl = document.getElementById('strat-meta');
+  if (metaEl) {
+    const pitLoss = getPitLossSec(activeRoundNumber, activeCircuit).toFixed(1);
+    metaEl.textContent = `${activeCircuit.shortLabel} · ${strategyPlannerTotalLaps}L · PIT ${pitLoss}s`;
+  }
+  const wxPill = document.getElementById('strat-wx-pill');
+  if (wxPill) {
+    const firstWx = strategyPlannerWeather[0];
+    const maxRain = strategyPlannerWeather.reduce((m, p) => Math.max(m, p.rainPct), 0);
+    const isWet = (firstWx?.waterDepthMm ?? 0) >= 0.55 || maxRain > 35;
+    wxPill.classList.toggle('wet', isWet);
+    wxPill.textContent = isWet
+      ? `RAIN ${Math.round(maxRain)}% · ${Math.round(firstWx?.trackTempC ?? 25)}°C`
+      : `DRY · ${Math.round(firstWx?.trackTempC ?? 30)}°C`;
+  }
+
+  // Car switcher buttons
+  for (const idx of [0, 1] as const) {
+    const btn = document.getElementById(`strat-car-${idx}`);
+    const drv = drivers[idx];
+    const p = idx === 0 ? plan0 : plan1;
+    if (btn) {
+      btn.textContent = `Car #${idx + 1} · ${drv?.code ?? `D${idx + 1}`}`;
+      btn.classList.toggle('active', carIdx === idx);
+      btn.classList.toggle('invalid', Boolean(p && !p.validation.valid));
+    }
+  }
+
+  // Status badges: FIA 2-compound rule, Double-Stack warning, stock errors
+  const statusBar = document.getElementById('strat-status-bar');
+  const ds = detectDoubleStack(plan0, plan1);
+  if (statusBar) {
+    const badges: string[] = [];
+    if (isSprint) {
+      badges.push('<span class="strat-badge ok">✓ SPRINT (NO 2-CMPD)</span>');
+    } else if (!plan.validation.requiresTwoDryCompounds) {
+      badges.push('<span class="strat-badge ok">✓ WET RULE EXEMPT</span>');
+    } else if (plan.validation.dryCompoundRuleSatisfied) {
+      badges.push(`<span class="strat-badge ok">✓ 2 Compounds (${plan.validation.distinctDryCompounds.map((c) => c[0]).join('/')})</span>`);
+    } else {
+      badges.push('<span class="strat-badge err">✕ NEED 2 DRY CMPD</span>');
+    }
+    if (ds.hasConflict) {
+      badges.push(`<button class="strat-badge warn" id="strat-ds-fix" type="button" title="Tap to stagger pit lap">⚠ ${ds.conflicts[0].label}</button>`);
+    }
+    if (plan.validation.duplicateSetIds.length > 0) {
+      badges.push(`<span class="strat-badge err">✕ DUP SET ${plan.validation.duplicateSetIds[0]}</span>`);
+    } else if (plan.validation.missingSetStints.length > 0) {
+      badges.push('<span class="strat-badge err">✕ OUT OF STOCK</span>');
+    }
+    if (plan.validation.belowCliffStints.length > 0) {
+      badges.push(`<span class="strat-badge warn" style="cursor:default">⚠ CLIFF S${plan.validation.belowCliffStints.map((i) => i + 1).join(',')}</span>`);
+    }
+    statusBar.innerHTML = badges.join('');
+    document.getElementById('strat-ds-fix')?.addEventListener('click', () => {
+      if (!ds.hasConflict || plan.pitLaps.length === 0) return;
+      const c = ds.conflicts[0];
+      const myLap = carIdx === 0 ? c.car1Lap : c.car2Lap;
+      const pitIdx = plan.pitLaps.indexOf(myLap);
+      if (pitIdx < 0) return;
+      const shift = myLap + 2 < strategyPlannerTotalLaps - 2 ? 2 : -2;
+      strategyPlannerDrafts[carIdx] = movePitLap(
+        strategyPlannerDrafts[carIdx],
+        pitIdx,
+        myLap + shift,
+        strategyPlannerTotalLaps,
+      );
+      strategyPlannerPresetMeta[carIdx] = { id: 'CUSTOM', label: 'Manual' };
+      reevaluateStrategyCar(carIdx);
+      showToast(`PIT STAGGERED TO L${strategyPlannerEvalPlans[carIdx]?.pitLaps[pitIdx] ?? myLap + shift}`, 'info', 1800);
+      renderStrategyPlanner();
+    });
+  }
+
+  // SVG chart
+  renderStrategySvg(plan);
+
+  // Stint Dock (with compound badge, Fresh/Scrubbed tag, Pace pills, and -1L/+1L pit steppers)
+  const dock = document.getElementById('strat-stint-dock');
+  if (dock) {
+    const parts: string[] = [];
+    for (let i = 0; i < plan.stints.length; i++) {
+      const st = plan.stints[i];
+      const isCliff = st.endLifePct < TYRE_CLIFF_PCT;
+      parts.push(`<div class="strat-stint-card${isCliff ? ' cliff' : ''}">
+        <button class="strat-stint-top${strategySetPickerStint === i ? ' open' : ''}" type="button" data-open-set="${i}" aria-label="Ganti ban stint ${i + 1}, sekarang ${TYRE_NAME_ID[st.compound]}">
+          <span class="strat-cmpd-btn c-${st.compound[0]}">${st.compound[0]}</span>
+          <span class="strat-stint-info">
+            <strong>L${st.startLap}–${st.endLap}</strong>
+            <small class="${isCliff ? 'cliff' : ''}">→${Math.round(st.endLifePct)}%</small>
+          </span>
+          <em>Ganti ▾</em>
+        </button>
+        <div class="strat-pace-row">
+          ${(['PUSH', 'BALANCED', 'CONSERVE'] as StrategyPacePlan[])
+            .map(
+              (p) =>
+                `<button class="strat-pace-pill p-${p}${st.pace === p ? ' active' : ''}" type="button" data-set-pace="${i}:${p}">${formatPaceShort(p)}</button>`,
+            )
+            .join('')}
+        </div>
+      </div>`);
+      if (i < plan.stints.length - 1) {
+        const pitLap = st.endLap;
+        parts.push(`<div class="strat-pit-step">
+          <span class="strat-pit-step-lbl">BOX L${pitLap}</span>
+          <div class="strat-pit-step-btns">
+            <button class="strat-step-btn" type="button" data-pit-delta="${i}:-1">−1L</button>
+            <button class="strat-step-btn" type="button" data-pit-delta="${i}:1">+1L</button>
+          </div>
+        </div>`);
+      }
+    }
+    dock.innerHTML = parts.join('');
+    dock.querySelectorAll<HTMLButtonElement>('[data-open-set]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.openSet ?? '0');
+        strategySetPickerStint = strategySetPickerStint === idx ? null : idx;
+        renderStrategyPlanner();
+      });
+    });
+    dock.querySelectorAll<HTMLButtonElement>('[data-set-pace]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [idxRaw, paceRaw] = (btn.dataset.setPace ?? '0:BALANCED').split(':');
+        const idx = Number(idxRaw);
+        const pace = paceRaw as StrategyPacePlan;
+        const next = strategyPlannerDrafts[carIdx].map((d) => ({ ...d }));
+        if (next[idx]) next[idx].pace = pace;
+        strategyPlannerDrafts[carIdx] = next;
+        strategyPlannerPresetMeta[carIdx] = { id: 'CUSTOM', label: 'Manual' };
+        reevaluateStrategyCar(carIdx);
+        renderStrategyPlanner();
+      });
+    });
+    dock.querySelectorAll<HTMLButtonElement>('[data-pit-delta]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [idxRaw, deltaRaw] = (btn.dataset.pitDelta ?? '0:0').split(':');
+        const idx = Number(idxRaw);
+        const delta = Number(deltaRaw);
+        const curPit = plan.pitLaps[idx] ?? 10;
+        strategyPlannerDrafts[carIdx] = movePitLap(
+          strategyPlannerDrafts[carIdx],
+          idx,
+          curPit + delta,
+          strategyPlannerTotalLaps,
+        );
+        strategyPlannerPresetMeta[carIdx] = { id: 'CUSTOM', label: 'Manual' };
+        reevaluateStrategyCar(carIdx);
+        renderStrategyPlanner();
+      });
+    });
+  }
+
+  // Preset cards
+  const presetsEl = document.getElementById('strat-presets');
+  const presets = strategyPlannerPresets[carIdx];
+  const baseTime = presets[0]?.plan.totalRaceTimeSec ?? plan.totalRaceTimeSec;
+  if (presetsEl) {
+    const manualActive = strategyPlannerPresetMeta[carIdx].id === 'CUSTOM';
+    const manualDrafts = strategyManualDrafts[carIdx];
+    const manualTag = manualDrafts
+      ? `${manualDrafts.map((s) => s.compound[0]).join('→')} · ${manualDrafts.length > 1 ? `Box L${manualDrafts.slice(0, -1).map((s) => s.endLap).join(', L')}` : 'No stop'}`
+      : 'Atur pit, ban, dan pace sendiri';
+    const manualDelta = manualActive ? plan.totalRaceTimeSec - baseTime : null;
+    const manualCard = `<button class="strat-preset-card manual${manualActive ? ' active' : ''}" type="button" id="strat-manual">
+          <span class="strat-preset-left"><strong>✎ Manual</strong><small>${manualTag}</small></span>
+          <span class="strat-preset-right">${manualDelta === null
+            ? '<span class="strat-preset-time">EDIT</span>'
+            : `<span class="strat-preset-time">${formatRaceTimeSec(plan.totalRaceTimeSec)}</span><span class="strat-preset-delta${manualDelta > 0.05 ? ' slower' : manualDelta < -0.05 ? ' faster' : ''}">${formatDeltaSec(manualDelta)}</span>`}</span>
+        </button>`;
+    presetsEl.innerHTML = strategyEngineerHtml(carIdx) + manualCard + presets
+      .map((p) => {
+        const active = strategyPlannerPresetMeta[carIdx].id === p.id;
+        const delta = p.plan.totalRaceTimeSec - baseTime;
+        const deltaCls = Math.abs(delta) < 0.05 ? '' : delta > 0 ? ' slower' : ' faster';
+        return `<button class="strat-preset-card${active ? ' active' : ''}" type="button" data-preset-id="${p.id}">
+          <span class="strat-preset-left">
+            <strong>${p.label}</strong>
+            <small>${p.tagline}</small>
+          </span>
+          <span class="strat-preset-right">
+            <span class="strat-preset-time">${formatRaceTimeSec(p.plan.totalRaceTimeSec)}</span>
+            <span class="strat-preset-delta${deltaCls}">${formatDeltaSec(delta)}</span>
+          </span>
+        </button>`;
+      })
+      .join('');
+    document.getElementById('strat-manual')?.addEventListener('click', () => {
+      if (strategyPlannerPresetMeta[carIdx].id === 'CUSTOM') return;
+      if (strategyManualDrafts[carIdx]) strategyPlannerDrafts[carIdx] = strategyManualDrafts[carIdx]!;
+      strategyPlannerPresetMeta[carIdx] = { id: 'CUSTOM', label: 'Manual' };
+      strategySetPickerStint = null;
+      reevaluateStrategyCar(carIdx);
+      renderStrategyPlanner();
+      showToast('MANUAL · Ketuk "Ganti" untuk pilih ban, geser garis pit untuk ubah lap', 'info', 2600);
+    });
+    presetsEl.querySelectorAll<HTMLButtonElement>('[data-preset-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.presetId;
+        const chosen = presets.find((p) => p.id === id);
+        if (!chosen) return;
+        strategyPlannerDrafts[carIdx] = draftsFromPlan(chosen.plan);
+        strategyPlannerPresetMeta[carIdx] = { id: chosen.id, label: chosen.label };
+        strategySetPickerStint = null;
+        reevaluateStrategyCar(carIdx);
+        renderStrategyPlanner();
+      });
+    });
+  }
+
+  // Stop & Lock buttons
+  const addBtn = document.getElementById('strat-add-stop') as HTMLButtonElement | null;
+  const remBtn = document.getElementById('strat-rem-stop') as HTMLButtonElement | null;
+  const fixBtn = document.getElementById('strat-autofix-btn');
+  const lockBtn = document.getElementById('strat-lock-btn') as HTMLButtonElement | null;
+  if (addBtn) addBtn.disabled = plan.stints.length >= 4;
+  if (remBtn) remBtn.disabled = plan.stints.length <= 1;
+  const bothValid = Boolean(plan0?.validation.valid && plan1?.validation.valid);
+  if (fixBtn) fixBtn.classList.toggle('hidden', bothValid);
+  if (lockBtn) {
+    lockBtn.classList.toggle('invalid', !bothValid);
+    lockBtn.textContent = !bothValid
+      ? `FIX INVALID STRATEGY →`
+      : strategyPlannerMode === 'PRE_RACE'
+        ? 'LOCK STRATEGY & START →'
+        : 'SAVE STRATEGY PLAN ✓';
+  }
+
+  renderStrategyStock(carIdx);
+  renderStrategySetPopover(carIdx);
+}
+
+function bindStrategyPlannerListeners() {
+  if (strategyListenersBound) return;
+  strategyListenersBound = true;
+
+  document.getElementById('strat-close-btn')?.addEventListener('click', () => {
+    strategyPlannerOpen = false;
+    strategySetPickerStint = null;
+    document.getElementById('strategy-planner-modal')?.classList.add('hidden');
+    if (strategyPlannerMode === 'PRE_RACE' && rules.getFlag() === 'PRE_START') {
+      gameMenu?.show('home', raceSessionStarted);
+      sceneCtrl.setRenderPaused(true);
+    }
+  });
+
+  for (const idx of [0, 1] as const) {
+    document.getElementById(`strat-car-${idx}`)?.addEventListener('click', () => {
+      strategyPlannerCarIdx = idx;
+      strategySetPickerStint = null;
+      renderStrategyPlanner();
+    });
+  }
+
+  document.getElementById('strat-add-stop')?.addEventListener('click', () => {
+    const carIdx = strategyPlannerCarIdx;
+    const inv = getDriverInventory(tyreAllocation, carIdx);
+    strategyPlannerDrafts[carIdx] = addPitStop(
+      strategyPlannerDrafts[carIdx],
+      strategyPlannerTotalLaps,
+      inv,
+    );
+    strategyPlannerPresetMeta[carIdx] = { id: 'CUSTOM', label: 'Manual' };
+    strategySetPickerStint = null;
+    reevaluateStrategyCar(carIdx);
+    renderStrategyPlanner();
+  });
+
+  document.getElementById('strat-rem-stop')?.addEventListener('click', () => {
+    const carIdx = strategyPlannerCarIdx;
+    strategyPlannerDrafts[carIdx] = removePitStop(
+      strategyPlannerDrafts[carIdx],
+      strategyPlannerTotalLaps,
+    );
+    strategyPlannerPresetMeta[carIdx] = { id: 'CUSTOM', label: 'Manual' };
+    strategySetPickerStint = null;
+    reevaluateStrategyCar(carIdx);
+    renderStrategyPlanner();
+  });
+
+  document.getElementById('strat-autofix-btn')?.addEventListener('click', () => {
+    for (const idx of [0, 1] as const) {
+      if (!strategyPlannerEvalPlans[idx]?.validation.valid) {
+        strategyPlannerDrafts[idx] = autoFixStrategyDrafts(buildStrategyContext(idx));
+        const first = strategyPlannerPresets[idx][0];
+        strategyPlannerPresetMeta[idx] = first
+          ? { id: first.id, label: first.label }
+          : { id: 'CUSTOM', label: 'Optimal' };
+        reevaluateStrategyCar(idx);
+      }
+    }
+    showToast('STRATEGY AUTO-FIXED TO LEGAL PRESET', 'info', 1800);
+    renderStrategyPlanner();
+  });
+
+  document.getElementById('strat-lock-btn')?.addEventListener('click', () => {
+    confirmAndLockStrategy();
+  });
+
+  // Pointer drag on SVG pit handles (touch & mouse friendly)
+  const svgEl = document.getElementById('strat-svg') as SVGSVGElement | null;
+  if (svgEl) {
+    svgEl.addEventListener('pointerdown', (e) => {
+      const target = e.target as Element | null;
+      const handle = target?.closest('.strat-pit-handle') as SVGElement | null;
+      if (!handle) return;
+      const pIdx = Number(handle.dataset.pitIdx ?? '-1');
+      if (pIdx < 0) return;
+      e.preventDefault();
+      strategyDragPitIdx = pIdx;
+      try {
+        svgEl.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore capture failures from synthetic events.
+      }
+      renderStrategySvg(strategyPlannerEvalPlans[strategyPlannerCarIdx]!);
+    });
+    svgEl.addEventListener('pointermove', (e) => {
+      if (strategyDragPitIdx === null) return;
+      e.preventDefault();
+      const targetLap = strategyClientXToLap(e.clientX, svgEl);
+      const carIdx = strategyPlannerCarIdx;
+      const curPit = strategyPlannerEvalPlans[carIdx]?.pitLaps[strategyDragPitIdx];
+      if (curPit === targetLap) return;
+      strategyPlannerDrafts[carIdx] = movePitLap(
+        strategyPlannerDrafts[carIdx],
+        strategyDragPitIdx,
+        targetLap,
+        strategyPlannerTotalLaps,
+      );
+      strategyPlannerPresetMeta[carIdx] = { id: 'CUSTOM', label: 'Manual' };
+      reevaluateStrategyCar(carIdx);
+      renderStrategyPlanner();
+    });
+    const endDrag = (e: PointerEvent) => {
+      if (strategyDragPitIdx === null) return;
+      strategyDragPitIdx = null;
+      try {
+        svgEl.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore release failures.
+      }
+      const p = strategyPlannerEvalPlans[strategyPlannerCarIdx];
+      if (p) renderStrategySvg(p);
+    };
+    svgEl.addEventListener('pointerup', endDrag);
+    svgEl.addEventListener('pointercancel', endDrag);
+  }
+}
+
+function openStrategyPlanner(mode: StrategyPlannerMode) {
+  bindStrategyPlannerListeners();
+  strategyPlannerMode = mode;
+  strategySetPickerStint = null;
+  strategyDragPitIdx = null;
+
+  const meta = weekend.getMeta();
+  const isSprint = meta.id === 'SPRINT' || (mode === 'HUB_PREVIEW' && weekend.hasSprint() && !weekend.isParcFermeReopened() && meta.id !== 'Q1' && meta.id !== 'Q2' && meta.id !== 'Q3' && meta.id !== 'RACE');
+  strategyPlannerSessionId = isSprint ? 'SPRINT' : 'RACE';
+  strategyPlannerTotalLaps = isSprint
+    ? computeSprintLaps(activeCircuit.lengthM, ACTIVE_REGULATIONS)
+    : GP_TOTAL_LAPS;
+  strategyPlannerWeather = buildWeatherProfileFromSystem(
+    strategyPlannerTotalLaps,
+    activeCircuit.refLapSec,
+    (lap) => weather.getSnapshot(lap),
+  );
+
+  for (const idx of [0, 1] as const) {
+    const ctx = buildStrategyContext(idx);
+    const presets = generateStrategyPresets(ctx);
+    strategyPlannerPresets[idx] = presets;
+    strategyManualDrafts[idx] = null;
+    const saved = activeRacePlans[idx];
+    if (
+      saved &&
+      saved.sessionId === strategyPlannerSessionId &&
+      saved.totalLaps === strategyPlannerTotalLaps
+    ) {
+      strategyPlannerDrafts[idx] = draftsFromPlan(saved);
+      strategyPlannerPresetMeta[idx] = { id: saved.presetId, label: saved.presetLabel };
+    } else {
+      const def = presets[0];
+      strategyPlannerDrafts[idx] = draftsFromPlan(def.plan);
+      strategyPlannerPresetMeta[idx] = { id: def.id, label: def.label };
+    }
+    reevaluateStrategyCar(idx);
+  }
+
+  // If initializing fresh GP plans and both cars collide on pit lap(s), auto-stagger Car #2 by ±2L.
+  const hasSavedBoth =
+    activeRacePlans[0]?.sessionId === strategyPlannerSessionId &&
+    activeRacePlans[1]?.sessionId === strategyPlannerSessionId;
+  if (!hasSavedBoth && !isSprint) {
+    for (let pass = 0; pass < 3; pass++) {
+      const ds = detectDoubleStack(strategyPlannerEvalPlans[0], strategyPlannerEvalPlans[1]);
+      if (!ds.hasConflict || !strategyPlannerEvalPlans[1]?.pitLaps.length) break;
+      const l2 = ds.conflicts[0].car2Lap;
+      const pitIdx = strategyPlannerEvalPlans[1].pitLaps.indexOf(l2);
+      if (pitIdx < 0) break;
+      const shift = l2 + 2 < strategyPlannerTotalLaps - 2 ? 2 : -2;
+      strategyPlannerDrafts[1] = movePitLap(
+        strategyPlannerDrafts[1],
+        pitIdx,
+        l2 + shift,
+        strategyPlannerTotalLaps,
+      );
+      reevaluateStrategyCar(1);
+    }
+  }
+
+  strategyPlannerOpen = true;
+  document.getElementById('strategy-planner-modal')?.classList.remove('hidden');
+  renderStrategyPlanner();
+}
+
+function applyLockedPlanToCar(carIdx: 0 | 1, plan: ActiveRaceStrategyPlan) {
+  const stint0 = plan.stints[0];
+  if (!stint0 || !drivers[carIdx]) return;
+  const inv = getDriverInventory(tyreAllocation, carIdx);
+  if (stint0.setId && inv) {
+    const currentMounted = inv.mountedSetId;
+    if (currentMounted !== stint0.setId) {
+      unmountMountedSet(tyreAllocation, carIdx);
+      selectSetForSession(tyreAllocation, carIdx, stint0.setId);
+      mountSet(tyreAllocation, carIdx, stint0.setId);
+    }
+    const mounted = getSetById(tyreAllocation, carIdx, stint0.setId);
+    drivers[carIdx].tyre = mounted?.compound ?? stint0.compound;
+    drivers[carIdx].tyreLife = mounted?.lifePct ?? stint0.startLifePct;
+  } else {
+    drivers[carIdx].tyre = stint0.compound;
+    drivers[carIdx].tyreLife = stint0.startLifePct;
+  }
+  drivers[carIdx].usedCompounds = [drivers[carIdx].tyre];
+  drivers[carIdx].paceMode = toPhysicsPaceMode(stint0.pace);
+  drivers[carIdx].pendingPitCompound = plan.stints[1]?.compound ?? stint0.compound;
+}
+
+function confirmAndLockStrategy() {
+  const p0 = strategyPlannerEvalPlans[0];
+  const p1 = strategyPlannerEvalPlans[1];
+  if (!p0 || !p1) return;
+
+  if (!p0.validation.valid || !p1.validation.valid) {
+    const badIdx: 0 | 1 = !p0.validation.valid ? 0 : 1;
+    const badPlan = badIdx === 0 ? p0 : p1;
+    strategyPlannerCarIdx = badIdx;
+    renderStrategyPlanner();
+    showToast(badPlan.validation.errors[0] ?? 'INVALID STRATEGY', 'warn', 2800);
+    return;
+  }
+
+  const nowMs = Date.now();
+  activeRacePlans[0] = { ...p0, lockedAtMs: nowMs };
+  activeRacePlans[1] = { ...p1, lockedAtMs: nowMs };
+  strategyLockedSessionKey = currentStrategySessionKey();
+  resetLiveStrategy();
+
+  if (strategyPlannerMode === 'PRE_RACE') {
+    applyLockedPlanToCar(0, activeRacePlans[0]);
+    applyLockedPlanToCar(1, activeRacePlans[1]);
+    saveSlotTyreAllocation(tyreAllocation);
+    addEngineerLog(
+      `STRATEGY LOCKED · C1 ${p0.stints.map((s) => s.compound[0]).join('→')} · C2 ${p1.stints.map((s) => s.compound[0]).join('→')}`,
+      'info',
+    );
+    strategyPlannerOpen = false;
+    strategySetPickerStint = null;
+    document.getElementById('strategy-planner-modal')?.classList.add('hidden');
+    gameMenu?.hide();
+    sceneCtrl.setRenderPaused(false);
+    rules.triggerStandingStart();
+    sceneCtrl.setStartLights(rules.getStartLights());
+    syncUI();
+  } else {
+    strategyPlannerOpen = false;
+    strategySetPickerStint = null;
+    document.getElementById('strategy-planner-modal')?.classList.add('hidden');
+    showToast('STRATEGY PLAN SAVED FOR RACE START', 'info', 2200);
+  }
+}
 
 const engineerLogs: { msg: string; level: 'info' | 'warn' | 'penalty' }[] = [];
 function addEngineerLog(msg: string, level: 'info' | 'warn' | 'penalty' = 'info') {
@@ -1066,6 +2643,7 @@ function enterRedFlagPitLaneService() {
   sceneCtrl.snapAllToRedPitQueue(orderedIds);
   const wx = weather.getSnapshot(Math.max(...carLaps));
 
+  const isSprintSession = weekend.getMeta().id === 'SPRINT';
   for (const d of drivers) {
     if (d.dnf) continue;
     d.inPit = false;
@@ -1073,8 +2651,8 @@ function enterRedFlagPitLaneService() {
     d.pitTimerSec = 0;
     if (!d.isPlayer) {
       d.damage = fullDamage();
-      const rem = Math.max(1, TOTAL_LAPS - carLaps[d.id]);
-      const chosen = chooseRedFlagTyre(d, rem, wx, !rules.checkMandatoryTyres(d.usedCompounds));
+      const rem = Math.max(1, ACTIVE_SESSION_LAPS - carLaps[d.id]);
+      const chosen = chooseRedFlagTyre(d, rem, wx, !isSprintSession && !rules.checkMandatoryTyres(d.usedCompounds));
       if (chosen !== d.tyre || d.tyreLife < 92) {
         d.tyre = chosen;
         d.tyreLife = 100;
@@ -1087,9 +2665,9 @@ function enterRedFlagPitLaneService() {
 
   for (let i = 0; i < 2; i++) {
     const d = drivers[i];
-    const rem = Math.max(1, TOTAL_LAPS - carLaps[i]);
+    const rem = Math.max(1, ACTIVE_SESSION_LAPS - carLaps[i]);
     rfChoiceCompound[i] = autoManagePlayer
-      ? chooseRedFlagTyre(d, rem, wx, !rules.checkMandatoryTyres(d.usedCompounds))
+      ? chooseRedFlagTyre(d, rem, wx, !isSprintSession && !rules.checkMandatoryTyres(d.usedCompounds))
       : wx.recommendedTyre === 'WET'
         ? 'WET'
         : wx.recommendedTyre === 'INTER'
@@ -1124,6 +2702,7 @@ function completeRedFlagAndRestart() {
     d.inPit = false;
     if (!d.usedCompounds.includes(chosen)) d.usedCompounds.push(chosen);
     physics.onPitComplete(i, chosen);
+    notePlanStop(i as 0 | 1, chosen);
     if (rfChoiceRepair[i]) {
       d.damage = fullDamage();
     }
@@ -1153,6 +2732,7 @@ function completeRedFlagAndRestart() {
   }
 
   rules.triggerStandingRestart();
+  prevStartLightsCount = 0;
   sceneCtrl.setStartLights(rules.getStartLights());
   syncUI();
 }
@@ -1163,12 +2743,23 @@ const rules = createRaceRules(
     onFlagChange(flag, detail) {
       const prevF = prevRuleFlag;
       prevRuleFlag = flag;
-      if (
+      if (prevF === 'PRE_START' && flag === 'GREEN') {
+        prevStartLightsCount = 0;
+        if (!gameMenu?.isVisible()) f1Audio.playLightsOutTone();
+      } else if (
         flag === 'GREEN' &&
         (prevF === 'SC' || prevF === 'SC_IN' || prevF === 'VSC' || prevF === 'VSC_ENDING')
       ) {
         scRestartBoostTimer = 12;
+        if (!gameMenu?.isVisible()) f1Audio.playFlagAlert('GREEN');
+      } else if (!gameMenu?.isVisible()) {
+        if (flag === 'SC' && prevF !== 'SC' && prevF !== 'SC_IN') f1Audio.playFlagAlert('SC');
+        else if (flag === 'VSC' && prevF !== 'VSC' && prevF !== 'VSC_ENDING') f1Audio.playFlagAlert('VSC');
+        else if ((flag === 'RED' || flag === 'RED_RETURN') && prevF !== 'RED' && prevF !== 'RED_RETURN') {
+          f1Audio.playFlagAlert('RED');
+        }
       }
+      if (flag !== 'PRE_START') prevStartLightsCount = 0;
       sceneCtrl.setRaceFlag(flag);
       if (flag === 'RED') {
         enterRedFlagPitLaneService();
@@ -1183,7 +2774,36 @@ const rules = createRaceRules(
             : 'warn';
       showToast(detail, variant, 2800);
 
+      if (
+        weekend.getMeta().kind === 'RACE' &&
+        ((flag === 'SC' && prevF !== 'SC' && prevF !== 'SC_IN') ||
+          (flag === 'VSC' && prevF !== 'VSC' && prevF !== 'VSC_ENDING'))
+      ) {
+        const viewed = drivers[viewedCarIdx === 1 ? 1 : 0];
+        const targetDrv = viewed && viewed.isPlayer && !viewed.dnf ? viewed : drivers.find((x) => x.isPlayer && !x.dnf);
+        if (targetDrv) {
+          const isSc = flag === 'SC';
+          const scInfo = getScFreePitInfo(targetDrv.id as 0 | 1, weekend.getMeta().id === 'SPRINT');
+          const wxNow = weather.getSnapshot(Math.max(1, ...carLaps));
+          displayRadioExchange(
+            teamRadio.maybeEmitSpontaneous(
+              targetDrv,
+              isSc ? 'SC_DEPLOYED' : 'VSC_DEPLOYED',
+              undefined,
+              buildRadioContext(targetDrv, flag, wxNow, true, scInfo),
+            ),
+            isSc ? 'race:sc_deployed' : 'race:vsc_deployed',
+            () =>
+              !targetDrv.dnf &&
+              (isSc
+                ? rules.getFlag() === 'SC' || rules.getFlag() === 'SC_IN'
+                : rules.getFlag() === 'VSC' || rules.getFlag() === 'VSC_ENDING'),
+          );
+        }
+      }
+
       if (flag === 'CHEQUERED' && weekend.getMeta().kind === 'RACE') {
+        if (!gameMenu?.isVisible()) f1Audio.playCrowdCheer();
         const raceMeta = weekend.getMeta();
         const isSprintSession = raceMeta.id === 'SPRINT';
         for (const d of drivers) {
@@ -1209,6 +2829,7 @@ const rules = createRaceRules(
               : 'SPRINT COMPLETE · SETUP UNLOCKED FOR GP QUALIFYING',
             'info',
           );
+          showToast('🔓 PARC FERMÉ RE-OPENED · UBAH SETUP SEBELUM GP QUALIFYING', 'info', 4200);
         } else {
           let fastestPitTeam: string | null = null;
           let fastestPitSec = Infinity;
@@ -1221,12 +2842,34 @@ const rules = createRaceRules(
           }
           const lapsByCarId: Record<number, number> = {};
           for (const d of drivers) lapsByCarId[d.id] = Math.max(0, carLaps[d.id] ?? 0);
+          recordStewardPoints();
           gameMenu?.recordRaceResult(sortedEnd, fastestLapDriverId, damages, fastestPitTeam, {
             lapsByCarId,
-            scheduledLaps: TOTAL_LAPS,
+            scheduledLaps: GP_TOTAL_LAPS,
           });
         }
         launchPostRaceCeremony(sortedEnd);
+        const finishTarget =
+          sortedEnd.find((d) => d.isPlayer && !d.dnf && !d.dsq) ?? sortedEnd.find((d) => d.isPlayer);
+        if (finishTarget) {
+          const wxEnd = weather.getSnapshot(Math.max(1, ...carLaps));
+          displayRadioExchange(
+            teamRadio.maybeEmitSpontaneous(
+              finishTarget,
+              'FINISH_RESULT',
+              {
+                pos: finishTarget.position,
+                isDnf: finishTarget.dnf || finishTarget.dsq,
+                isSprint: isSprintSession,
+                circuit: getActiveCircuitShortName(),
+              },
+              buildRadioContext(finishTarget, flag, wxEnd, true),
+            ),
+            `${finishTarget.id}:finish`,
+            () => !postRaceOpen,
+            Infinity,
+          );
+        }
         syncUI();
       }
     },
@@ -1254,10 +2897,22 @@ const rules = createRaceRules(
 // Populate read-only active regulation info in Team HQ drawer
 document.getElementById('hq-reg-title')!.textContent = `TEAM HQ · ${ACTIVE_REGULATIONS.label.toUpperCase()}`;
 document.getElementById('hq-costcap')!.textContent = `$168.4M / $${ACTIVE_REGULATIONS.specs.costCapUsdM}M`;
-document.getElementById('hq-distance')!.textContent = `${TOTAL_LAPS} Laps (> ${ACTIVE_REGULATIONS.race.targetDistanceKm} km)`;
+document.getElementById('hq-distance')!.textContent = `${GP_TOTAL_LAPS} Laps (> ${ACTIVE_REGULATIONS.race.targetDistanceKm} km)`;
 document.getElementById('hq-pit-tyre')!.textContent = `${ACTIVE_REGULATIONS.pitLane.speedLimitKmh} km/h · ${ACTIVE_REGULATIONS.tyres.minDryCompounds} Cmpd`;
 document.getElementById('hq-pu')!.textContent = `${ACTIVE_REGULATIONS.specs.mgukMaxKw} kW · ${ACTIVE_REGULATIONS.specs.minWeightKg} kg`;
-sessionInfoEl.textContent = `LAP 18 / ${TOTAL_LAPS}`;
+sessionInfoEl.textContent = `LAP 18 / ${ACTIVE_SESSION_LAPS}`;
+
+function recordStewardPoints() {
+  const state = getCareerState();
+  if (!gameMenu || state.raceCompletedThisRound) return;
+  for (const decision of raceDirector.getDecisions()) {
+    const id = drivers[decision.carId]?.dbId;
+    if (!id || decision.stage !== 'PENALTY') continue;
+    const offence = decision.offence + ' ' + decision.reason;
+    if (/unsafe[ _-]*release/i.test(offence)) addLicencePenalty(state, id, 1, 'Unsafe release');
+    else if (/collision|contact|tabrakan/i.test(offence)) addLicencePenalty(state, id, 2, 'Collision');
+  }
+}
 
 const raceDirector = createRaceDirector(drivers.length, {
   onNotice(dec: StewardDecision) {
@@ -1344,6 +2999,9 @@ const sceneCtrl = createRaceScene(
     } else {
       if (rules.getFlag() !== 'CHEQUERED') {
         carLaps[carIdx] += 1;
+        if (wkMeta.id === 'SPRINT' && carLaps[carIdx] > ACTIVE_SESSION_LAPS) {
+          rules.triggerFlag('CHEQUERED');
+        }
       }
       if (carLapCleanFull[carIdx] && carLapElapsed[carIdx] > activeCircuit.refLapSec * 0.8) {
         carLapStartMs[carIdx] = carLapElapsed[carIdx];
@@ -1366,15 +3024,19 @@ const sceneCtrl = createRaceScene(
     carSectorElapsed[carIdx] = 0;
     carCurSector[carIdx] = 0;
     if (carIdx === viewedCarIdx) {
+      const dayTag = formatSessionDay(getRound(activeRoundNumber), wkMeta.id);
       sessionInfoEl.textContent =
         wkMeta.kind === 'RACE'
-          ? `LAP ${Math.min(carLaps[carIdx], TOTAL_LAPS)}/${TOTAL_LAPS} · ${drivers[carIdx].code}`
-          : `${wkMeta.id} · ${formatClockSec(weekend.getClockSec())} · ${drivers[carIdx].code}`;
+          ? `${dayTag} · LAP ${Math.min(carLaps[carIdx], ACTIVE_SESSION_LAPS)}/${ACTIVE_SESSION_LAPS} · ${drivers[carIdx].code}`
+          : `${dayTag} · ${formatClockSec(weekend.getClockSec())} · ${drivers[carIdx].code}`;
     }
   },
   (carA, carB, severity, kind, relSpeedKmh = 22) => {
     const offender = drivers[carA];
     const victim = carB >= 0 ? drivers[carB] : null;
+    if (carA === viewedCarIdx || carB === viewedCarIdx) {
+      viewedLockupIntensity = Math.max(viewedLockupIntensity, severity === 'SEVERE' ? 1.0 : 0.75);
+    }
     const mult = severity === 'SEVERE' ? 58 : severity === 'MODERATE' ? 28 : 10;
 
     // Apply realistic component damage by collision type
@@ -1388,6 +3050,7 @@ const sceneCtrl = createRaceScene(
 
     if (severity === 'SEVERE') {
       offender.dnf = true;
+      emitPlayerDnfRadio(offender);
       const wSt = sceneCtrl.getWreckClearanceStatus();
       const estMin = (Math.max(110, wSt.maxRemainingSec) / 60).toFixed(1);
       const estLaps = Math.max(1, Math.round(Math.max(110, wSt.maxRemainingSec) / 115));
@@ -1428,9 +3091,14 @@ const sceneCtrl = createRaceScene(
 
     // Send every collision through FIA Race Director 2-stage steward review instead of instant blind penalty
     const wxNow = weather.getSnapshot(carLaps[carA]);
+    const contactEmoDelta = severity === 'SEVERE' ? -8 : severity === 'MODERATE' ? -7 : -5;
     for (const involved of victim ? [offender, victim] : [offender]) {
       weekendIncidents.add(involved.id);
       liveConfidence[involved.id]?.event('CONTACT');
+      if (!involved.dnf) {
+        const wingDmgExtra = involved.damage.frontWing < 65 ? -1 : 0;
+        adjustDriverEmotion(involved, Math.max(-8, contactEmoDelta + wingDmgExtra));
+      }
     }
     raceDirector.reportCollision({
       offenderId: carA,
@@ -1464,6 +3132,9 @@ const sceneCtrl = createRaceScene(
     },
     onMistake(car, kind) {
       liveConfidence[car]?.event(kind);
+      if (car === viewedCarIdx) {
+        viewedLockupIntensity = Math.max(viewedLockupIntensity, kind === 'LOCKUP' ? 1.0 : 0.55);
+      }
       if (car === viewedCarIdx || drivers[car].isPlayer) {
         const code = drivers[car].code;
         showToast(kind === 'LOCKUP' ? `LOCK-UP · ${code}` : `OFF LINE · ${code}`, 'warn', 2000);
@@ -1481,15 +3152,33 @@ const sceneCtrl = createRaceScene(
     },
   },
   (carIdx, compound, repairedWing, stationarySec, tyreChangeSec, servedPenaltySec) => {
-    if (tyreChangeSec > 3.5) liveConfidence[carIdx]?.event('SLOW_STOP');
     const d = drivers[carIdx];
+    if (tyreChangeSec > 3.5) {
+      liveConfidence[carIdx]?.event('SLOW_STOP');
+      if (weekend.getMeta().kind === 'RACE') {
+        adjustDriverEmotion(d, tyreChangeSec > 5.0 ? -7 : -5);
+        if (d.isPlayer && !d.dnf) {
+          const wxPit = weather.getSnapshot(Math.max(1, ...carLaps));
+          displayRadioExchange(
+            teamRadio.maybeEmitSpontaneous(
+              d,
+              'PIT_SLOW_STOP',
+              { pitSec: stationarySec, tyreChangeSec },
+              buildRadioContext(d, rules.getFlag(), wxPit, true),
+            ),
+            `${d.id}:slow_stop`,
+            () => !d.dnf && rules.getFlag() !== 'CHEQUERED' && rules.getFlag() !== 'RED',
+          );
+        }
+      }
+    }
     // TASK-10: pit stop RACE memakai set dari sisa alokasi weekend (Fresh 100% / Scrubbed 92–96%).
     let nextTyreLife = 100;
     if (weekend.getMeta().kind === 'RACE') {
       const pitSet = mountPitSet(tyreAllocation, carIdx, compound);
       if (pitSet) {
         nextTyreLife = pitSet.lifePct;
-        saveWeekendTyreAllocation(tyreAllocation);
+        saveSlotTyreAllocation(tyreAllocation);
       }
     }
     d.tyre = compound;
@@ -1527,6 +3216,7 @@ const sceneCtrl = createRaceScene(
     }
     if (!d.usedCompounds.includes(compound)) d.usedCompounds.push(compound);
     physics.onPitComplete(carIdx, compound);
+    if (carIdx < 2 && weekend.getMeta().kind === 'RACE') notePlanStop(carIdx as 0 | 1, compound);
 
     // Record Pit Stop & evaluate Fastest Pit Stop Award (based on stationary service time)
     const prevBest = pitStopHistory.reduce(
@@ -1640,6 +3330,7 @@ const sceneCtrl = createRaceScene(
   },
   getCircuitIdForRound(activeRoundNumber),
   getCareerState().pitGarageOrder,
+  customGarageTeam(),
 );
 
 function getTyreClass(t: TyreCompound): string {
@@ -1765,6 +3456,9 @@ let lastLbFlText = '';
 let lastLbFlHidden = true;
 let lastLbHtml = '';
 
+let lbScrolled = false;
+lbListEl.addEventListener('scroll', () => { lbScrolled = lbListEl.scrollTop > 0; }, { passive: true });
+
 function renderLeaderboard(force = false) {
   const now = performance.now();
   if (!force && now - lastLbRenderMs < 240) return;
@@ -1808,7 +3502,6 @@ function renderLeaderboard(force = false) {
     ? Math.max(0, Math.min(Math.max(0, sorted.length - compactRows), focusRank - Math.floor(compactRows / 2)))
     : 0;
   const visible = compact ? sorted.slice(startRank, startRank + compactRows) : sorted;
-  const prevScrollTop = lbListEl.scrollTop;
   const lbRowHtml = visible
     .map((d, visibleIdx) => {
       const rankIdx = compact ? startRank + visibleIdx : visibleIdx;
@@ -1882,8 +3575,8 @@ function renderLeaderboard(force = false) {
   if (nextHtml !== lastLbHtml) {
     lbListEl.innerHTML = nextHtml;
     lastLbHtml = nextHtml;
-    if (compact) lbListEl.scrollTop = 0;
-    else lbListEl.scrollTop = prevScrollTop;
+    // Same-height rows keep their scroll position; touching scrollTop here would force a layout.
+    if (compact && lbScrolled) lbListEl.scrollTop = 0;
   }
 }
 
@@ -1941,6 +3634,115 @@ const cardWarnings = [0, 1].map(i => {
   };
 });
 
+/** Mobile HUD: live race info that fills the space next to the speed dial. */
+const cardInfo = [0, 1].map((i) => {
+  const root = document.createElement('div');
+  root.className = 'drv-info';
+  root.innerHTML = `<div class="di-gaps"><span></span><span></span></div>
+    ${['TYRE', 'FUEL', 'ERS', 'CONF'].map((k) => `<div class="di-bar" data-res="${k}"><i>${k}</i><u><b></b></u><em></em></div>`).join('')}
+    <div class="di-foot"><span class="di-plan"></span><span class="di-mood"></span></div>`;
+  document.getElementById(`drv-box-${i}`)!.append(root);
+  const [ahead, behind] = root.querySelectorAll<HTMLElement>('.di-gaps span');
+  const [tyre, fuel, ers, conf] = Array.from(root.querySelectorAll<HTMLElement>('.di-bar'), (row) => ({
+    row, fill: row.querySelector('b')!, value: row.querySelector('em')!,
+  }));
+  return {
+    ahead, behind, tyre, fuel, ers, conf,
+    plan: root.querySelector<HTMLElement>('.di-plan')!,
+    mood: root.querySelector<HTMLElement>('.di-mood')!,
+  };
+});
+
+const SHORT_MOOD: Record<string, string> = {
+  PUMPED: 'PMP',
+  FOCUSED: 'FOC',
+  CALM: 'CLM',
+  FRUSTRATED: 'FRS',
+  FURIOUS: 'FUR',
+};
+const WIDE_CARDS_MQ = window.matchMedia('(min-width: 1100px)');
+
+const scrolledPanels = new WeakSet<EventTarget>();
+document.addEventListener('scroll', (e) => { if (e.target) scrolledPanels.add(e.target); }, { capture: true, passive: true });
+/** Scrolls to the top with the next frame, so a tap handler never forces its own layout. */
+function resetScroll(el: Element) {
+  if (scrolledPanels.delete(el)) requestAnimationFrame(() => { el.scrollTop = 0; });
+}
+
+function setText(el: HTMLElement, text: string) {
+  if (el.textContent !== text) el.textContent = text;
+}
+
+function setInfoBar(bar: (typeof cardInfo)[number]['tyre'], pct: number, text: string, level: '' | 'amber' | 'red') {
+  const width = `${Math.round(Math.max(0, Math.min(100, pct)))}%`;
+  if (bar.fill.style.width !== width) bar.fill.style.width = width;
+  if (bar.row.dataset.level !== level) bar.row.dataset.level = level;
+  setText(bar.value, text);
+}
+
+function syncCardInfo(i: 0 | 1, sorted: DriverState[], fuelKg: number) {
+  const d = drivers[i];
+  const info = cardInfo[i];
+  const meta = weekend.getMeta();
+  const isRace = meta.kind === 'RACE';
+  if (isRace) {
+    const rank = sorted.indexOf(d);
+    const ahead = sorted[rank - 1];
+    const behind = sorted[rank + 1];
+    setText(info.ahead, d.dnf ? 'OUT' : ahead ? `▲ ${ahead.code} +${Math.max(0, d.gapSeconds - ahead.gapSeconds).toFixed(1)}` : '▲ LEADER');
+    setText(info.behind, d.dnf || !behind || behind.dnf ? '▼ —' : `▼ ${behind.code} +${Math.max(0, behind.gapSeconds - d.gapSeconds).toFixed(1)}`);
+  } else {
+    const best = weekend.getBestLap(i);
+    const hasBest = Number.isFinite(best) && best > 0;
+    setText(info.ahead, `BEST ${hasBest ? formatLapTime(best) : '—'}`);
+    setText(info.behind, !hasBest ? 'P1 —' : d.position === 1 ? 'P1 ★' : `P1 +${d.gapSeconds.toFixed(2)}`);
+  }
+
+  setInfoBar(info.tyre, d.tyreLife, `${Math.round(d.tyreLife)}%`, d.tyreLife < 25 ? 'red' : d.tyreLife < 45 ? 'amber' : '');
+  const burnPerLap = 1.78 * activeCircuit.lengthM / 5412;
+  if (isRace) {
+    const margin = fuelKg / burnPerLap - Math.max(0, ACTIVE_SESSION_LAPS - carLaps[i] + (hasCrossedLaunchSf[i] ? 1 - lapFracFromSf(sceneCtrl.getCarTrackT(i)) : 1));
+    setInfoBar(info.fuel, (fuelKg / Math.max(1, burnPerLap * ACTIVE_SESSION_LAPS)) * 100,
+      `${margin >= 0 ? '+' : ''}${margin.toFixed(1)}L`, margin < -0.5 ? 'red' : margin < 0 ? 'amber' : '');
+  } else setInfoBar(info.fuel, fuelKg, `${Math.round(fuelKg)}kg`, '');
+  setInfoBar(info.ers, d.ersSoc, `${Math.round(d.ersSoc)}%`, d.ersSoc < 12 ? 'red' : d.ersSoc < 25 ? 'amber' : '');
+  const confidence = confidenceOf(i);
+  setInfoBar(info.conf, confidence, `${confidence}%`, confidence < 30 ? 'red' : confidence < 50 ? 'amber' : '');
+  setText(info.mood, `${SHORT_MOOD[d.emotion.mood] ?? 'FOC'} ${Math.round(d.emotion.stability)}`);
+  if (info.mood.dataset.mood !== d.emotion.mood) info.mood.dataset.mood = d.emotion.mood;
+
+  if (!isRace) {
+    const pit = sceneCtrl.getPitInfo(i);
+    const inGar = sceneCtrl.isCarInGarage(i);
+    const rp = weekend.getRunPhase(i);
+    const timedPhaseShort = weekend.isEliminated(i)
+      ? 'OUT'
+      : pit.phase === 'GARAGE_EXIT' || pit.phase === 'EXIT'
+        ? 'OUTLAP'
+        : pit.phase === 'GARAGE_ENTRY' || pit.phase === 'ENTRY' || pit.phase === 'BOX' || pit.requested
+          ? 'INLAP'
+          : inGar
+            ? 'IN GARAGE'
+            : rp === 'FLYING'
+              ? 'FLYING'
+              : rp === 'INLAP'
+                ? 'INLAP'
+                : 'OUTLAP';
+    setText(info.plan, `${meta.id} · ${d.tyre[0]} · ${timedPhaseShort}`);
+    if (info.plan.dataset.status) delete info.plan.dataset.status;
+  } else {
+    const next = getLiveNextStop(i);
+    const left = next ? next.lap - carLaps[i] : 0;
+    setText(info.plan, d.dnf ? 'RETIRED'
+      : d.inPit ? 'IN PIT LANE'
+        : d.pitRequested ? `BOX NOW → ${d.pendingPitCompound[0]}`
+          : next ? `BOX L${next.lap} → ${next.compound[0]}${left > 0 ? ` · ${left}L` : ' · NOW'}`
+            : getLivePlan(i) ? 'NO MORE STOPS' : `PIT → ${d.pendingPitCompound[0]}`);
+    const state = !d.dnf && next && !d.inPit ? getPlanStatus(next, carLaps[i]) : '';
+    if (info.plan.dataset.status !== state) info.plan.dataset.status = state;
+  }
+}
+
 function updateWarning(driver: number, icon: SVGElement, level: '' | 'amber' | 'red', label: string) {
   const previous = icon.dataset.level ?? '';
   if (level && icon.getAttribute('aria-label') !== label) icon.setAttribute('aria-label', label);
@@ -1958,22 +3760,27 @@ function updateWarning(driver: number, icon: SVGElement, level: '' | 'amber' | '
 function syncUI() {
   const flag = rules.getFlag();
   const wx = weather.getSnapshot(Math.max(...carLaps));
-  document.getElementById('rv-weather')!.textContent = WX_SHORT[wx.condition];
-  document.getElementById('rv-temps')!.textContent = `${Math.round(wx.airTempC)}° / ${Math.round(wx.trackTempC)}°`;
-  document.getElementById('rv-wind')!.textContent = `${Math.round(wx.windKmh)} km/h`;
+  setText(document.getElementById('rv-weather')!, WX_SHORT[wx.condition]);
+  setText(document.getElementById('rv-temps')!, `${Math.round(wx.airTempC)}° / ${Math.round(wx.trackTempC)}°`);
+  setText(document.getElementById('rv-wind')!, `${Math.round(wx.windKmh)} km/h`);
   // 06-grip: the mobile detail strip reads the same HUD weather snapshot (live while open).
-  gripDetailWxEl.textContent = WX_SHORT[wx.condition];
-  gripDetailAirEl.textContent = `${Math.round(wx.airTempC)}°`;
-  gripDetailTrkEl.textContent = `${Math.round(wx.trackTempC)}°`;
-  gripDetailWindEl.textContent = `${Math.round(wx.windKmh)} km/h`;
+  setText(gripDetailWxEl, WX_SHORT[wx.condition]);
+  setText(gripDetailAirEl, `${Math.round(wx.airTempC)}°`);
+  setText(gripDetailTrkEl, `${Math.round(wx.trackTempC)}°`);
+  setText(gripDetailWindEl, `${Math.round(wx.windKmh)} km/h`);
 
   const sortedAll = [...drivers].sort((a, b) => a.position - b.position);
+  document.getElementById('pit-center')!.classList.toggle('open', isPitPanelOpen());
 
   for (let i = 0; i < 2; i++) {
     const d = drivers[i];
     const phys = physics.getCar(i);
     const box = document.getElementById(`drv-box-${i}`)!;
     box.classList.toggle('active', viewedCarIdx === i);
+    if (box.dataset.teamColor !== d.teamColor) {
+      box.dataset.teamColor = d.teamColor;
+      box.style.setProperty('--drv-team-color', d.teamColor);
+    }
     const wantCode = d.code;
     const codeEl = box.querySelector('.drv-code');
     if (codeEl && codeEl.textContent !== wantCode) codeEl.textContent = wantCode;
@@ -1984,6 +3791,8 @@ function syncUI() {
     const lifeEl = box.querySelector('.drv-life');
     if (lifeEl && lifeEl.textContent !== wantLife) lifeEl.textContent = wantLife;
 
+    if (cornerCards.matches) syncCardInfo(i as 0 | 1, sortedAll, phys.fuelKg);
+
     const spd = d.dnf ? 0 : sceneCtrl.getCarSpeedKmh(i);
     const accel = d.dnf ? 0 : sceneCtrl.getCarAccelMs2(i);
     const { gear, rpm } = computeGearAndRpm(spd, flag === 'PRE_START');
@@ -1992,22 +3801,22 @@ function syncUI() {
     const frontAeroOpen = allowedAero !== 'OFF' && (d.aeroMode === 'X' || (d.aeroMode === 'AUTO' && inStraight));
     const momActive = d.ersMode === 'MOM' && rules.isOvertakeEnabled(carLaps[i]) && d.overtakeEligible && d.ersSoc > 2;
 
-    document.getElementById(`d${i}-pos`)!.textContent = d.dnf ? 'NC' : String(d.position);
+    setText(document.getElementById(`d${i}-pos`)!, d.dnf ? 'NC' : String(d.position));
     document.getElementById(`d${i}-auto-badge`)!.classList.toggle('hidden', !autoManagePlayer);
 
     const aeroPill = document.getElementById(`d${i}-aero-btn`)!;
-    aeroPill.textContent = d.aeroMode === 'X' ? 'X-AERO' : d.aeroMode === 'Z' ? 'Z-AERO' : 'AERO';
+    setText(aeroPill, d.aeroMode === 'X' ? 'X-AERO' : d.aeroMode === 'Z' ? 'Z-AERO' : 'AERO');
     aeroPill.className = `drv-aero-pill${momActive ? ' mom' : frontAeroOpen ? ' active' : ''}`;
 
     const st = sceneCtrl.getAIStatus(i);
     const aiPill = document.getElementById(`d${i}-ai-pill`)!;
-    aiPill.textContent = d.dnf
+    setText(aiPill, d.dnf
       ? 'DNF'
       : cornerCards.matches
         ? tacticsRestriction(flag) || (st.mode === 'ALT_LINE' ? 'ALT' : st.mode)
       : st.attackPlan && st.attackPlan !== 'NONE'
         ? (PLAN_LABEL[st.attackPlan] ?? AI_LABEL[st.mode] ?? st.mode)
-        : (AI_LABEL[st.mode] ?? st.mode);
+        : (AI_LABEL[st.mode] ?? st.mode));
     aiPill.className = `ai-pill${
       d.dnf || st.mode === 'MISTAKE'
         ? ' mistake'
@@ -2020,14 +3829,7 @@ function syncUI() {
 
     const emoPill = document.getElementById(`d${i}-emo-pill`);
     if (emoPill) {
-      const shortMood: Record<string, string> = {
-        PUMPED: 'PMP',
-        FOCUSED: 'FOC',
-        CALM: 'CLM',
-        FRUSTRATED: 'FRS',
-        FURIOUS: 'FUR',
-      };
-      emoPill.textContent = `${shortMood[d.emotion.mood] ?? 'FOC'} ${Math.round(d.emotion.stability)}`;
+      setText(emoPill, `${SHORT_MOOD[d.emotion.mood] ?? 'FOC'} ${Math.round(d.emotion.stability)}`);
       emoPill.className = `emo-pill ${d.emotion.mood.toLowerCase()}`;
       let badge = document.getElementById(`d${i}-confidence`);
       if (!badge) {
@@ -2036,23 +3838,23 @@ function syncUI() {
         badge.style.cssText = 'font-size:10px;white-space:nowrap;background:#142638;color:#88ead9;padding:2px 5px;border-radius:4px';
         emoPill.after(badge);
       }
-      badge.textContent = confidenceBadge(i);
+      setText(badge, WIDE_CARDS_MQ.matches ? confidenceBadge(i) : `CONF ${confidenceOf(i)}%`);
     }
 
     const pitInfo = sceneCtrl.getPitInfo(i);
     const pitBadge = document.getElementById(`d${i}-pit-badge`)!;
     if (d.dnf) {
-      pitBadge.textContent = 'OUT';
+      setText(pitBadge, 'OUT');
       pitBadge.classList.remove('hidden');
     } else if (pitInfo.phase !== 'NONE' || pitInfo.requested) {
-      pitBadge.textContent = pitInfo.phase !== 'NONE' ? 'PIT' : `IN ${pitInfo.compound[0]}`;
+      setText(pitBadge, pitInfo.phase !== 'NONE' ? 'PIT' : `IN ${pitInfo.compound[0]}`);
       pitBadge.classList.remove('hidden');
     } else {
       pitBadge.classList.add('hidden');
     }
 
     const dot = document.getElementById(`d${i}-tyre-dot`)!;
-    dot.textContent = d.tyre[0];
+    setText(dot, d.tyre[0]);
     dot.className = `tyre-dot ${getTyreClass(d.tyre)}`;
 
     // Sync active tab panes
@@ -2074,22 +3876,22 @@ function syncUI() {
     document.getElementById(`d${i}-arc-thr`)!.setAttribute('stroke-dashoffset', (100 - thrPct).toFixed(1));
     document.getElementById(`d${i}-arc-brk`)!.setAttribute('stroke-dashoffset', (100 - brkPct).toFixed(1));
 
-    document.getElementById(`d${i}-spd`)!.textContent = d.dnf ? 'OUT' : String(Math.round(spd));
-    document.getElementById(`d${i}-rpm`)!.textContent = d.dnf ? '—' : String(Math.round(rpm));
-    document.getElementById(`d${i}-gear`)!.textContent = d.dnf ? '—' : gear === 0 ? 'N' : String(gear);
+    setText(document.getElementById(`d${i}-spd`)!, d.dnf ? 'OUT' : String(Math.round(spd)));
+    setText(document.getElementById(`d${i}-rpm`)!, d.dnf ? '—' : String(Math.round(rpm)));
+    setText(document.getElementById(`d${i}-gear`)!, d.dnf ? '—' : gear === 0 ? 'N' : String(gear));
 
     const drsPill = document.getElementById(`d${i}-drs-pill`)!;
     const showMom = !d.dnf && momActive;
     drsPill.setAttribute('class', showMom ? 'dial-drs mom' : !d.dnf && frontAeroOpen ? 'dial-drs active' : 'dial-drs');
-    document.getElementById(`d${i}-drs-txt`)!.textContent = showMom ? 'MOM' : 'AERO';
+    setText(document.getElementById(`d${i}-drs-txt`)!, showMom ? 'MOM' : 'AERO');
 
-    document.getElementById(`d${i}-lap-cur`)!.textContent = d.dnf
+    setText(document.getElementById(`d${i}-lap-cur`)!, d.dnf
       ? 'DNF'
       : carLapElapsed[i] > 0.1
         ? formatLapTime(carLapElapsed[i])
-        : '0:00.0';
+        : '0:00.0');
     const lastLapEl = document.getElementById(`d${i}-lap-last`)!;
-    lastLapEl.textContent = formatLapTime(carLapStartMs[i]);
+    setText(lastLapEl, formatLapTime(carLapStartMs[i]));
     lastLapEl.className =
       d.id === fastestLapDriverId
         ? 'fl-purple'
@@ -2108,28 +3910,29 @@ function syncUI() {
     }
 
     const compound = document.getElementById(`d${i}-tel-compound`)!;
-    compound.textContent = d.tyre[0];
+    setText(compound, d.tyre[0]);
     compound.title = d.tyre;
-    document.getElementById(`d${i}-tel-ers`)!.textContent = `${Math.round(d.ersSoc)}%`;
+    setText(document.getElementById(`d${i}-tel-ers`)!, `${Math.round(d.ersSoc)}%`);
     const telTyreEl = document.getElementById(`d${i}-tel-tyre`)!;
-    telTyreEl.textContent = `${Math.round(d.tyreLife)}%·${Math.round(d.tyreTemp)}°`;
-    telTyreEl.className = d.tyreLife < 30 || d.tyreTemp > 112 ? 'crit' : d.tyreLife < 55 || d.tyreTemp > 105 ? 'warn' : '';
-    document.getElementById(`d${i}-tel-fuel`)!.textContent = `${phys.fuelKg.toFixed(0)}kg`;
+    const tZone = getTyreThermalZone(d.tyre, d.tyreTemp);
+    setText(telTyreEl, `${Math.round(d.tyreLife)}%·${Math.round(d.tyreTemp)}°`);
+    telTyreEl.className = d.tyreLife < 30 || tZone === 'over' ? 'crit' : d.tyreLife < 55 || tZone === 'hot' ? 'warn' : '';
+    setText(document.getElementById(`d${i}-tel-fuel`)!, `${phys.fuelKg.toFixed(0)}kg`);
 
     // Tab 2 (SET): F1 Manager 3-Column (PACE | FUEL | ERS)
     const setCmpdEl = document.getElementById(`d${i}-set-cmpd`)!;
     setCmpdEl.title = d.tyre;
-    setCmpdEl.textContent = d.tyre[0];
+    setText(setCmpdEl, d.tyre[0]);
     setCmpdEl.className = `set-tyre-mini ${getTyreClass(d.tyre)}`;
 
     const setTyrePctEl = document.getElementById(`d${i}-set-tyre-pct`)!;
-    setTyrePctEl.textContent = `${Math.round(d.tyreLife)}%`;
+    setText(setTyrePctEl, `${Math.round(d.tyreLife)}%`);
     setTyrePctEl.className = `set-val ${d.tyreLife < 30 ? 'red' : d.tyreLife < 55 ? 'amber' : 'cyan'}`;
 
     const setTyreTmpEl = document.getElementById(`d${i}-set-tyre-tmp`)!;
-    setTyreTmpEl.textContent = `${Math.round(d.tyreTemp)}°C`;
-    const heat = d.tyreTemp >= 110 ? 'red' : d.tyreTemp >= 102 ? 'amber' : '';
-    setTyreTmpEl.className = `set-val ${heat}`;
+    setText(setTyreTmpEl, `${Math.round(d.tyreTemp)}°C`);
+    const heat = tZone === 'over' ? 'red' : tZone === 'hot' ? 'amber' : '';
+    setTyreTmpEl.className = `set-val ${heat || (tZone === 'cold' ? 'cyan' : '')}`;
     const warnings = cardWarnings[i];
     updateWarning(i, warnings.tyre, heat, `Suhu ban ${heat === 'red' ? 'kritis' : 'tinggi'} ${setTyreTmpEl.textContent}`);
 
@@ -2144,14 +3947,14 @@ function syncUI() {
 
     // carLaps is one-based. Count progress only after crossing the start line.
     const progress = hasCrossedLaunchSf[i] ? lapFracFromSf(sceneCtrl.getCarTrackT(i)) : 0;
-    const remLaps = Math.max(0, TOTAL_LAPS - Math.max(0, carLaps[i] - 1) - progress);
+    const remLaps = Math.max(0, ACTIVE_SESSION_LAPS - Math.max(0, carLaps[i] - 1) - progress);
     const margin = phys.fuelBurnPerLap > 0 ? phys.fuelKg / phys.fuelBurnPerLap - remLaps : null;
-    document.getElementById(`d${i}-set-fuel-kg`)!.textContent = `${phys.fuelKg.toFixed(1)}kg`;
+    setText(document.getElementById(`d${i}-set-fuel-kg`)!, `${phys.fuelKg.toFixed(1)}kg`);
     const fuelDlEl = document.getElementById(`d${i}-set-fuel-dl`)!;
     const delta = margin === null ? '' : Math.abs(margin).toFixed(1);
-    fuelDlEl.textContent = margin === null ? '—' : margin === 0 ? '0.0 lap'
+    setText(fuelDlEl, margin === null ? '—' : margin === 0 ? '0.0 lap'
       : delta === '0.0' ? (margin > 0 ? '<+0.1 lap' : '>-0.1 lap')
-      : `${margin > 0 ? '+' : '-'}${delta} lap`;
+      : `${margin > 0 ? '+' : '-'}${delta} lap`);
     fuelDlEl.className = `set-val ${!margin ? '' : margin > 0 ? 'green' : 'red'}`;
     updateWarning(i, warnings.fuel, margin !== null && margin < 0 ? 'red' : '', `Bahan bakar kurang, ${fuelDlEl.textContent}`);
 
@@ -2166,13 +3969,13 @@ function syncUI() {
 
     (document.getElementById(`d${i}-ers-bar`) as HTMLElement).style.width = `${Math.round(d.ersSoc)}%`;
     const charge = document.getElementById(`d${i}-ers-pct`)!;
-    charge.textContent = `${Math.round(d.ersSoc)}%`;
+    setText(charge, `${Math.round(d.ersSoc)}%`);
     const lowErs = d.ersSoc < 30;
     charge.parentElement!.classList.toggle('low', lowErs);
     updateWarning(i, warnings.ers, lowErs ? 'amber' : '', `ERS rendah ${charge.textContent}`);
     const harvesting = d.ersMode === 'HARVEST' || (d.ersMode === 'BALANCED' && !inStraight);
     const flow = document.getElementById(`d${i}-ers-flow`)!;
-    flow.textContent = harvesting ? '↑ CHG' : '↓ USE';
+    setText(flow, harvesting ? '↑ CHG' : '↓ USE');
     flow.classList.toggle('charging', harvesting);
     const uiErsBucket =
       d.ersMode === 'HARVEST' ? 'HARVEST' : d.ersMode === 'BALANCED' ? 'BALANCED' : 'DEPLOY';
@@ -2199,7 +4002,7 @@ function syncUI() {
         if (!rival || rival.dnf || d.dnf) return '—';
         return rival.code + ' ' + Math.max(0, offset * (rival.gapSeconds - d.gapSeconds)).toFixed(2) + 's';
       };
-      document.getElementById(`d${i}-gaps`)!.textContent = `↑ ${gap(-1)}   ↓ ${gap(1)}`;
+      setText(document.getElementById(`d${i}-gaps`)!, `↑ ${gap(-1)}   ↓ ${gap(1)}`);
     }
     document.querySelectorAll<HTMLButtonElement>(`#d${i}-atk-seg .risk-btn`).forEach((b) => {
       b.classList.toggle('active', b.dataset.val === d.tactics.overtake);
@@ -2211,15 +4014,15 @@ function syncUI() {
 
     const defBtn = document.getElementById(`d${i}-def-btn`)!;
     defBtn.classList.toggle('active', d.tactics.defend);
-    document.getElementById(`d${i}-def-val`)!.textContent = mobileTac ? (d.tactics.defend ? 'ON' : 'OFF') : d.tactics.defend ? 'ON · BLOCK' : 'OFF · YIELD';
+    setText(document.getElementById(`d${i}-def-val`)!, mobileTac ? (d.tactics.defend ? 'ON' : 'OFF') : d.tactics.defend ? 'ON · BLOCK' : 'OFF · YIELD');
 
     const kerbBtn = document.getElementById(`d${i}-kerb-btn`)!;
     kerbBtn.classList.toggle('active', d.tactics.avoidKerbs);
-    document.getElementById(`d${i}-kerb-val`)!.textContent = d.tactics.avoidKerbs ? (mobileTac ? 'AVOID' : 'AVOID · -W') : 'ATTACK';
+    setText(document.getElementById(`d${i}-kerb-val`)!, d.tactics.avoidKerbs ? (mobileTac ? 'AVOID' : 'AVOID · -W') : 'ATTACK');
 
     const holdBtn = document.getElementById(`d${i}-hold-btn`)!;
     holdBtn.classList.toggle('active', d.tactics.holdPosition);
-    document.getElementById(`d${i}-hold-val`)!.textContent = d.tactics.holdPosition ? (mobileTac ? 'HOLD' : 'HOLD POS') : 'FREE';
+    setText(document.getElementById(`d${i}-hold-val`)!, d.tactics.holdPosition ? (mobileTac ? 'HOLD' : 'HOLD POS') : 'FREE');
     for (const button of [defBtn, kerbBtn, holdBtn]) {
       button.setAttribute('aria-pressed', String(button.classList.contains('active')));
     }
@@ -2236,7 +4039,7 @@ function syncUI() {
       const unavailable = d.dnf || mate.dnf || (!isSwapping && (!closeEnough || locked));
       swapBtn.disabled = !mobileTac && unavailable;
       swapBtn.setAttribute('aria-disabled', String(unavailable));
-      swapVal.textContent = mobileTac && (d.dnf || mate.dnf) ? 'DNF'
+      setText(swapVal, mobileTac && (d.dnf || mate.dnf) ? 'DNF'
         : !isSwapping && restriction ? restriction : isSwapping
         ? d.tactics.swapYieldTo === mateIdx
           ? 'YIELDING…'
@@ -2245,19 +4048,20 @@ function syncUI() {
           ? 'TOO FAR'
           : isLeadMate
             ? `LET ${mate.code}`
-            : `ASK ${mate.code}`;
+            : `ASK ${mate.code}`);
     }
 
     // Tab 4 (PIT): Pirelli Circular Rings, Component Health Bars & Box CTA
     const pitRecEl = document.getElementById(`d${i}-pit-rec`)!;
     const recommendation = wx.recommendedTyre;
     pitRecEl.title = `REC: ${recommendation}`;
-    if (!pitRecEl.dataset.held) pitRecEl.textContent = pitRecEl.title;
+    if (!pitRecEl.dataset.held) setText(pitRecEl, pitRecEl.title);
     pitRecEl.className = `pit-rec-tag${recommendation === 'WET' ? ' wet' : recommendation === 'INTER' ? ' inter' : ''}`;
 
-    const cmpdOk = rules.checkMandatoryTyres(d.usedCompounds);
+    const isSprintSession = weekend.getMeta().id === 'SPRINT';
+    const cmpdOk = isSprintSession || rules.checkMandatoryTyres(d.usedCompounds);
     const cmpdTag = document.getElementById(`d${i}-cmpd-tag`)!;
-    cmpdTag.textContent = cmpdOk ? '2-CMPD ✓' : '1-CMPD !';
+    setText(cmpdTag, isSprintSession ? 'SPRINT · NO-STOP' : cmpdOk ? '2-CMPD ✓' : '1-CMPD !');
     cmpdTag.className = `cmpd-tag${cmpdOk ? '' : ' warn'}`;
 
     const mobilePit = cornerCards.matches;
@@ -2268,7 +4072,7 @@ function syncUI() {
     const selected = pitDraft[i] ?? (mobilePit && (pitInfo.requested || pitLocked) && !d.dnf
       ? pitInfo.compound : d.pendingPitCompound);
     const swapPit = document.getElementById('pit-swap-' + i)!;
-    swapPit.textContent = '⇄ ' + drivers[1 - i].code;
+    setText(swapPit, '⇄ ' + drivers[1 - i].code);
     document.querySelectorAll<HTMLButtonElement>(`#d${i}-pit-cmpds .pp-ring`).forEach((b) => {
       const active = b.dataset.cmpd === selected;
       b.classList.toggle('active', active);
@@ -2278,7 +4082,7 @@ function syncUI() {
     const setDmgBar = (part: string, val: number, extraWarn = '') => {
       const cls = dmgClass(val);
       const valEl = document.getElementById(`d${i}-dmg-${part}`)!;
-      valEl.textContent = `${Math.round(val)}%${extraWarn}`;
+      setText(valEl, `${Math.round(val)}%${extraWarn}`);
       valEl.className = cls;
       const barEl = document.getElementById(`d${i}-bar-${part}`) as HTMLElement;
       barEl.style.width = `${Math.round(val)}%`;
@@ -2288,19 +4092,18 @@ function syncUI() {
     setDmgBar('flr', d.damage.floor);
     setDmgBar('pu', d.damage.powerUnit);
 
-    const extra = (d.damage.frontWing < 65 ? 5.5 : 0) + d.unservedPenaltySec;
-    const loss = 23 + (mobilePit ? extra : 0);
-    const myProg = carLaps[i] + sceneCtrl.getCarTrackT(i) - loss / activeCircuit.refLapSec;
-    const rejoinP =
-      sortedAll.filter((x) => !x.dnf && x.id !== d.id && carLaps[x.id] + sceneCtrl.getCarTrackT(x.id) > myProg)
-        .length + 1;
-    document.getElementById(`d${i}-rejoin`)!.textContent = `P${rejoinP}`;
+    const loss = getLivePitLossSec(d);
+    const rejoinP = estimateRejoin(drivers, i, loss, rejoinBuf).position;
+    const isRaceNow = weekend.getMeta().kind === 'RACE';
+    syncPlanBar(`d${i}-plan`, document.querySelector(`#d${i}-pane-pit .pit-meta-bar`), i as 0 | 1, isRaceNow);
+    syncSetPlanStrip(i as 0 | 1, isRaceNow);
+    setText(document.getElementById(`d${i}-rejoin`)!, `P${rejoinP}`);
 
     const pitBtn = document.querySelector<HTMLButtonElement>(`#d${i}-pit-btn`)!;
     pitBtn.classList.toggle('armed', pitInfo.requested && pitInfo.phase === 'NONE');
     pitBtn.disabled = mobilePit && pitLocked;
     if (mobilePit) {
-      document.getElementById(`d${i}-rejoin`)!.textContent = d.dnf ? '—' : `~${loss}s · P${rejoinP}`;
+      setText(document.getElementById(`d${i}-rejoin`)!, d.dnf ? '—' : `~${loss.toFixed(1)}s · P${rejoinP}`);
       const action = d.dnf ? 'DNF' : pitInfo.phase === 'BOX' ? `IN BOX ${Math.ceil(pitInfo.timerSec)}s`
         : pitLocked ? pitInfo.phase : flag === 'RED' && ACTIVE_REGULATIONS.pitLane.freeRedFlagTyreChange
           ? 'GANTI' : !pitInfo.requested ? 'BOX' : selected === pitInfo.compound ? 'BATAL BOX' : 'UBAH BOX';
@@ -2313,7 +4116,7 @@ function syncUI() {
       continue;
     }
     pitBtn.removeAttribute('aria-label');
-    pitBtn.textContent = d.dnf
+    setText(pitBtn, d.dnf
       ? 'OUT'
       : pitInfo.phase === 'BOX'
         ? `IN BOX · ${Math.ceil(pitInfo.timerSec)}s`
@@ -2321,29 +4124,32 @@ function syncUI() {
           ? 'PIT LANE'
           : pitInfo.requested
             ? `CANCEL BOX · ${pitInfo.compound[0]}`
-            : `BOX THIS LAP · ${d.pendingPitCompound[0]}`;
+            : `BOX THIS LAP · ${d.pendingPitCompound[0]}`);
   }
+
+  syncStrategyCallout(wx, weekend.getMeta().kind === 'RACE');
 
   // Red Flag Pit Lane Service Modal (Interactive Free Tyre Change & Damage Repair)
   const rfModal = document.getElementById('redflag-modal')!;
   if (flag === 'RED' && redFlagServiceActive) {
     rfModal.classList.remove('hidden');
     const secLeft = Math.ceil(rules.getRedCountdownSec());
-    document.getElementById('rf-countdown')!.textContent = rules.isRedTimerHeld()
+    setText(document.getElementById('rf-countdown')!, rules.isRedTimerHeld()
       ? 'TIMER HELD'
-      : `RESTART IN ${secLeft}s`;
+      : `RESTART IN ${secLeft}s`);
     document.getElementById('rf-weather-bar')!.textContent =
       `${wx.country} · ${WX_SHORT[wx.condition]} · ${wx.waterDepthMm.toFixed(1)}mm · REC ${wx.recommendedTyre}`;
     const holdBtn = document.getElementById('rf-hold-btn')!;
     holdBtn.classList.toggle('active', rules.isRedTimerHeld());
-    holdBtn.textContent = rules.isRedTimerHeld() ? 'TIMER HELD ✓' : 'HOLD TIMER';
+    setText(holdBtn, rules.isRedTimerHeld() ? 'TIMER HELD ✓' : 'HOLD TIMER');
 
     for (let i = 0; i < 2; i++) {
       const dr = drivers[i];
-      document.getElementById(`rf-d${i}-pos`)!.textContent = dr.dnf ? 'OUT' : `P${dr.position}`;
-      document.getElementById(`rf-d${i}-cur`)!.textContent = dr.dnf
+    setText(document.getElementById(`rf-d${i}-name`)!, `${dr.code} #${dr.number}`);
+    setText(document.getElementById(`rf-d${i}-pos`)!, dr.dnf ? 'OUT' : `P${dr.position}`);
+      setText(document.getElementById(`rf-d${i}-cur`)!, dr.dnf
         ? 'DNF'
-        : `${dr.tyre[0]} ${Math.round(dr.tyreLife)}%`;
+        : `${dr.tyre[0]} ${Math.round(dr.tyreLife)}%`);
       document.getElementById(`rf-d${i}-dmg`)!.textContent =
         `FW ${Math.round(dr.damage.frontWing)}% · FLR ${Math.round(dr.damage.floor)}% · PU ${Math.round(dr.damage.powerUnit)}%`;
       document.querySelectorAll<HTMLButtonElement>(`#rf-d${i}-cmpds .pp-ring`).forEach((b) => {
@@ -2353,7 +4159,7 @@ function syncUI() {
       const repBtn = document.getElementById(`rf-d${i}-repair`) as HTMLButtonElement;
       repBtn.disabled = dr.dnf;
       repBtn.classList.toggle('active', rfChoiceRepair[i]);
-      repBtn.textContent = rfChoiceRepair[i] ? 'REPAIR ALL DAMAGE ✓ (FREE)' : 'REPAIR DAMAGE (FREE)';
+      setText(repBtn, rfChoiceRepair[i] ? 'REPAIR ALL DAMAGE ✓ (FREE)' : 'REPAIR DAMAGE (FREE)');
     }
   } else {
     rfModal.classList.add('hidden');
@@ -2369,7 +4175,7 @@ function syncUI() {
   });
   sessionInfoEl.textContent =
     wkMeta.kind === 'RACE'
-      ? `${dayTag} · LAP ${Math.min(carLaps[viewedCarIdx], TOTAL_LAPS)}/${TOTAL_LAPS} · ${drivers[viewedCarIdx].code}`
+      ? `${dayTag} · LAP ${Math.min(carLaps[viewedCarIdx], ACTIVE_SESSION_LAPS)}/${ACTIVE_SESSION_LAPS} · ${drivers[viewedCarIdx].code}`
       : `${dayTag} · ${formatClockSec(weekend.getClockSec())} · ${drivers[viewedCarIdx].code}`;
   renderTimedSessionBar();
   renderSetupModal();
@@ -2390,34 +4196,92 @@ function renderTimedSessionBar() {
     return;
   }
   bar.classList.remove('hidden');
-  document.getElementById('tsb-tag')!.textContent = formatSessionDay(
-    getRound(activeRoundNumber),
-    meta.id,
-  );
-  document.getElementById('tsb-clock')!.textContent = formatClockSec(weekend.getClockSec());
+  const tagEl = document.getElementById('tsb-tag')!;
+  const tagText = cornerCards.matches && window.innerWidth <= 640
+    ? meta.id
+    : formatSessionDay(getRound(activeRoundNumber), meta.id);
+  setText(tagEl, tagText);
+  setText(document.getElementById('tsb-clock')!, formatClockSec(weekend.getClockSec()));
 
   const updateCarBtn = (id: string, carIdx: 0 | 1) => {
     const btn = document.getElementById(id) as HTMLButtonElement | null;
     if (!btn) return;
+    const code = drivers[carIdx].code;
+    let phaseKey: string;
+    let statusText: string;
+    let actionText: string;
+    let disabled: boolean;
+    let cls: string;
     if (weekend.isEliminated(carIdx)) {
-      btn.disabled = true;
-      btn.textContent = `${drivers[carIdx].code} OUT`;
-      btn.className = 'tsb-btn';
-      return;
-    }
-    btn.disabled = false;
-    const inGar = sceneCtrl.isCarInGarage(carIdx);
-    const pit = sceneCtrl.getPitInfo(carIdx);
-    if (inGar) {
-      btn.textContent = `SEND ${drivers[carIdx].code}`;
-      btn.className = 'tsb-btn cyan';
-    } else if (pit.requested || pit.phase !== 'NONE') {
-      btn.textContent = `${drivers[carIdx].code} PITTING`;
-      btn.className = 'tsb-btn';
+      phaseKey = 'ELIM';
+      statusText = 'ELIM';
+      actionText = 'OUT';
+      disabled = true;
+      cls = 'tsb-btn tsb-car-btn';
     } else {
-      btn.textContent = `BOX ${drivers[carIdx].code}`;
-      btn.className = 'tsb-btn amber';
+      const inGar = sceneCtrl.isCarInGarage(carIdx);
+      const pit = sceneCtrl.getPitInfo(carIdx);
+      const runPhase = weekend.getRunPhase(carIdx);
+      if (pit.phase === 'GARAGE_EXIT' || pit.phase === 'EXIT') {
+        phaseKey = 'EXITING';
+        statusText = 'OUTLAP';
+        actionText = 'EXIT';
+        disabled = true;
+        cls = 'tsb-btn tsb-car-btn cyan busy';
+      } else if (pit.phase === 'GARAGE_ENTRY' || pit.phase === 'ENTRY' || pit.phase === 'BOX') {
+        phaseKey = 'ENTERING';
+        statusText = 'INLAP';
+        actionText = 'BOX';
+        disabled = true;
+        cls = 'tsb-btn tsb-car-btn amber busy';
+      } else if (inGar) {
+        phaseKey = 'GARAGE';
+        statusText = 'IN GARAGE';
+        actionText = 'OUT';
+        disabled = false;
+        cls = 'tsb-btn tsb-car-btn cyan';
+      } else if (pit.requested) {
+        phaseKey = 'INLAP';
+        statusText = 'INLAP';
+        actionText = 'IN';
+        disabled = true;
+        cls = 'tsb-btn tsb-car-btn amber busy';
+      } else if (runPhase === 'FLYING') {
+        phaseKey = 'FLYING';
+        statusText = 'FLYING';
+        actionText = 'BOX';
+        disabled = false;
+        cls = 'tsb-btn tsb-car-btn green';
+      } else if (runPhase === 'INLAP') {
+        phaseKey = 'INLAP';
+        statusText = 'INLAP';
+        actionText = 'BOX';
+        disabled = false;
+        cls = 'tsb-btn tsb-car-btn amber';
+      } else {
+        phaseKey = 'OUTLAP';
+        statusText = 'OUTLAP';
+        actionText = 'BOX';
+        disabled = false;
+        cls = 'tsb-btn tsb-car-btn out';
+      }
     }
+    if (btn.disabled !== disabled) btn.disabled = disabled;
+    if (btn.className !== cls) btn.className = cls;
+    if (btn.dataset.phase !== phaseKey) btn.dataset.phase = phaseKey;
+    const codeEl = btn.querySelector<HTMLElement>('.tsb-code');
+    const stEl = btn.querySelector<HTMLElement>('.tsb-st');
+    const actEl = btn.querySelector<HTMLElement>('.tsb-act');
+    if (codeEl && stEl && actEl) {
+      setText(codeEl, code);
+      setText(stEl, statusText);
+      setText(actEl, actionText);
+    } else {
+      setText(btn, `${code} ${statusText} ${actionText}`);
+    }
+    const label = `${code} · ${statusText} · ${actionText}`;
+    if (btn.title !== label) btn.title = label;
+    if (btn.ariaLabel !== label) btn.ariaLabel = label;
   };
   updateCarBtn('tsb-ver-btn', 0);
   updateCarBtn('tsb-nor-btn', 1);
@@ -2428,7 +4292,19 @@ function renderTimedSessionBar() {
     const pct = Math.round(weekend.getSetupState(activeDrv).confidencePct);
     const unlocked = weekend.isSetupUnlocked();
     setupBtn.disabled = !unlocked;
-    setupBtn.textContent = unlocked ? `⚙ Setup ${pct}%` : '🔒 Parc Fermé';
+    const icoEl = setupBtn.querySelector<HTMLElement>('.tsb-ico');
+    const lblEl = setupBtn.querySelector<HTMLElement>('.tsb-lbl');
+    const pctEl = setupBtn.querySelector<HTMLElement>('.tsb-pct');
+    if (icoEl && lblEl && pctEl) {
+      setText(icoEl, unlocked ? '⚙' : '🔒');
+      setText(lblEl, unlocked ? 'Setup' : 'Parc Fermé');
+      setText(pctEl, unlocked ? `${pct}%` : '');
+    } else {
+      setText(setupBtn, unlocked ? `⚙ Setup ${pct}%` : '🔒 Parc Fermé');
+    }
+    const sLabel = unlocked ? `Setup Confidence ${pct}%` : 'Parc Fermé (setup terkunci)';
+    if (setupBtn.title !== sLabel) setupBtn.title = sLabel;
+    if (setupBtn.ariaLabel !== sLabel) setupBtn.ariaLabel = sLabel;
   }
 }
 
@@ -2458,16 +4334,20 @@ function mountTyreForCar(
   honorSelection = true,
   persist = true,
 ): TyreSet {
+  const isWet = isWetTrackFromRecommended(recommendedTyre);
+  const requiredDry = getRequiredCompoundForSession(sessionId, isWet);
+  const effectivePreferred = requiredDry ?? preferredDry;
   const set = mountBestForSession(tyreAllocation, carIdx, sessionId, {
     recommendedTyre,
-    preferCompounds: [preferredDry],
+    isWet,
+    preferCompounds: [effectivePreferred],
     honorSelection,
   });
-  if (persist) saveWeekendTyreAllocation(tyreAllocation);
+  if (persist) saveSlotTyreAllocation(tyreAllocation);
   if (set) return set;
   return {
     id: `fallback-C${carIdx + 1}`,
-    compound: preferredDry,
+    compound: isWet ? (recommendedTyre === 'WET' ? 'WET' : 'INTER') : effectivePreferred,
     lifePct: 100,
     fresh: true,
     status: 'MOUNTED',
@@ -2499,7 +4379,7 @@ function commitTyreSessionEnd(sessionId: WeekendSessionId) {
       });
     }
   }
-  saveWeekendTyreAllocation(tyreAllocation);
+  saveSlotTyreAllocation(tyreAllocation);
 }
 
 /**
@@ -2513,7 +4393,7 @@ function finalizeTyreReturnsForSession(sessionId: WeekendSessionId) {
     carIdxs: playerIdxs,
     madeQ3: tyreMadeQ3Check(),
   });
-  if (outcomes.some((o) => o.applied)) saveWeekendTyreAllocation(tyreAllocation);
+  if (outcomes.some((o) => o.applied)) saveSlotTyreAllocation(tyreAllocation);
 }
 
 // ===== TASK-24: Fast Session Simulation helpers (headless, fisika `f1Physics`) =====
@@ -2542,10 +4422,13 @@ function fastSimCars(active: (carIdx: number) => boolean, paceScaleForAi = 1): F
       rdPaceBonusFactor: gameMenu?.getRdPaceBonusFactor(i) ?? 1,
       paceScale: d.isPlayer ? 1 : paceScaleForAi,
       carPerf: d.isPlayer ? gameMenu?.getCarPerformanceProfile(i) : st.rivalTeamRatings[d.teamShort],
-      puWearPct: d.isPlayer ? getCarPuWearPct(st, i === 1 ? 1 : 0) : 100,
+      puWearPct: d.isPlayer ? getCarPuWearPct(st, i === 1 ? 1 : 0) : aiPowerUnit(st, d.teamShort).remainingPct,
+      consistency: d.personality.consistency,
+      racePlan: aiRacePlans[i],
       tyre: d.tyre,
       tyreLife: d.tyreLife,
-      confidenceScore: d.isPlayer ? preparedScore(i) : undefined,
+      confidenceScore: preparedScore(i),
+      adaptability: d.dbId ? st.driverProgression[d.dbId]?.adaptability : undefined,
       smoothness: d.dbId ? st.driverProgression[d.dbId]?.smoothness : undefined,
       damage: d.damage,
       dnf: false,
@@ -2572,11 +4455,15 @@ function fastSimRequest(
     seed: `${st.seasonYear}:${activeRoundNumber}:${sessionId}:${kind}`,
     refLapSec: activeCircuit.refLapSec,
     trackLengthM: activeCircuit.lengthM,
+    pitLossSec: getPitLossSec(activeRoundNumber, activeCircuit),
     durationSec,
     raceLaps,
     requireTwoCompounds: kind === 'RACE' && sessionId === 'RACE',
+    isSprint: sessionId === 'SPRINT',
     waterDepthMm: wx.waterDepthMm,
     trackTempC: wx.trackTempC,
+    airTempC: wx.airTempC,
+    climateKey: activeCircuit.climateKey,
     cars,
     lapsDone,
   };
@@ -2688,7 +4575,7 @@ function runFastQualifyingFull(): string {
     sessionEndModalShown = false;
     startWeekendSession(nextMeta.id);
   }
-  const grid = weekend.getStartingGridOrder().slice(0, 3).map((i) => drivers[i]?.code ?? '-');
+  const grid = raceStartingGrid().slice(0, 3).map((i) => drivers[i]?.code ?? '-');
   const report = `${parts.map((p) => p.split(' · ')[0]).join(' → ')} · pole ${grid[0] ?? '-'} · top3 ${grid.join(' / ')}`;
   addEngineerLog(`QUALIFYING ⚡ SIM · ${report}`, 'info');
   return report;
@@ -2719,18 +4606,21 @@ function runFastRace(remainder: boolean): string {
   const raceMeta = meta.kind === 'RACE' ? meta : raceIdx >= 0 ? weekend.getSchedule()[raceIdx] : null;
   if (!raceMeta) return 'Kalender weekend tidak memiliki sesi balapan.';
   const wx = weather.getSnapshot(1);
-  const sprintLaps = Math.max(12, Math.round(TOTAL_LAPS / 3));
-  const totalLaps = raceMeta.id === 'SPRINT' ? sprintLaps : TOTAL_LAPS;
+  const isSprintRace = raceMeta.id === 'SPRINT';
+  const totalLaps = isSprintRace
+    ? computeSprintLaps(activeCircuit.lengthM, ACTIVE_REGULATIONS)
+    : GP_TOTAL_LAPS;
 
   if (meta.kind !== 'RACE') {
     // Grid + ban start identik `startWeekendSession('RACE')`, tetapi runtime 3D tidak dinyalakan.
-    const gridOrder = weekend.getStartingGridOrder();
+  const gridOrder = raceStartingGrid();
     gridOrder.forEach((carIdx, rankIdx) => {
       drivers[carIdx].gridPosition = rankIdx + 1;
     });
+    planRaceForAllCars(raceMeta.id);
     for (let i = 0; i < drivers.length; i++) {
       const d = drivers[i];
-      const preferred: TyreCompound = i % 2 === 0 ? 'MEDIUM' : 'SOFT';
+      const preferred: TyreCompound = isSprintRace ? 'MEDIUM' : i >= 2 ? aiRacePlans[i].startCompound : i % 2 === 0 ? 'MEDIUM' : 'SOFT';
       const mounted = mountTyreForCar(i, raceMeta.id, wx.recommendedTyre, preferred, true, false);
       d.tyre = mounted.compound;
       d.pendingPitCompound = mounted.compound;
@@ -2744,7 +4634,7 @@ function runFastRace(remainder: boolean): string {
       d.position = d.gridPosition;
       d.gapSeconds = 0;
     }
-    saveWeekendTyreAllocation(tyreAllocation);
+    saveSlotTyreAllocation(tyreAllocation);
   }
 
   const cars = fastSimCars(() => true);
@@ -2792,11 +4682,13 @@ function runFastRace(remainder: boolean): string {
   if (raceMeta.id === 'SPRINT') {
     weekend.markSprintComplete();
     gameMenu?.recordSprintResult(sortedEnd, damages);
+    showToast('🔓 PARC FERMÉ RE-OPENED · UBAH SETUP SEBELUM GP QUALIFYING', 'info', 4200);
   } else {
     const lapsByCarId: Record<number, number> = {};
     for (const e of res.entries) {
       lapsByCarId[e.carIdx] = Math.max(0, (lapsDone?.[e.carIdx] ?? 0) + e.lapsRun);
     }
+    recordStewardPoints();
     gameMenu?.recordRaceResult(sortedEnd, fastestLapDriverId, damages, null, {
       lapsByCarId,
       scheduledLaps: totalLaps,
@@ -3006,6 +4898,10 @@ function renderTyreAllocationPanelHtml(
       }
 
       if (!pendingThisCar && mountSession) {
+        const wx = weather.getSnapshot(1);
+        const isWet = isWetTrackFromRecommended(wx.recommendedTyre);
+        const reqCompound = getRequiredCompoundForSession(mountSession.id, isWet);
+        const lockReason = getSessionCompoundLockReason(mountSession.id, isWet);
         const available = inv.sets
           .filter((s) => s.status === 'AVAILABLE')
           .sort((a, b) => {
@@ -3018,9 +4914,21 @@ function renderTyreAllocationPanelHtml(
         const chips = available
           .map((set) => {
             const active = inv.selectedSetId === set.id || inv.mountedSetId === set.id;
-            return `<button type="button" data-tyre-action="select" data-tyre-car="${carIdx}" data-tyre-set="${tyreEsc(set.id)}" data-tyre-target="${mountSession.id}" title="Pasang ${tyreEsc(set.id)} (${tyreEsc(getSetDisplayTag(set))})" style="${tyreChipStyle(set, active, 'mount')}">${tyreEsc(tyreSetShortLabel(set))}${inv.mountedSetId === set.id ? ' ●' : ''}</button>`;
+            const lockedByRule = reqCompound !== null && set.compound !== reqCompound;
+            const baseStyle = tyreChipStyle(set, active && !lockedByRule, 'mount');
+            const style = lockedByRule ? `${baseStyle}opacity:.38;cursor:not-allowed;` : baseStyle;
+            const title = lockedByRule
+              ? (lockReason ?? `Terkunci untuk ${mountSession.id}`)
+              : `Pasang ${tyreEsc(set.id)} (${tyreEsc(getSetDisplayTag(set))})`;
+            const label = `${lockedByRule ? '🔒 ' : ''}${tyreEsc(tyreSetShortLabel(set))}${inv.mountedSetId === set.id ? ' ●' : ''}`;
+            return `<button type="button" data-tyre-action="select" data-tyre-car="${carIdx}" data-tyre-set="${tyreEsc(set.id)}" data-tyre-target="${mountSession.id}" ${lockedByRule ? 'disabled' : ''} title="${tyreEsc(title)}" style="${style}">${label}</button>`;
           })
           .join('');
+        const ruleNotice = lockReason
+          ? `<div style="margin-top:4px;padding:4px 8px;border-radius:6px;border:1px solid rgba(250,204,21,.45);background:rgba(113,63,18,.28);color:#fef08a;font-size:11px;">🔒 ${tyreEsc(lockReason)} (aturan dicabut otomatis saat hujan INTER/WET)</div>`
+          : isWet && (mountSession.id === 'SQ1' || mountSession.id === 'SQ2' || mountSession.id === 'SQ3')
+            ? `<div style="margin-top:4px;padding:4px 8px;border-radius:6px;border:1px solid rgba(56,189,248,.45);background:rgba(12,74,110,.32);color:#bae6fd;font-size:11px;">🌧️ Trek basah (${tyreEsc(wx.recommendedTyre)}): aturan slick ${mountSession.id} dicabut otomatis — INTER / WET bebas dipilih.</div>`
+            : '';
         const selectedObj = inv.selectedSetId
           ? getSetById(tyreAllocation, carIdx, inv.selectedSetId)
           : undefined;
@@ -3034,6 +4942,7 @@ function renderTyreAllocationPanelHtml(
             : 'Auto: set terbaik dipilih saat sesi dimulai';
         parts.push(
           `<div style="margin-top:6px;color:#7dd3fc;font-size:11px;">🛞 PILIH BAN UNTUK ${mountSession.id} (Fresh 100% atau Scrubbed ${SCRUBBED_LIFE_MIN}–${SCRUBBED_LIFE_MAX}%) · ${activeTxt}</div>
+          ${ruleNotice}
           <div style="margin-top:3px;display:flex;flex-wrap:wrap;align-items:center;">${chips || '<span style="color:#94a3b8;font-size:11px;">Tidak ada set tersisa.</span>'}</div>`,
         );
       } else if (!pendingThisCar && mode === 'session-end' && nextMeta && !mountSession) {
@@ -3066,7 +4975,10 @@ function handleTyrePanelAction(
   const madeQ3 = tyreMadeQ3Check();
   let changed = false;
   if (action === 'select') {
-    if (selectSetForSession(tyreAllocation, carIdx, setId)) {
+    const effectiveSessionId = targetSessionId ?? currentMeta.id;
+    const wx = weather.getSnapshot(1);
+    const isWet = isWetTrackFromRecommended(wx.recommendedTyre);
+    if (selectSetForSession(tyreAllocation, carIdx, setId, { sessionId: effectiveSessionId, isWet })) {
       changed = true;
       // Bila sesi target adalah sesi aktif Q/Race yang sudah di-mount (mis. dari Hub), remount sekarang.
       const targetIsCurrent = !targetSessionId || targetSessionId === currentMeta.id;
@@ -3076,7 +4988,6 @@ function handleTyrePanelAction(
         !weekend.isSessionFinished()
       ) {
         const selSet = getSelectedSet(tyreAllocation, carIdx);
-        const wx = weather.getSnapshot(1);
         const mounted = mountTyreForCar(
           carIdx,
           currentMeta.id,
@@ -3088,6 +4999,9 @@ function handleTyrePanelAction(
         drivers[carIdx].tyreLife = mounted.lifePct;
         drivers[carIdx].pendingPitCompound = mounted.compound;
       }
+    } else {
+      const reason = getSessionCompoundLockReason(effectiveSessionId, isWet);
+      if (reason) showToast(`🔒 ${reason}`, 'warn', 2800);
     }
   } else if (action === 'toggle-return') {
     const res = toggleReturnDraft(tyreAllocation, carIdx, currentMeta.id, setId, madeQ3);
@@ -3112,7 +5026,7 @@ function handleTyrePanelAction(
     changed = outcomes.some((o) => o.applied);
   }
   if (changed) {
-    saveWeekendTyreAllocation(tyreAllocation);
+    saveSlotTyreAllocation(tyreAllocation);
     renderSessionEndModal();
     if (gameMenu?.isVisible()) gameMenu.show();
     syncUI();
@@ -3129,14 +5043,16 @@ function renderSetupModal() {
     return;
   }
   modal.classList.remove('hidden');
-  document.getElementById('sm-drv-0')?.classList.toggle('active', setupDriverId === 0);
-  document.getElementById('sm-drv-1')?.classList.toggle('active', setupDriverId === 1);
+  for (let i = 0; i < 2; i++) {
+    const button = document.getElementById(`sm-drv-${i}`)!;
+    button.classList.toggle('active', setupDriverId === i);
+    setText(button, `${drivers[i].code} #${drivers[i].number}`);
+  }
 
   const st = weekend.getSetupState(setupDriverId);
   // Sprint weekends re-open Parc Fermé between the Sprint and GP Qualifying: allow
   // tuning even though the cars are not in the garage during that window.
-  const parcFermeWindow =
-    weekend.isSetupUnlocked() && weekend.getMeta().kind === 'RACE';
+  const parcFermeWindow = weekend.isParcFermeReopened();
   const inGar = sceneCtrl.isCarInGarage(setupDriverId) || parcFermeWindow;
   document.getElementById('sm-conf-val')!.textContent = `${Math.round(st.confidencePct)}%`;
   document.getElementById('sm-acc-val')!.textContent = `${Math.round(st.acclimatizationPct)}%`;
@@ -3171,9 +5087,9 @@ function renderSetupModal() {
     garBtn.disabled = inGar;
   }
   if (sendBtn) {
-    sendBtn.disabled = !inGar || parcFermeWindow;
+    sendBtn.disabled = !inGar;
     sendBtn.textContent = parcFermeWindow
-      ? 'SETUP SAVED · NEXT: GP QUALIFYING →'
+      ? 'SETUP SAVED · LANJUT KE Q1 →'
       : `SEND ${drivers[setupDriverId].code} OUT (2 LAPS) →`;
   }
 }
@@ -3191,7 +5107,7 @@ function renderSessionEndModal() {
   document.getElementById('se-subtitle')!.textContent =
     meta.eliminateBottom > 0
       ? `${meta.title} · Bottom ${meta.eliminateBottom} eliminated before next Qualifying stage`
-      : `${meta.title} · Setup VER ${Math.round(weekend.getSetupState(0).confidencePct)}% · NOR ${Math.round(weekend.getSetupState(1).confidencePct)}%`;
+      : `${meta.title} · Setup ${drivers[0].code} ${Math.round(weekend.getSetupState(0).confidencePct)}% · ${drivers[1].code} ${Math.round(weekend.getSetupState(1).confidencePct)}%`;
 
   const ranked = [...drivers].sort((a, b) => a.position - b.position);
   const p1Best = ranked
@@ -3213,9 +5129,11 @@ function renderSessionEndModal() {
         ? `${meta.id} OUT`
         : meta.id === 'Q3' && idx === 0
           ? 'POLE POSITION'
-          : meta.kind === 'QUALIFYING'
-            ? 'QUALIFIED'
-            : 'COMPLETE';
+          : meta.id === 'SQ3' && idx === 0
+            ? 'SPRINT POLE'
+            : meta.kind === 'QUALIFYING'
+              ? 'QUALIFIED'
+              : 'COMPLETE';
       return `<tr class="${elim ? 'pr-elim-row' : d.isPlayer ? 'pr-player-row' : ''}">
         <td>${idx + 1}</td>
         <td><strong style="color:${d.teamColor}">${d.code}</strong></td>
@@ -3231,7 +5149,11 @@ function renderSessionEndModal() {
   const nextBtn = document.getElementById('se-next-btn');
   if (nextBtn) {
     nextBtn.textContent =
-      meta.id === 'Q3' ? `PROCEED TO ${activeCircuit.shortLabel} RACE GRID →` : 'PROCEED TO NEXT SESSION →';
+      meta.id === 'Q3'
+        ? `PROCEED TO ${activeCircuit.shortLabel} RACE GRID →`
+        : meta.id === 'SQ3'
+          ? `PROCEED TO ${activeCircuit.shortLabel} SPRINT GRID →`
+          : 'PROCEED TO NEXT SESSION →';
   }
 
   // TASK-10: panel alokasi ban FIA (mandatory return + pilih Fresh/Scrubbed) di modal akhir sesi.
@@ -3305,13 +5227,20 @@ function renderPitBroadcastPopup() {
     popEl.classList.add('hidden');
     return;
   }
-  const isFastest = rec.id === fastestPitRecordId;
-  popEl.className = `pit-row-pill${isFastest ? ' fastest' : ''}`;
   const stageRect = stageEl.getBoundingClientRect();
   const lbRect = lbPanelEl.getBoundingClientRect();
+  const lbListRect = lbListEl.getBoundingClientRect();
   const rowRect = rowEl.getBoundingClientRect();
+  if (rowRect.top < lbListRect.top - 4 || rowRect.bottom > lbListRect.bottom + 4) {
+    popEl.classList.add('hidden');
+    return;
+  }
+  const isFastest = rec.id === fastestPitRecordId;
+  popEl.className = `pit-row-pill${isFastest ? ' fastest' : ''}`;
+  const rawLeft = lbRect.right - stageRect.left + 6;
+  const maxLeft = Math.max(8, stageRect.width - (popEl.offsetWidth || 150) - 8);
   popEl.style.top = `${Math.max(6, Math.round(rowRect.top - stageRect.top))}px`;
-  popEl.style.left = `${Math.round(lbRect.right - stageRect.left + 6)}px`;
+  popEl.style.left = `${Math.round(Math.min(rawLeft, maxLeft))}px`;
   popEl.style.borderLeftColor = isFastest ? '#c084fc' : rec.teamColor;
 
   document.getElementById('pit-pop-badge')!.textContent = isFastest ? '⚡ FAST PIT' : 'PIT';
@@ -3332,6 +5261,46 @@ function renderPostRaceModal() {
     return;
   }
   modal.classList.remove('hidden');
+
+  let pfBanner = document.getElementById('pr-parc-ferme-banner');
+  if (weekend.isParcFermeReopened()) {
+    if (!pfBanner) {
+      pfBanner = document.createElement('div');
+      pfBanner.id = 'pr-parc-ferme-banner';
+      pfBanner.style.cssText =
+        'margin:8px 0 10px;padding:10px 12px;border-radius:10px;border:1px solid rgba(56,189,248,.6);background:rgba(12,74,110,.45);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;text-align:left;';
+      pfBanner.innerHTML = `
+        <div>
+          <div style="font-size:12px;font-weight:800;letter-spacing:.04em;color:#7dd3fc;">🔓 PARC FERMÉ RE-OPENED · UBAH SETUP SEBELUM GP QUALIFYING</div>
+          <div style="font-size:11px;color:#cbd5e1;margin-top:2px;">Setup Tuner terbuka pasca Sprint dan akan terkunci kembali saat Q1 dimulai.</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" id="pr-open-setup-btn" style="padding:6px 11px;border-radius:8px;border:1px solid #38bdf8;background:rgba(14,165,233,.28);color:#f0f9ff;font-size:11px;font-weight:700;cursor:pointer;">⚙ BUKA SETUP TUNER</button>
+          <button type="button" id="pr-next-q1-btn" style="padding:6px 11px;border-radius:8px;border:1px solid #22c55e;background:rgba(34,197,94,.26);color:#dcfce7;font-size:11px;font-weight:700;cursor:pointer;">LANJUT KE Q1 (GP QUALIFYING) →</button>
+        </div>
+      `;
+      const tabsEl = document.getElementById('pr-tabs');
+      if (tabsEl?.parentElement) tabsEl.parentElement.insertBefore(pfBanner, tabsEl);
+      else (modal.querySelector('.postrace-card') ?? modal).prepend(pfBanner);
+      pfBanner.querySelector('#pr-open-setup-btn')?.addEventListener('click', () => {
+        postRaceOpen = false;
+        renderPostRaceModal();
+        setupDriverId = viewedCarIdx === 1 ? 1 : 0;
+        setupModalOpen = true;
+        syncUI();
+      });
+      pfBanner.querySelector('#pr-next-q1-btn')?.addEventListener('click', () => {
+        postRaceOpen = false;
+        renderPostRaceModal();
+        finalizeTyreReturnsForSession('SPRINT');
+        const nextMeta = weekend.advanceToNextSession();
+        startWeekendSession(nextMeta.id);
+      });
+    }
+    pfBanner.classList.remove('hidden');
+  } else if (pfBanner) {
+    pfBanner.classList.add('hidden');
+  }
 
   const flEl = document.getElementById('pr-fl-award')!;
   flEl.textContent =
@@ -3403,6 +5372,49 @@ const padTraceCtx = padTraceCanvas?.getContext('2d') ?? null;
 const padRadarCanvas = document.getElementById('pad-radar-canvas') as HTMLCanvasElement | null;
 const padRadarCtx = padRadarCanvas?.getContext('2d') ?? null;
 
+type PaddockViewMode = 'all' | 'timing' | 'tel' | 'strat';
+let paddockViewMode: PaddockViewMode = 'all';
+let paddockViewUserPicked = false;
+let paddockWasOpen = false;
+
+function setPaddockViewMode(mode: PaddockViewMode, userPicked = false) {
+  paddockViewMode = mode;
+  if (userPicked) paddockViewUserPicked = true;
+  paddockOverlayEl.dataset.pwView = mode;
+  document.querySelectorAll<HTMLButtonElement>('#pad-view-tabs .pw-view-tab').forEach((btn) => {
+    const active = btn.dataset.pwView === mode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
+  });
+}
+
+function syncCanvasResolution(
+  canvas: HTMLCanvasElement,
+  ctx: CanvasRenderingContext2D,
+): { w: number; h: number } | null {
+  const cw = canvas.clientWidth;
+  const ch = canvas.clientHeight;
+  if (cw <= 0 || ch <= 0) return null;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const bw = Math.round(cw * dpr);
+  const bh = Math.round(ch * dpr);
+  if (canvas.width !== bw || canvas.height !== bh) {
+    canvas.width = bw;
+    canvas.height = bh;
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { w: cw, h: ch };
+}
+
+document.querySelectorAll<HTMLButtonElement>('#pad-view-tabs .pw-view-tab').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const m = btn.dataset.pwView as PaddockViewMode | undefined;
+    if (!m) return;
+    setPaddockViewMode(m, true);
+    renderPaddockTelemetry();
+  });
+});
+
 const TRACE_LEN = 60;
 const traceSpd: number[] = [];
 const traceThr: number[] = [];
@@ -3436,54 +5448,95 @@ function pushTraceSample(carIdx: number) {
 
 function drawTraceOscilloscope() {
   if (!padTraceCtx || !padTraceCanvas) return;
-  const w = padTraceCanvas.width;
-  const h = padTraceCanvas.height;
+  const sz = syncCanvasResolution(padTraceCanvas, padTraceCtx);
+  if (!sz) return;
+  const { w, h } = sz;
+  const padL = 24;
+  const padT = 8;
+  const padB = 8;
+  const plotW = Math.max(10, w - padL - 4);
+  const plotH = Math.max(10, h - padT - padB);
   padTraceCtx.clearRect(0, 0, w, h);
 
+  // Grid lines + Y-axis speed scale labels
   padTraceCtx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
   padTraceCtx.lineWidth = 1;
-  for (let y = 1; y <= 3; y++) {
-    const gy = Math.round((y / 4) * h) + 0.5;
+  padTraceCtx.font = '700 8px Consolas, monospace';
+  padTraceCtx.fillStyle = 'rgba(148, 163, 184, 0.52)';
+  padTraceCtx.textAlign = 'right';
+  padTraceCtx.textBaseline = 'middle';
+  const yTicks = [
+    { frac: 0, label: '340' },
+    { frac: 0.5, label: '170' },
+    { frac: 1, label: '0' },
+  ];
+  for (const t of yTicks) {
+    const gy = Math.round(padT + t.frac * plotH) + 0.5;
     padTraceCtx.beginPath();
-    padTraceCtx.moveTo(0, gy);
-    padTraceCtx.lineTo(w, gy);
+    padTraceCtx.moveTo(padL, gy);
+    padTraceCtx.lineTo(w - 4, gy);
     padTraceCtx.stroke();
+    padTraceCtx.fillText(t.label, padL - 3, gy);
   }
   for (let x = 1; x <= 5; x++) {
-    const gx = Math.round((x / 6) * w) + 0.5;
+    const gx = Math.round(padL + (x / 6) * plotW) + 0.5;
     padTraceCtx.beginPath();
-    padTraceCtx.moveTo(gx, 0);
-    padTraceCtx.lineTo(gx, h);
+    padTraceCtx.moveTo(gx, padT);
+    padTraceCtx.lineTo(gx, padT + plotH);
     padTraceCtx.stroke();
   }
 
-  const plot = (vals: number[], maxVal: number, color: string) => {
+  // Soft translucent area fill under speed curve
+  if (traceSpd.length >= 2) {
+    const grad = padTraceCtx.createLinearGradient(0, padT, 0, padT + plotH);
+    grad.addColorStop(0, 'rgba(0, 210, 255, 0.2)');
+    grad.addColorStop(1, 'rgba(0, 210, 255, 0)');
+    padTraceCtx.beginPath();
+    for (let i = 0; i < traceSpd.length; i++) {
+      const px = padL + (i / (TRACE_LEN - 1)) * plotW;
+      const py = padT + plotH - (Math.min(340, Math.max(0, traceSpd[i])) / 340) * plotH;
+      if (i === 0) padTraceCtx.moveTo(px, py);
+      else padTraceCtx.lineTo(px, py);
+    }
+    const lastX = padL + ((traceSpd.length - 1) / (TRACE_LEN - 1)) * plotW;
+    padTraceCtx.lineTo(lastX, padT + plotH);
+    padTraceCtx.lineTo(padL, padT + plotH);
+    padTraceCtx.closePath();
+    padTraceCtx.fillStyle = grad;
+    padTraceCtx.fill();
+  }
+
+  const plot = (vals: number[], maxVal: number, color: string, lineWidth = 1.5) => {
     if (vals.length < 2) return;
     padTraceCtx.beginPath();
     for (let i = 0; i < vals.length; i++) {
-      const px = (i / (TRACE_LEN - 1)) * w;
-      const py = h - 4 - (Math.min(maxVal, Math.max(0, vals[i])) / maxVal) * (h - 8);
+      const px = padL + (i / (TRACE_LEN - 1)) * plotW;
+      const py = padT + plotH - (Math.min(maxVal, Math.max(0, vals[i])) / maxVal) * plotH;
       if (i === 0) padTraceCtx.moveTo(px, py);
       else padTraceCtx.lineTo(px, py);
     }
     padTraceCtx.strokeStyle = color;
-    padTraceCtx.lineWidth = 1.6;
+    padTraceCtx.lineWidth = lineWidth;
+    padTraceCtx.lineJoin = 'round';
     padTraceCtx.stroke();
   };
 
-  plot(traceTow, 100, '#ffb300');
-  plot(traceThr, 100, '#00e676');
-  plot(traceBrk, 100, '#ff4d4d');
-  plot(traceSpd, 340, '#00d2ff');
+  plot(traceTow, 100, '#ffb300', 1.3);
+  plot(traceThr, 100, '#00e676', 1.4);
+  plot(traceBrk, 100, '#ff4d4d', 1.4);
+  plot(traceSpd, 340, '#00d2ff', 2.0);
+  padTraceCtx.textAlign = 'left';
+  padTraceCtx.textBaseline = 'alphabetic';
 }
 
-function drawTrackRadar(rejoinT: number) {
+function drawTrackRadar(rejoinT: number, rejoinRank: number) {
   if (!padRadarCtx || !padRadarCanvas) return;
   const pts = sceneCtrl.getMinimapPoints();
   if (pts.length === 0) return;
 
-  const w = padRadarCanvas.width;
-  const h = padRadarCanvas.height;
+  const sz = syncCanvasResolution(padRadarCanvas, padRadarCtx);
+  if (!sz) return;
+  const { w, h } = sz;
   padRadarCtx.clearRect(0, 0, w, h);
 
   let minX = Infinity;
@@ -3496,14 +5549,33 @@ function drawTrackRadar(rejoinT: number) {
     if (pt.z < minZ) minZ = pt.z;
     if (pt.z > maxZ) maxZ = pt.z;
   }
-  const pad = 18;
-  const sc = Math.min((w - pad * 2) / (maxX - minX), (h - pad * 2) / (maxZ - minZ));
-  const ox = (w - (maxX - minX) * sc) * 0.5;
-  const oy = (h - (maxZ - minZ) * sc) * 0.5;
+  const pad = 20;
+  const spanX = Math.max(1, maxX - minX);
+  const spanZ = Math.max(1, maxZ - minZ);
+  const sc = Math.min((w - pad * 2) / spanX, (h - pad * 2) / spanZ);
+  const ox = (w - spanX * sc) * 0.5;
+  const oy = (h - spanZ * sc) * 0.5;
   const rx = (x: number) => ox + (x - minX) * sc;
   const ry = (z: number) => oy + (z - minZ) * sc;
 
-  // Draw Bahrain colored by S1 (red), S2 (cyan), S3 (amber)
+  // Dark track casing halo for high broadcast contrast
+  padRadarCtx.beginPath();
+  for (let i = 0; i <= pts.length; i++) {
+    const p0 = pts[i % pts.length];
+    if (i === 0) padRadarCtx.moveTo(rx(p0.x), ry(p0.z));
+    else padRadarCtx.lineTo(rx(p0.x), ry(p0.z));
+  }
+  padRadarCtx.strokeStyle = 'rgba(2, 6, 14, 0.9)';
+  padRadarCtx.lineWidth = 10;
+  padRadarCtx.lineJoin = 'round';
+  padRadarCtx.lineCap = 'round';
+  padRadarCtx.stroke();
+
+  padRadarCtx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+  padRadarCtx.lineWidth = 7.5;
+  padRadarCtx.stroke();
+
+  // Sector splines: S1 (red), S2 (cyan), S3 (amber)
   const sectorColors = ['#ef4444', '#00d2ff', '#f59e0b'];
   for (let s = 0; s < 3; s++) {
     const startIdx = Math.floor((s / 3) * pts.length);
@@ -3520,20 +5592,50 @@ function drawTrackRadar(rejoinT: number) {
     padRadarCtx.stroke();
   }
 
-  // Pit Rejoin Ghost Marker (~23s pit loss estimation)
-  const rPt = pts[Math.floor(((rejoinT % 1 + 1) % 1) * pts.length) % pts.length];
+  // Start/Finish tick line
+  const sfIdx = Math.floor((((SF_T % 1) + 1) % 1) * pts.length) % pts.length;
+  const sfA = pts[sfIdx];
+  const sfB = pts[(sfIdx + 1) % pts.length];
+  const sdx = rx(sfB.x) - rx(sfA.x);
+  const sdy = ry(sfB.z) - ry(sfA.z);
+  const slen = Math.hypot(sdx, sdy) || 1;
+  const nx = -sdy / slen;
+  const ny = sdx / slen;
   padRadarCtx.beginPath();
-  padRadarCtx.arc(rx(rPt.x), ry(rPt.z), 7, 0, Math.PI * 2);
+  padRadarCtx.moveTo(rx(sfA.x) - nx * 7, ry(sfA.z) - ny * 7);
+  padRadarCtx.lineTo(rx(sfA.x) + nx * 7, ry(sfA.z) + ny * 7);
+  padRadarCtx.strokeStyle = '#ffffff';
+  padRadarCtx.lineWidth = 2.2;
+  padRadarCtx.stroke();
+
+  // Pit Rejoin Ghost Marker + pill label
+  const rPt = pts[Math.floor((((rejoinT % 1) + 1) % 1) * pts.length) % pts.length];
+  const rjx = rx(rPt.x);
+  const rjy = ry(rPt.z);
+  padRadarCtx.beginPath();
+  padRadarCtx.arc(rjx, rjy, 7.5, 0, Math.PI * 2);
   padRadarCtx.strokeStyle = '#00d2ff';
-  padRadarCtx.setLineDash([2, 2]);
-  padRadarCtx.lineWidth = 1.5;
+  padRadarCtx.setLineDash([2.5, 2]);
+  padRadarCtx.lineWidth = 1.6;
   padRadarCtx.stroke();
   padRadarCtx.setLineDash([]);
+  padRadarCtx.font = 'bold 8px Consolas, monospace';
+  const rjLabel = `PIT P${rejoinRank}`;
+  const rjW = padRadarCtx.measureText(rjLabel).width + 6;
+  const rjLx = Math.min(w - rjW - 2, Math.max(2, rjx + 9));
+  const rjLy = Math.min(h - 14, Math.max(2, rjy - 6));
+  padRadarCtx.fillStyle = 'rgba(4, 16, 26, 0.88)';
+  padRadarCtx.fillRect(rjLx, rjLy, rjW, 12);
+  padRadarCtx.strokeStyle = 'rgba(0, 210, 255, 0.5)';
+  padRadarCtx.lineWidth = 0.8;
+  padRadarCtx.strokeRect(rjLx, rjLy, rjW, 12);
+  padRadarCtx.fillStyle = '#7dd3fc';
+  padRadarCtx.fillText(rjLabel, rjLx + 3, rjLy + 9);
 
   // Draw Safety Car marker when active on track
   const scSt = sceneCtrl.getScStatus();
   if (scSt.stage !== 'PARKED') {
-    const sPt = pts[Math.floor(((scSt.trackT % 1 + 1) % 1) * pts.length) % pts.length];
+    const sPt = pts[Math.floor((((scSt.trackT % 1) + 1) % 1) * pts.length) % pts.length];
     const sx = rx(sPt.x);
     const sy = ry(sPt.z);
     padRadarCtx.fillStyle = scSt.lightsGreen ? '#00e676' : '#ffb300';
@@ -3542,22 +5644,45 @@ function drawTrackRadar(rejoinT: number) {
     padRadarCtx.fillText('SC', sx + 6, sy + 3);
   }
 
-  // Draw all 10 live cars + labels
-  padRadarCtx.font = 'bold 8px Consolas, monospace';
-  for (let i = 0; i < drivers.length; i++) {
+  // Draw non-active cars first so active car stays on top
+  const drawCarDot = (i: number, active: boolean) => {
     const wp = sceneCtrl.getCarWorldPos(i);
     const x = rx(wp.x);
     const y = ry(wp.z);
-    const active = i === viewedCarIdx;
+    if (active) {
+      padRadarCtx.beginPath();
+      padRadarCtx.arc(x, y, 8.5, 0, Math.PI * 2);
+      padRadarCtx.fillStyle = 'rgba(0, 210, 255, 0.24)';
+      padRadarCtx.fill();
+      padRadarCtx.strokeStyle = '#00d2ff';
+      padRadarCtx.lineWidth = 1.2;
+      padRadarCtx.stroke();
+    }
     padRadarCtx.beginPath();
-    padRadarCtx.arc(x, y, active ? 5 : 3.3, 0, Math.PI * 2);
+    padRadarCtx.arc(x, y, active ? 4.8 : 3.3, 0, Math.PI * 2);
     padRadarCtx.fillStyle = active ? '#ffffff' : drivers[i].teamColor;
     padRadarCtx.fill();
     if (active || drivers[i].isPlayer || drivers[i].position <= 3) {
-      padRadarCtx.fillStyle = active ? '#00d2ff' : '#cbd5e1';
-      padRadarCtx.fillText(drivers[i].code, x + 6, y + 3);
+      const code = drivers[i].code;
+      padRadarCtx.font = active ? 'bold 9px Consolas, monospace' : 'bold 8px Consolas, monospace';
+      if (active) {
+        const tw = padRadarCtx.measureText(code).width + 6;
+        const lx = Math.min(w - tw - 2, Math.max(2, x + 9));
+        const ly = Math.min(h - 14, Math.max(2, y - 6));
+        padRadarCtx.fillStyle = 'rgba(8, 16, 28, 0.92)';
+        padRadarCtx.fillRect(lx, ly, tw, 12);
+        padRadarCtx.fillStyle = '#38bdf8';
+        padRadarCtx.fillText(code, lx + 3, ly + 9);
+      } else {
+        padRadarCtx.fillStyle = '#cbd5e1';
+        padRadarCtx.fillText(code, x + 6, y + 3);
+      }
     }
+  };
+  for (let i = 0; i < drivers.length; i++) {
+    if (i !== viewedCarIdx) drawCarDot(i, false);
   }
+  drawCarDot(viewedCarIdx, true);
 }
 
 function renderPaddockTelemetry() {
@@ -3567,6 +5692,15 @@ function renderPaddockTelemetry() {
     document.getElementById('drawer-team')!.classList.contains('hidden');
   paddockOverlayEl.classList.toggle('hidden', !isPaddock);
   sceneCtrl.setRenderPaused(isPaddock || Boolean(gameMenu?.isVisible()));
+  if (isPaddock && !paddockWasOpen) {
+    if (!paddockViewUserPicked) {
+      const isCompact = window.innerHeight <= 520 || window.innerWidth <= 920;
+      setPaddockViewMode(isCompact ? 'timing' : 'all', false);
+    } else {
+      setPaddockViewMode(paddockViewMode, false);
+    }
+  }
+  paddockWasOpen = isPaddock;
   if (!isPaddock) return;
 
   const d = drivers[viewedCarIdx];
@@ -3576,15 +5710,36 @@ function renderPaddockTelemetry() {
   const speed = sceneCtrl.getCarSpeedKmh(viewedCarIdx);
   const accel = sceneCtrl.getCarAccelMs2(viewedCarIdx);
   const flag = rules.getFlag();
+  const isRaceMeta = weekend.getMeta().kind === 'RACE';
 
+  if (paddockOverlayEl.dataset.teamColor !== d.teamColor) {
+    paddockOverlayEl.dataset.teamColor = d.teamColor;
+    paddockOverlayEl.style.setProperty('--pad-team-color', d.teamColor);
+  }
   document.getElementById('pad-drv-badge')!.textContent = `${d.code} · ${d.teamShort} · ${confidenceBadge(viewedCarIdx)}`;
-  document.getElementById('pad-drv-0')!.classList.toggle('active', viewedCarIdx === 0);
-  document.getElementById('pad-drv-1')!.classList.toggle('active', viewedCarIdx === 1);
-  document.getElementById('pad-cam-osd')!.textContent = `LAP ${Math.min(carLaps[viewedCarIdx], TOTAL_LAPS)}/${TOTAL_LAPS} · ${flag}`;
+  const padDrv0 = document.getElementById('pad-drv-0')!;
+  const padDrv1 = document.getElementById('pad-drv-1')!;
+  setText(padDrv0, `${drivers[0].code} #${drivers[0].number}`);
+  setText(padDrv1, `${drivers[1].code} #${drivers[1].number}`);
+  padDrv0.classList.toggle('active', viewedCarIdx === 0);
+  padDrv1.classList.toggle('active', viewedCarIdx === 1);
+  const osdEl = document.getElementById('pad-cam-osd')!;
+  osdEl.textContent = isRaceMeta
+    ? `LAP ${Math.min(carLaps[viewedCarIdx], ACTIVE_SESSION_LAPS)}/${ACTIVE_SESSION_LAPS} · ${flag}`
+    : `${weekend.getMeta().id} · ${formatClockSec(weekend.getClockSec())} · ${flag}`;
+  if (osdEl.dataset.flag !== flag) osdEl.dataset.flag = flag;
 
-  // MON-01: FIA Timing Tower
+  const radarSub = document.getElementById('pad-radar-sub');
+  if (radarSub) {
+    const subTxt = `${activeCircuit.shortLabel} · ${(activeCircuit.lengthM / 1000).toFixed(2)} km`;
+    setText(radarSub, subTxt);
+  }
+
+  // MON-01: FIA Timing Tower (preserve scroll position across live ticks)
+  const timingEl = document.getElementById('pad-timing-rows')!;
+  const prevScrollTop = timingEl.scrollTop;
   const sorted = [...drivers].sort((a, b) => a.position - b.position);
-  document.getElementById('pad-timing-rows')!.innerHTML = sorted
+  timingEl.innerHTML = sorted
     .map((drv, rIdx) => {
       const ahead = rIdx > 0 ? sorted[rIdx - 1] : null;
       const gap = drv.dnf ? 'DNF' : drv.position === 1 ? 'LDR' : `+${drv.gapSeconds.toFixed(1)}s`;
@@ -3616,15 +5771,14 @@ function renderPaddockTelemetry() {
       </div>`;
     })
     .join('');
+  if (prevScrollTop > 0) timingEl.scrollTop = prevScrollTop;
 
-  // MON-02: Track Radar + Pit Rejoin Position Estimate (~23s pit loss)
+  // MON-02: Track Radar + Pit Rejoin Position Estimate
   const myT = sceneCtrl.getCarTrackT(viewedCarIdx);
-  const rejoinProgress = carLaps[viewedCarIdx] + myT - 23 / activeCircuit.refLapSec;
-  const rejoinRank =
-    sorted.filter((x) => !x.dnf && x.id !== d.id && carLaps[x.id] + sceneCtrl.getCarTrackT(x.id) > rejoinProgress)
-      .length + 1;
+  const viewedPitLoss = getLivePitLossSec(d);
+  const rejoinRank = estimateRejoin(drivers, d.id, viewedPitLoss, rejoinBuf).position;
   document.getElementById('pad-pit-rejoin')!.textContent = `PIT REJOIN EST: P${rejoinRank}`;
-  drawTrackRadar(myT - 23 / activeCircuit.refLapSec);
+  drawTrackRadar(myT - viewedPitLoss / activeCircuit.refLapSec, rejoinRank);
 
   // MON-03: Atlas Oscilloscope & Digital Readouts (with true Gear & RPM)
   const { gear, rpm } = computeGearAndRpm(speed, flag === 'PRE_START');
@@ -3650,7 +5804,9 @@ function renderPaddockTelemetry() {
   drawTraceOscilloscope();
 
   // MON-04: Tyre Thermodynamics & 2D Car Condition SVG
-  document.getElementById('pad-cmpd')!.textContent = d.tyre;
+  const padCmpdEl = document.getElementById('pad-cmpd')!;
+  padCmpdEl.textContent = d.tyre;
+  if (padCmpdEl.dataset.cmpd !== d.tyre[0]) padCmpdEl.dataset.cmpd = d.tyre[0];
   const cIds = ['fl', 'fr', 'rl', 'rr'];
   const lDeltas = [-1.5, -2.5, 0.4, -0.6];
   for (let c = 0; c < 4; c++) {
@@ -3659,7 +5815,8 @@ function renderPaddockTelemetry() {
     document.getElementById(`pad-t-${cIds[c]}`)!.textContent = `${t}°C`;
     document.getElementById(`pad-l-${cIds[c]}`)!.textContent = `${l}%`;
     const el = document.getElementById(`pad-w-${cIds[c]}`)!;
-    el.className = `pad-wheel${t >= 109 ? ' over' : t >= 102 ? ' hot' : t < 84 ? ' cold' : ''}`;
+    const z = getTyreThermalZone(d.tyre, t);
+    el.className = `pad-wheel${z === 'over' ? ' over' : z === 'hot' ? ' hot' : z === 'cold' ? ' cold' : ''}`;
   }
   (document.getElementById('pad-grain-bar') as HTMLElement).style.width = `${Math.round(phys.graining)}%`;
   document.getElementById('pad-grain-pct')!.textContent = `${Math.round(phys.graining)}%`;
@@ -3668,10 +5825,11 @@ function renderPaddockTelemetry() {
   document.getElementById('pad-carcass')!.textContent = `${Math.round(phys.carcassTemp)}°C · ${
     phys.outLapWarmup > 0.1 ? `WARM ${Math.round((1 - phys.outLapWarmup) * 100)}%` : 'OK'
   }`;
-  const cmpdOk = rules.checkMandatoryTyres(d.usedCompounds);
+  const isSprintSession = weekend.getMeta().id === 'SPRINT';
+  const cmpdOk = isSprintSession || rules.checkMandatoryTyres(d.usedCompounds);
   document.getElementById('pad-marbles')!.textContent = `${
     phys.marblesPenaltySec > 0 ? 'MARBLES!' : 'CLEAN'
-  } · ${cmpdOk ? '2-CMPD OK' : `${d.usedCompounds.length}/2`}`;
+  } · ${isSprintSession ? 'SPRINT (FREE)' : cmpdOk ? '2-CMPD OK' : `${d.usedCompounds.length}/2`}`;
 
   // Update 2D SVG Car Health Schematic
   document.getElementById('svg-fw')?.setAttribute('class', dmgClass(d.damage.frontWing));
@@ -3690,6 +5848,22 @@ function renderPaddockTelemetry() {
     d.damage.rearWing,
     d.damage.suspension,
   );
+  const dmgFwEl = document.getElementById('pad-dmg-fw');
+  const dmgFlrEl = document.getElementById('pad-dmg-flr');
+  const dmgPuEl = document.getElementById('pad-dmg-pu');
+  if (dmgFwEl) {
+    dmgFwEl.textContent = `FW ${Math.round(d.damage.frontWing)}%`;
+    dmgFwEl.className = dmgClass(d.damage.frontWing);
+  }
+  if (dmgFlrEl) {
+    dmgFlrEl.textContent = `FLR ${Math.round(d.damage.floor)}%`;
+    dmgFlrEl.className = dmgClass(d.damage.floor);
+  }
+  if (dmgPuEl) {
+    dmgPuEl.textContent = `PU ${Math.round(d.damage.powerUnit)}%`;
+    dmgPuEl.className = dmgClass(d.damage.powerUnit);
+  }
+
   const dmgStatusEl = document.getElementById('pad-dmg-status')!;
   dmgStatusEl.className = `pw-dmg-stat ${dmgClass(minDmg)}`;
   dmgStatusEl.textContent = d.dnf
@@ -3735,8 +5909,9 @@ function renderPaddockTelemetry() {
     ? Math.min(gap, cd.gapSeconds - other.gapSeconds) : gap, Infinity);
   // Lower-rated engineers need a larger safety margin before calling an undercut.
   const undercut = gapAhead <= 2.5 - strategyError && cd.tyreLife < 32 - 5 * strategyError;
-  const remLaps = Math.max(1, TOTAL_LAPS - carLaps[viewedCarIdx]);
-  document.getElementById('pad-team-strat')!.textContent = getTeamPlanSummary(d.teamShort, remLaps, wx);
+  const remLaps = Math.max(1, ACTIVE_SESSION_LAPS - carLaps[viewedCarIdx]);
+  document.getElementById('pad-team-strat')!.textContent = getTeamPlanSummary(d.teamShort, remLaps, wx, isSprintSession);
+  syncPlanBar('pad-plan', document.getElementById('pad-team-strat'), ctrlIdx === 1 ? 1 : 0, weekend.getMeta().kind === 'RACE');
   document.querySelectorAll<HTMLButtonElement>('#pad-cmpd-strip .pw-cmpd-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.cmpd === cd.pendingPitCompound);
   });
@@ -3752,17 +5927,67 @@ function renderPaddockTelemetry() {
             ? 'UNDERCUT WINDOW'
             : 'STAY OUT';
   document.getElementById('pad-cmd-pace')!.textContent = `PACE: ${PACE_SHORT[cd.paceMode]}`;
+  const padFuelBtn = document.getElementById('pad-cmd-fuel');
+  if (padFuelBtn) {
+    setText(padFuelBtn, `FUEL: ${cd.fuelMode === 'CONSERVE' ? 'SAVE' : cd.fuelMode === 'BALANCED' ? 'BAL' : 'PUSH'}`);
+  }
   document.getElementById('pad-cmd-aero')!.textContent = `AERO: ${cd.aeroMode}`;
   document.getElementById('pad-cmd-ers')!.textContent = `ERS: ${ERS_SHORT[cd.ersMode]}`;
-  document.getElementById('pad-cmd-box')!.textContent = cd.dnf
-    ? 'OUT'
-    : cpInf.phase === 'BOX'
-      ? `BOX ${Math.ceil(cpInf.timerSec)}s`
-      : cpInf.phase !== 'NONE'
-        ? 'PIT 80'
-        : cpInf.requested
-          ? `CANCEL (${cpInf.compound[0]})`
-          : `BOX (${cd.pendingPitCompound[0]})`;
+  const padAutoBtn = document.getElementById('pad-cmd-auto');
+  if (padAutoBtn) {
+    padAutoBtn.classList.toggle('active', autoManagePlayer);
+    setText(padAutoBtn, autoManagePlayer ? 'AUTO ON' : 'AUTO');
+    padAutoBtn.setAttribute('aria-pressed', String(autoManagePlayer));
+  }
+  const padPlanBtn = document.getElementById('pad-cmd-plan') as HTMLButtonElement | null;
+  if (padPlanBtn) {
+    if (isRaceMeta) {
+      padPlanBtn.disabled = false;
+      setText(padPlanBtn, '📊 PLAN');
+    } else {
+      const unlocked = weekend.isSetupUnlocked();
+      padPlanBtn.disabled = !unlocked;
+      setText(padPlanBtn, unlocked ? `⚙ ${Math.round(weekend.getSetupState(ctrlIdx === 1 ? 1 : 0).confidencePct)}%` : '🔒 PF');
+    }
+  }
+  const padBoxBtn = document.getElementById('pad-cmd-box') as HTMLButtonElement | null;
+  if (padBoxBtn) {
+    if (!isRaceMeta) {
+      const inGar = sceneCtrl.isCarInGarage(ctrlIdx);
+      const elim = weekend.isEliminated(ctrlIdx);
+      padBoxBtn.classList.toggle('armed', !inGar && (cpInf.requested || cpInf.phase !== 'NONE'));
+      padBoxBtn.disabled = elim || cpInf.phase !== 'NONE' || (!inGar && cpInf.requested);
+      setText(
+        padBoxBtn,
+        elim
+          ? 'OUT'
+          : cpInf.phase === 'GARAGE_EXIT' || cpInf.phase === 'EXIT'
+            ? 'EXIT'
+            : cpInf.phase === 'GARAGE_ENTRY' || cpInf.phase === 'ENTRY' || cpInf.phase === 'BOX'
+              ? 'INLAP'
+              : inGar
+                ? `OUT ${cd.code}`
+                : cpInf.requested
+                  ? 'IN...'
+                  : `BOX ${cd.code}`,
+      );
+    } else {
+      padBoxBtn.disabled = cd.dnf || cpInf.phase !== 'NONE';
+      padBoxBtn.classList.toggle('armed', cpInf.requested && cpInf.phase === 'NONE');
+      setText(
+        padBoxBtn,
+        cd.dnf
+          ? 'OUT'
+          : cpInf.phase === 'BOX'
+            ? `BOX ${Math.ceil(cpInf.timerSec)}s`
+            : cpInf.phase !== 'NONE'
+              ? 'PIT 80'
+              : cpInf.requested
+                ? `CANCEL (${cpInf.compound[0]})`
+                : `BOX (${cd.pendingPitCompound[0]})`,
+      );
+    }
+  }
 
   const rank = sorted.findIndex((x) => x.id === d.id);
   const ahead = rank > 0 ? sorted[rank - 1] : null;
@@ -3905,6 +6130,9 @@ const pitWheel = (compound: TyreCompound) => `<svg aria-hidden="true" viewBox="0
   <path d="M20 11v18M11 20h18M14 14l12 12M14 26l12-12" stroke="#566170" stroke-width="2"/>
   <circle cx="20" cy="20" r="3" fill="#bcc7d1"/>
 </svg>`;
+function isPitPanelOpen(): boolean {
+  return [0, 1].some((i) => quickTabs[i] === 'pit' && hudPanels.isOpen(`driver-${i}`));
+}
 function openPit(i: number) {
   hudPanels.open(`driver-${i}`);
   quickTabs[i] = null;
@@ -3912,7 +6140,10 @@ function openPit(i: number) {
 }
 document.getElementById('pit-center')!.onclick = e => {
   e.stopPropagation();
-  openPit(viewedCarIdx === 1 ? 1 : 0);
+  if (isPitPanelOpen()) {
+    hudPanels.close();
+    syncUI();
+  } else openPit(viewedCarIdx === 1 ? 1 : 0);
 };
 for (let i = 0; i < 2; i++) {
   // Keep the live SVG outside the switchable panes only on mobile.
@@ -3955,7 +6186,7 @@ for (let i = 0; i < 2; i++) {
       if (cornerCards.matches) {
         pitDraft[i] = null;
         quickTabs[i] = quickTabs[i] === tab ? null : tab;
-        body.querySelector('.drv-panes')!.scrollTop = 0;
+        resetScroll(body.querySelector('.drv-panes')!);
       } else activeDrvTabs[i] = tab;
       viewedCarIdx = i;
       sceneCtrl.setActiveCar(i);
@@ -3970,8 +6201,18 @@ for (let i = 0; i < 2; i++) {
       const prev = drivers[i].paceMode;
       drivers[i].paceMode = next;
       if (next !== prev && (next === 'PUSH' || next === 'CONSERVE')) {
-        displayRadioExchange(teamRadio.handleCommand(drivers[i], next === 'PUSH' ? 'PACE_PUSH' : 'PACE_CONSERVE'),
-          i + ':pace', () => drivers[i].paceMode === next);
+        const isRaceCmd = weekend.getMeta().kind === 'RACE';
+        const wxCmd = weather.getSnapshot(Math.max(1, ...carLaps));
+        const flagCmd: RaceFlag = isRaceCmd ? rules.getFlag() : 'GREEN';
+        displayRadioExchange(
+          teamRadio.handleCommand(
+            drivers[i],
+            next === 'PUSH' ? 'PACE_PUSH' : 'PACE_CONSERVE',
+            buildRadioContext(drivers[i], flagCmd, wxCmd, isRaceCmd),
+          ),
+          i + ':pace',
+          () => drivers[i].paceMode === next && !drivers[i].dnf && !sceneCtrl.isCarInGarage(i),
+        );
       }
       syncUI();
     });
@@ -4011,9 +6252,17 @@ for (let i = 0; i < 2; i++) {
       const prev = drivers[i].tactics.overtake;
       drivers[i].tactics.overtake = next;
       if (next !== prev && (next === 'HIGH' || next === 'LOW')) {
+        const isRaceCmd = weekend.getMeta().kind === 'RACE';
+        const wxCmd = weather.getSnapshot(Math.max(1, ...carLaps));
+        const flagCmd: RaceFlag = isRaceCmd ? rules.getFlag() : 'GREEN';
         displayRadioExchange(
-          teamRadio.handleCommand(drivers[i], next === 'HIGH' ? 'OVERTAKE_HIGH' : 'OVERTAKE_LOW'),
-          i + ':attack', () => drivers[i].tactics.overtake === next,
+          teamRadio.handleCommand(
+            drivers[i],
+            next === 'HIGH' ? 'OVERTAKE_HIGH' : 'OVERTAKE_LOW',
+            buildRadioContext(drivers[i], flagCmd, wxCmd, isRaceCmd),
+          ),
+          i + ':attack',
+          () => drivers[i].tactics.overtake === next && !drivers[i].dnf && !sceneCtrl.isCarInGarage(i),
         );
       }
       syncUI();
@@ -4023,9 +6272,17 @@ for (let i = 0; i < 2; i++) {
   document.getElementById(`d${i}-def-btn`)?.addEventListener('click', () => {
     drivers[i].tactics.defend = !drivers[i].tactics.defend;
     const defend = drivers[i].tactics.defend;
+    const isRaceCmd = weekend.getMeta().kind === 'RACE';
+    const wxCmd = weather.getSnapshot(Math.max(1, ...carLaps));
+    const flagCmd: RaceFlag = isRaceCmd ? rules.getFlag() : 'GREEN';
     displayRadioExchange(
-      teamRadio.handleCommand(drivers[i], defend ? 'DEFEND_ON' : 'DEFEND_OFF'),
-      i + ':defend', () => drivers[i].tactics.defend === defend,
+      teamRadio.handleCommand(
+        drivers[i],
+        defend ? 'DEFEND_ON' : 'DEFEND_OFF',
+        buildRadioContext(drivers[i], flagCmd, wxCmd, isRaceCmd),
+      ),
+      i + ':defend',
+      () => drivers[i].tactics.defend === defend && !drivers[i].dnf && !sceneCtrl.isCarInGarage(i),
     );
     syncUI();
   });
@@ -4038,8 +6295,18 @@ for (let i = 0; i < 2; i++) {
   document.getElementById(`d${i}-hold-btn`)?.addEventListener('click', () => {
     drivers[i].tactics.holdPosition = !drivers[i].tactics.holdPosition;
     if (drivers[i].tactics.holdPosition) {
-      displayRadioExchange(teamRadio.handleCommand(drivers[i], 'HOLD_ON'), i + ':hold',
-        () => drivers[i].tactics.holdPosition);
+      const isRaceCmd = weekend.getMeta().kind === 'RACE';
+      const wxCmd = weather.getSnapshot(Math.max(1, ...carLaps));
+      const flagCmd: RaceFlag = isRaceCmd ? rules.getFlag() : 'GREEN';
+      displayRadioExchange(
+        teamRadio.handleCommand(
+          drivers[i],
+          'HOLD_ON',
+          buildRadioContext(drivers[i], flagCmd, wxCmd, isRaceCmd),
+        ),
+        i + ':hold',
+        () => drivers[i].tactics.holdPosition && !drivers[i].dnf && !sceneCtrl.isCarInGarage(i),
+      );
     }
     syncUI();
   });
@@ -4140,7 +6407,17 @@ for (let i = 0; i < 2; i++) {
         syncUI();
         return;
       }
-      displayRadioExchange(teamRadio.handleCommand(d, 'BOX_CALL'), i + ':box', () => d.pitRequested);
+      const isRaceBox = weekend.getMeta().kind === 'RACE';
+      const wxBox = weather.getSnapshot(Math.max(1, ...carLaps));
+      displayRadioExchange(
+        teamRadio.handleCommand(
+          d,
+          'BOX_CALL',
+          buildRadioContext(d, isRaceBox ? rules.getFlag() : 'GREEN', wxBox, isRaceBox),
+        ),
+        i + ':box',
+        () => d.pitRequested && !d.inPit && !d.dnf,
+      );
       showToast(
         `${d.code} BOX THIS LAP -> ${d.teamShort} (${chosen}${repair ? ' + WING' : ''}${
           d.unservedPenaltySec > 0 ? ` + ${d.unservedPenaltySec}s` : ''
@@ -4182,7 +6459,7 @@ document.getElementById('lb-mode-next')?.addEventListener('click', () => {
 });
 
 // Speed-Up controls (synced between Track HUD and Pitwall Monitor Bar)
-const SPD_SHORT_MQ = window.matchMedia('(orientation: landscape) and (max-height: 480px)');
+const SPD_SHORT_MQ = window.matchMedia('(orientation: landscape) and (max-height: 480px), (min-width: 700px) and (max-width: 1099px)');
 let spdCompactLast: SpeedMultiplier = 1;
 const spdCompactEl = document.getElementById('spd-compact');
 const spdCurBtn = document.getElementById('spd-cur-btn') as HTMLButtonElement | null;
@@ -4226,9 +6503,13 @@ document.querySelectorAll<HTMLButtonElement>('.spd-btn, .pw-spd-btn').forEach((b
 // applySpeedMultiplier so the Pitwall strip stays in sync. Outside taps, Escape and leaving
 // the short-landscape HUD close the list without selecting.
 function setSpdMenuOpen(open: boolean) {
+  if (open) {
+    audioMixerPopEl?.classList.add('hidden');
+    audioMixerBtnEl?.setAttribute('aria-expanded', 'false');
+  }
   spdMenuEl?.classList.toggle('hidden', !open);
   spdCurBtn?.setAttribute('aria-expanded', String(open));
-  if (open && spdMenuEl) spdMenuEl.scrollTop = 0;
+  if (open && spdMenuEl) resetScroll(spdMenuEl);
 }
 setSpdMenuOpen(false);
 syncSpdCompactUi();
@@ -4271,6 +6552,10 @@ const gripChipBtn = document.getElementById('rv-grip-btn') as HTMLButtonElement 
 const gripDetailEl = document.getElementById('grip-detail');
 
 function setGripDetailOpen(open: boolean) {
+  if (open) {
+    audioMixerPopEl?.classList.add('hidden');
+    audioMixerBtnEl?.setAttribute('aria-expanded', 'false');
+  }
   gripDetailEl?.classList.toggle('hidden', !open);
   gripChipBtn?.setAttribute('aria-expanded', String(open));
 }
@@ -4301,7 +6586,7 @@ let minimapExpanded = false;
 let minimapSizeRaf = 0;
 
 function syncMinimapChrome() {
-  const trackName = activeCircuit?.shortLabel ?? 'Bahrain';
+  const trackName = activeCircuit?.shortLabel ?? 'Track';
   minimapCanvas.setAttribute('aria-expanded', String(minimapExpanded));
   minimapCanvas.setAttribute('aria-label', minimapExpanded ? 'Perkecil peta lintasan' : 'Perbesar peta lintasan');
   minimapCanvas.title = `${trackName} Map · ${minimapExpanded ? 'tap to compact' : 'tap to expand'}`;
@@ -4321,6 +6606,10 @@ function scheduleMinimapSizeSync() {
 }
 
 function setMinimapExpanded(open: boolean) {
+  if (open) {
+    audioMixerPopEl?.classList.add('hidden');
+    audioMixerBtnEl?.setAttribute('aria-expanded', 'false');
+  }
   if (minimapExpanded === open) return;
   minimapExpanded = open;
   minimapCanvas.classList.toggle('expanded', open);
@@ -4362,6 +6651,25 @@ document.getElementById('pad-cmd-pace')?.addEventListener('click', () => {
   d.paceMode = PACE_ORDER[(PACE_ORDER.indexOf(d.paceMode) + 1) % PACE_ORDER.length];
   syncUI();
 });
+document.getElementById('pad-cmd-fuel')?.addEventListener('click', () => {
+  const targetIdx = drivers[viewedCarIdx]?.isPlayer ? viewedCarIdx : 0;
+  const d = drivers[targetIdx];
+  d.fuelMode = FUEL_ORDER[(FUEL_ORDER.indexOf(d.fuelMode) + 1) % FUEL_ORDER.length];
+  syncUI();
+});
+document.getElementById('pad-cmd-auto')?.addEventListener('click', () => {
+  toggleAutoManage();
+  syncUI();
+});
+document.getElementById('pad-cmd-plan')?.addEventListener('click', () => {
+  if (weekend.getMeta().kind === 'RACE') {
+    openStrategyPlanner('HUB_PREVIEW');
+  } else if (weekend.isSetupUnlocked()) {
+    setupDriverId = viewedCarIdx === 1 ? 1 : 0;
+    setupModalOpen = true;
+    syncUI();
+  }
+});
 document.getElementById('pad-cmd-aero')?.addEventListener('click', () => {
   const targetIdx = drivers[viewedCarIdx]?.isPlayer ? viewedCarIdx : 0;
   const d = drivers[targetIdx];
@@ -4375,7 +6683,11 @@ document.getElementById('pad-cmd-ers')?.addEventListener('click', () => {
   syncUI();
 });
 document.getElementById('pad-cmd-box')?.addEventListener('click', () => {
-  const targetIdx = drivers[viewedCarIdx]?.isPlayer ? viewedCarIdx : 0;
+  const targetIdx = (drivers[viewedCarIdx]?.isPlayer ? viewedCarIdx : 0) as 0 | 1;
+  if (weekend.getMeta().kind !== 'RACE') {
+    sendOrRecallTimedCar(targetIdx);
+    return;
+  }
   const d = drivers[targetIdx];
   const pitInfo = sceneCtrl.getPitInfo(targetIdx);
   if (d.dnf || pitInfo.phase !== 'NONE') return;
@@ -4406,9 +6718,160 @@ document.querySelectorAll<HTMLButtonElement>('#pad-cmpd-strip .pw-cmpd-btn').for
   });
 });
 
-// V6 Engine Audio Mute/Unmute Toggle & 60Hz Smooth Audio Loop
-const audioBtn = document.getElementById('audio-btn');
+// V6 Engine Audio Mute/Unmute Toggle, 3-Channel Mixer Popover & 60Hz Smooth Audio Loop
+const audioBtn = document.getElementById('audio-btn') as HTMLButtonElement | null;
 const voiceBtn = document.getElementById('radio-voice-btn')!;
+
+function setAudioMixerOpen(open: boolean) {
+  if (!audioMixerPopEl || !audioMixerBtnEl) return;
+  if (open) {
+    setCameraMenuOpen(false);
+    setSpdMenuOpen(false);
+    setGripDetailOpen(false);
+    setMinimapExpanded(false);
+  }
+  audioMixerPopEl.classList.toggle('hidden', !open);
+  audioMixerBtnEl.setAttribute('aria-expanded', String(open));
+}
+
+function syncAudioUi() {
+  const on = f1Audio.isEnabled();
+  const mix = f1Audio.getMixer();
+  if (audioBtn) {
+    audioBtn.textContent = on ? '🔊 SFX' : '🔇 SFX';
+    audioBtn.classList.toggle('active', on);
+  }
+  if (audioMixToggleBtnEl) {
+    audioMixToggleBtnEl.textContent = on ? 'ON' : 'OFF';
+    audioMixToggleBtnEl.classList.toggle('active', on);
+    audioMixToggleBtnEl.setAttribute('aria-pressed', String(on));
+  }
+  const channels: (keyof AudioMixerSettings)[] = ['engineVol', 'sfxVol', 'voiceVol'];
+  for (let i = 0; i < channels.length; i++) {
+    const ch = channels[i];
+    const val = String(mix[ch]);
+    const label = `${mix[ch]}%`;
+    audioMixerPopEl?.querySelectorAll<HTMLInputElement>(`input[data-hud-mix="${ch}"]`).forEach((inp) => {
+      if (inp.value !== val) inp.value = val;
+    });
+    audioMixerPopEl?.querySelectorAll<HTMLElement>(`[data-hud-mix-val="${ch}"]`).forEach((el) => {
+      if (el.textContent !== label) el.textContent = label;
+    });
+    document.querySelectorAll<HTMLInputElement>(`#hub-content input[data-audio-mix="${ch}"]`).forEach((inp) => {
+      if (inp.value !== val) inp.value = val;
+    });
+    document.querySelectorAll<HTMLElement>(`#hub-content [data-audio-val="${ch}"]`).forEach((el) => {
+      if (el.textContent !== label) el.textContent = label;
+    });
+  }
+  document.querySelectorAll<HTMLButtonElement>('#hub-content [data-audio-toggle]').forEach((btn) => {
+    btn.textContent = on ? 'AUDIO: ON' : 'AUDIO: OFF';
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', String(on));
+  });
+}
+
+function toggleMasterAudio(): boolean {
+  const on = f1Audio.toggle();
+  if (!on) radioVoice.stop();
+  else {
+    radioVoice.refresh();
+    if (voiceEnabled) radioVoice.preload();
+  }
+  syncAudioUi();
+  return on;
+}
+
+function applyAudioMixerChange(partial: Partial<AudioMixerSettings>): AudioMixerSettings {
+  const next = f1Audio.setMixer(partial);
+  if (partial.voiceVol !== undefined) {
+    if (next.voiceVol <= 0) radioVoice.stop();
+    else radioVoice.syncVolume();
+  }
+  syncAudioUi();
+  return next;
+}
+
+function testAudioSfx() {
+  if (!f1Audio.isEnabled()) toggleMasterAudio();
+  f1Audio.playFlagAlert('CALLOUT');
+  syncAudioUi();
+}
+
+// Wrap #audio-btn dynamically inside .audio-pick-wrap with a compact MIX popover (no index.html edit).
+if (audioBtn && audioBtn.parentElement && !document.getElementById('audio-pick')) {
+  const wrap = document.createElement('div');
+  wrap.className = 'audio-pick-wrap';
+  wrap.id = 'audio-pick';
+  audioBtn.parentElement.insertBefore(wrap, audioBtn);
+  wrap.appendChild(audioBtn);
+
+  const mixBtn = document.createElement('button');
+  mixBtn.id = 'audio-mixer-btn';
+  mixBtn.className = 'top-icon-btn audio-mix-btn';
+  mixBtn.type = 'button';
+  mixBtn.title = 'Audio Mixer (Engine / SFX / Voice)';
+  mixBtn.setAttribute('aria-label', 'Audio Mixer');
+  mixBtn.setAttribute('aria-expanded', 'false');
+  mixBtn.textContent = 'MIX';
+  wrap.appendChild(mixBtn);
+  audioMixerBtnEl = mixBtn;
+
+  const pop = document.createElement('div');
+  pop.id = 'audio-mixer-popover';
+  pop.className = 'audio-mixer-pop audio-mixer-inline hidden';
+  pop.setAttribute('role', 'dialog');
+  pop.setAttribute('aria-label', 'Audio Mixer');
+  const mix = f1Audio.getMixer();
+  pop.innerHTML = `<div class="audio-mix-head">
+      <span>AUDIO MIXER</span>
+      <button type="button" class="audio-mix-chip" data-hud-mix-toggle="1" aria-pressed="false">OFF</button>
+    </div>
+    <label class="audio-mix-row"><span>Engine</span><input type="range" min="0" max="100" step="5" value="${mix.engineVol}" data-hud-mix="engineVol" aria-label="Engine Volume"><b data-hud-mix-val="engineVol">${mix.engineVol}%</b></label>
+    <label class="audio-mix-row"><span>SFX</span><input type="range" min="0" max="100" step="5" value="${mix.sfxVol}" data-hud-mix="sfxVol" aria-label="SFX Volume"><b data-hud-mix-val="sfxVol">${mix.sfxVol}%</b></label>
+    <label class="audio-mix-row"><span>Voice</span><input type="range" min="0" max="100" step="5" value="${mix.voiceVol}" data-hud-mix="voiceVol" aria-label="Voice Volume"><b data-hud-mix-val="voiceVol">${mix.voiceVol}%</b></label>
+    <div class="audio-mix-foot">
+      <button type="button" class="audio-mix-chip" data-hud-mix-test="1">Test</button>
+      <button type="button" class="audio-mix-chip" data-hud-mix-reset="1">Reset</button>
+    </div>`;
+  const audioRow = wrap.closest('.hud-menu-row');
+  if (audioRow) audioRow.after(pop);
+  else wrap.appendChild(pop);
+  audioMixerPopEl = pop;
+  audioMixToggleBtnEl = pop.querySelector<HTMLButtonElement>('[data-hud-mix-toggle]');
+
+  mixBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isHidden = pop.classList.contains('hidden');
+    setAudioMixerOpen(isHidden);
+  });
+  audioMixToggleBtnEl?.addEventListener('click', () => {
+    toggleMasterAudio();
+  });
+  pop.querySelector<HTMLButtonElement>('[data-hud-mix-test]')?.addEventListener('click', () => {
+    testAudioSfx();
+  });
+  pop.querySelector<HTMLButtonElement>('[data-hud-mix-reset]')?.addEventListener('click', () => {
+    applyAudioMixerChange({ ...DEFAULT_AUDIO_MIXER });
+  });
+  pop.querySelectorAll<HTMLInputElement>('input[data-hud-mix]').forEach((inp) => {
+    inp.addEventListener('input', () => {
+      const ch = inp.dataset.hudMix as keyof AudioMixerSettings | undefined;
+      if (!ch) return;
+      applyAudioMixerChange({ [ch]: Number(inp.value) });
+    });
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (pop.classList.contains('hidden')) return;
+    if (e.target instanceof Node && (wrap.contains(e.target) || pop.contains(e.target))) return;
+    setAudioMixerOpen(false);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !pop.classList.contains('hidden')) setAudioMixerOpen(false);
+  });
+}
+syncAudioUi();
+
 voiceBtn.addEventListener('click', () => {
   voiceEnabled = !voiceEnabled;
   voiceBtn.setAttribute('aria-pressed', String(voiceEnabled));
@@ -4421,16 +6884,10 @@ voiceBtn.addEventListener('click', () => {
   }
 });
 audioBtn?.addEventListener('click', () => {
-  const on = f1Audio.toggle();
-  if (!on) radioVoice.stop();
-  else {
-    radioVoice.refresh();
-    if (voiceEnabled) radioVoice.preload();
-  }
-  audioBtn.textContent = on ? '🔊 SFX' : '🔇 SFX';
-  audioBtn.classList.toggle('active', on);
+  toggleMasterAudio();
 });
 
+const STREET_HALF_WIDTH_CIRCUITS = new Set(['monaco', 'baku', 'singapore', 'jeddah']);
 let audioRafId = 0;
 const audioLoop = () => {
   if (document.hidden) {
@@ -4439,15 +6896,37 @@ const audioLoop = () => {
     return;
   }
   audioRafId = requestAnimationFrame(audioLoop);
+  const nowMs = performance.now();
+  const lockDt = Math.min(0.15, Math.max(0, (nowMs - lockupLastMs) / 1000));
+  lockupLastMs = nowMs;
   tickRadio();
   if (!f1Audio.isEnabled()) return;
   if (gameMenu?.isVisible()) {
     f1Audio.silenceEngine();
     return;
   }
+  if (sceneCtrl.isVictoryCeremonyActive()) {
+    f1Audio.silenceEngine();
+    return;
+  }
+
+  // Trigger wheel-gun bursts when either player car transitions into BOX phase
+  for (let pIdx = 0; pIdx < 2; pIdx++) {
+    const pDrv = drivers[pIdx];
+    const pInfo = sceneCtrl.getPitInfo(pIdx);
+    if (pInfo.phase === 'BOX' && prevPlayerPitPhase[pIdx] !== 'BOX' && pDrv && !pDrv.dnf) {
+      const estTyreSec = pInfo.timerSec - pDrv.unservedPenaltySec - (pDrv.repairRequested ? 5.5 : 0);
+      f1Audio.playPitWheelGun(estTyreSec > 3.45);
+    }
+    prevPlayerPitPhase[pIdx] = pInfo.phase;
+  }
+
   const d = drivers[viewedCarIdx];
   const spd = d.dnf ? 0 : sceneCtrl.getCarSpeedKmh(viewedCarIdx);
   const acc = d.dnf ? 0 : sceneCtrl.getCarAccelMs2(viewedCarIdx);
+  const inGar = sceneCtrl.isCarInGarage(viewedCarIdx);
+  const vPit = sceneCtrl.getPitInfo(viewedCarIdx);
+
   f1Audio.update(
     spd,
     acc,
@@ -4456,6 +6935,30 @@ const audioLoop = () => {
     speedMultiplier,
     activeRaceCam === 'paddock',
   );
+
+  // Zero-GC surface & weather audio update
+  if (viewedCarIdx !== lastViewedAudioCar) {
+    lastViewedAudioCar = viewedCarIdx;
+    viewedLockupIntensity = 0;
+  }
+  const onTrackMoving = !d.dnf && !inGar && vPit.phase === 'NONE' && spd > 20;
+  if (!onTrackMoving) {
+    viewedLockupIntensity = 0;
+  } else {
+    viewedLockupIntensity = Math.max(0, viewedLockupIntensity - lockDt * 1.15);
+    if (acc < -26 && spd > 95 && latestWaterDepthMm < 0.8) {
+      viewedLockupIntensity = Math.max(viewedLockupIntensity, 0.28);
+    }
+  }
+  let onKerb = false;
+  if (onTrackMoving && spd > 55 && !d.tactics.avoidKerbs) {
+    const lane = sceneCtrl.getCarLane(viewedCarIdx);
+    const halfW = STREET_HALF_WIDTH_CIRCUITS.has(activeCircuit.id) ? 4.4 : 5.35;
+    if (Math.abs(lane) > halfW - 0.85 && Math.abs(sceneCtrl.getTrackCurvature(viewedCarIdx)) > 0.008) {
+      onKerb = true;
+    }
+  }
+  f1Audio.updateSurfaceSfx(onKerb, onTrackMoving ? viewedLockupIntensity : 0, latestWaterDepthMm);
 };
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
@@ -4463,9 +6966,10 @@ document.addEventListener('visibilitychange', () => {
       cancelAnimationFrame(audioRafId);
       audioRafId = 0;
     }
-    f1Audio.silenceEngine();
-  } else if (!audioRafId) {
-    audioRafId = requestAnimationFrame(audioLoop);
+    f1Audio.setPageHidden(true);
+  } else {
+    f1Audio.setPageHidden(false);
+    if (!audioRafId) audioRafId = requestAnimationFrame(audioLoop);
   }
 });
 audioRafId = requestAnimationFrame(audioLoop);
@@ -4537,6 +7041,7 @@ camCurBtn?.addEventListener('click', () => {
     setSpdMenuOpen(false);
     setGripDetailOpen(false);
     setMinimapExpanded(false);
+    setAudioMixerOpen(false);
   }
   setCameraMenuOpen(open);
 });
@@ -4615,6 +7120,7 @@ function launchPostRaceCeremony(sortedDrivers: DriverState[]) {
   }
   if (tagEl) tagEl.textContent = `🏁 PARC FERMÉ · ${activeCircuit.shortLabel} TOP 3 (${top3Drv[0]?.code ?? 'P1'} WINS!)`;
   overlay?.classList.remove('hidden');
+  f1Audio.playCrowdCheer();
 
   const triggerCutFlash = () => {
     if (!flashEl) return;
@@ -4635,6 +7141,7 @@ function launchPostRaceCeremony(sortedDrivers: DriverState[]) {
     (phase) => {
       if (phase === 'PODIUM') {
         triggerCutFlash();
+        f1Audio.playCrowdCheer();
         if (tagEl) tagEl.textContent = `🏆 ${activeCircuit.shortLabel} PODIUM · ${top3Drv[0]?.code ?? 'P1'} LIFTS THE TROPHY!`;
       } else if (phase === 'IDLE') {
         overlay?.classList.add('hidden');
@@ -4667,14 +7174,24 @@ function triggerDevFinishPodium() {
 document.getElementById('dev-finish-anim-btn')?.addEventListener('click', triggerDevFinishPodium);
 
 function triggerDevRaceStart() {
+  syncActiveSessionLaps();
+  const isSprintSession = weekend.getMeta().id === 'SPRINT';
   liveConfidence.length = 0;
-  for (const d of drivers) if (d.isPlayer) liveConfidence[d.id] = new LiveConfidence(preparedScore(d.id));
+  for (let i = 0; i < drivers.length; i++) {
+    const d = drivers[i];
+    liveConfidence[d.id] = new LiveConfidence(preparedScore(d.id));
+  }
   sceneCtrl.stopVictoryCeremony();
   document.getElementById('ceremony-overlay')?.classList.add('hidden');
   clearTraceBuffers();
   physics.reset();
+  applySessionFuelLoad(isSprintSession);
   weather.reset();
   prevWetTrack = false;
+  prevStartLightsCount = 0;
+  prevPlayerPitPhase[0] = 'NONE';
+  prevPlayerPitPhase[1] = 'NONE';
+  viewedLockupIntensity = 0;
   rainScCooldownSec = 0;
   redFlagServiceActive = false;
   scRestartBoostTimer = 0;
@@ -4682,6 +7199,7 @@ function triggerDevRaceStart() {
   fastestLapSec = Infinity;
   fastestLapDriverId = -1;
   pitStopHistory.length = 0;
+  resetLiveStrategy();
   nextPitId = 1;
   fastestPitRecordId = null;
   activePitPopup = null;
@@ -4698,9 +7216,14 @@ function triggerDevRaceStart() {
   teamRadio.reset();
   radioIssues.clear();
   radioWarnings.clear();
+  radioWarningLastSimSec.clear();
   hideRadioToast();
   dirtyAirStreakSec.fill(0);
+  wrongDryTyreStreakSec.fill(0);
+  playerDnfRadioSent.fill(false);
+  radioSimClockSec = 0;
   radioRainWarned = false;
+  planRaceForAllCars(isSprintSession ? 'SPRINT' : 'RACE');
   addEngineerLog(`START ARMED · ${initWx.country} · ${initWx.condition}`, 'info');
   for (let idx = 0; idx < drivers.length; idx++) {
     const gPos = drivers[idx].gridPosition;
@@ -4717,8 +7240,11 @@ function triggerDevRaceStart() {
     carSectors[idx] = [0, 0, 0];
     carSectorStatus[idx] = ['none', 'none', 'none'];
     bestPersonalSectors[idx] = [Infinity, Infinity, Infinity];
-    const preferredDry: TyreCompound =
-      gPos >= 17 || gPos === 7 || gPos === 11
+    const preferredDry: TyreCompound = isSprintSession
+      ? 'MEDIUM'
+      : idx >= 2
+        ? aiRacePlans[idx].startCompound
+      : gPos >= 17 || gPos === 7 || gPos === 11
         ? gPos % 2 === 0
           ? 'MEDIUM'
           : 'HARD'
@@ -4727,7 +7253,7 @@ function triggerDevRaceStart() {
           : 'MEDIUM';
     const mountedSet = mountTyreForCar(
       idx,
-      'RACE',
+      isSprintSession ? 'SPRINT' : 'RACE',
       initWx.recommendedTyre,
       preferredDry,
       true,
@@ -4757,7 +7283,7 @@ function triggerDevRaceStart() {
     prevPositions[idx] = gPos;
     drivers[idx].gapSeconds = (gPos - 1) * 0.15;
   }
-  saveWeekendTyreAllocation(tyreAllocation);
+  saveSlotTyreAllocation(tyreAllocation);
   sceneCtrl.resetToGrid(drivers.map((d) => d.gridPosition));
   sceneCtrl.setStandingsOrder([...drivers].sort((a, b) => a.position - b.position).map((d) => d.id));
   for (let idx = 0; idx < drivers.length; idx++) {
@@ -4767,11 +7293,14 @@ function triggerDevRaceStart() {
   rules.setGrip(initWx.waterDepthMm >= 0.55 ? 'LOW_GRIP' : 'NORMAL');
   rules.triggerStandingStart();
   sceneCtrl.setStartLights(rules.getStartLights());
-  sessionInfoEl.textContent = `LAP 1 / ${TOTAL_LAPS}`;
+  sessionInfoEl.textContent = `${formatSessionDay(getRound(activeRoundNumber), weekend.getMeta().id)} · LAP 1/${ACTIVE_SESSION_LAPS} · ${drivers[viewedCarIdx].code}`;
   syncUI();
 }
 
-function startWeekendSession(targetId?: WeekendSessionId) {
+function startWeekendSession(
+  targetId?: WeekendSessionId,
+  opts?: { openStrategyPlanner?: boolean },
+) {
   const beforeId = weekend.getMeta().id;
   if (targetId && targetId !== beforeId) {
     finalizeTyreReturnsForSession(beforeId);
@@ -4780,21 +7309,25 @@ function startWeekendSession(targetId?: WeekendSessionId) {
     const idx = weekend.getSchedule().findIndex((s) => s.id === targetId);
     if (idx >= 0) weekend.initSessionStage(idx);
   }
+  syncActiveSessionLaps();
   const meta = weekend.getMeta();
   sessionEndModalOpen = false;
   sessionEndModalShown = false;
   setupModalOpen = false;
   postRaceOpen = false;
+  strategyPlannerOpen = false;
+  strategySetPickerStint = null;
   document.getElementById('session-end-modal')?.classList.add('hidden');
   document.getElementById('setup-modal')?.classList.add('hidden');
   document.getElementById('postrace-modal')?.classList.add('hidden');
   document.getElementById('redflag-modal')?.classList.add('hidden');
+  document.getElementById('strategy-planner-modal')?.classList.add('hidden');
   hideRadioToast();
   const lbSessEl = document.getElementById('lb-session-title');
   if (lbSessEl) lbSessEl.textContent = meta.id;
 
   if (meta.kind === 'RACE') {
-    const gridOrder = weekend.getStartingGridOrder();
+    const gridOrder = raceStartingGrid();
     gridOrder.forEach((carIdx, rankIdx) => {
       drivers[carIdx].gridPosition = rankIdx + 1;
     });
@@ -4804,6 +7337,9 @@ function startWeekendSession(targetId?: WeekendSessionId) {
     sceneCtrl.setSessionKind('RACE');
     triggerDevRaceStart();
     addEngineerLog(`QUALIFYING GRID LOCKED · ${activeCircuit.shortLabel} RACE START`, 'info');
+    if (opts?.openStrategyPlanner ?? !gameMenu?.isVisible()) {
+      openStrategyPlanner('PRE_RACE');
+    }
     return;
   }
 
@@ -4820,6 +7356,10 @@ function startWeekendSession(targetId?: WeekendSessionId) {
   physics.reset();
   weather.reset();
   prevWetTrack = false;
+  prevStartLightsCount = 0;
+  prevPlayerPitPhase[0] = 'NONE';
+  prevPlayerPitPhase[1] = 'NONE';
+  viewedLockupIntensity = 0;
   rainScCooldownSec = 0;
   redFlagServiceActive = false;
   scRestartBoostTimer = 0;
@@ -4827,6 +7367,7 @@ function startWeekendSession(targetId?: WeekendSessionId) {
   fastestLapSec = Infinity;
   fastestLapDriverId = -1;
   pitStopHistory.length = 0;
+  resetLiveStrategy();
   nextPitId = 1;
   fastestPitRecordId = null;
   activePitPopup = null;
@@ -4850,14 +7391,14 @@ function startWeekendSession(targetId?: WeekendSessionId) {
     carSectors[idx] = [0, 0, 0];
     carSectorStatus[idx] = ['none', 'none', 'none'];
     bestPersonalSectors[idx] = [Infinity, Infinity, Infinity];
+    const reqDry = getRequiredCompoundForSession(meta.id, isWetTrackFromRecommended(initWx.recommendedTyre));
     const preferredDry: TyreCompound =
-      meta.kind === 'QUALIFYING'
-        ? meta.id === 'SQ1' || meta.id === 'SQ2'
-          ? 'MEDIUM'
-          : 'SOFT'
+      reqDry ??
+      (meta.kind === 'QUALIFYING'
+        ? 'SOFT'
         : idx % 2 === 0
           ? 'MEDIUM'
-          : 'SOFT';
+          : 'SOFT');
     const mountedSet = mountTyreForCar(
       idx,
       meta.id,
@@ -4891,7 +7432,7 @@ function startWeekendSession(targetId?: WeekendSessionId) {
     drivers[idx].gapSeconds = 0;
   }
 
-  saveWeekendTyreAllocation(tyreAllocation);
+  saveSlotTyreAllocation(tyreAllocation);
   sceneCtrl.resetToGrid(drivers.map((_, i) => i + 1));
   sceneCtrl.setSessionKind(meta.kind);
   for (let idx = 0; idx < drivers.length; idx++) {
@@ -4914,13 +7455,18 @@ function startWeekendSession(targetId?: WeekendSessionId) {
 function sendOrRecallTimedCar(carIdx: 0 | 1) {
   const meta = weekend.getMeta();
   if (meta.kind === 'RACE' || weekend.isEliminated(carIdx)) return;
+  const pit = sceneCtrl.getPitInfo(carIdx);
+  if (pit.phase !== 'NONE') return;
   if (sceneCtrl.isCarInGarage(carIdx)) {
     const selSet = getSelectedSet(tyreAllocation, carIdx);
+    const wx = weather.getSnapshot(1);
+    const isWet = isWetTrackFromRecommended(wx.recommendedTyre);
+    const reqDry = getRequiredCompoundForSession(meta.id, isWet);
     const cmpd =
+      reqDry ||
       selSet?.compound ||
       drivers[carIdx].pendingPitCompound ||
       (meta.kind === 'QUALIFYING' ? 'SOFT' : 'MEDIUM');
-    const wx = weather.getSnapshot(1);
     const mountedSet = mountTyreForCar(carIdx, meta.id, wx.recommendedTyre, cmpd, true);
     drivers[carIdx].tyre = mountedSet.compound;
     drivers[carIdx].tyreLife = mountedSet.lifePct;
@@ -5055,6 +7601,13 @@ document.getElementById('sm-garage-note')?.addEventListener('click', () => {
   }
 });
 document.getElementById('sm-send-btn')?.addEventListener('click', () => {
+  if (weekend.isParcFermeReopened()) {
+    setupModalOpen = false;
+    finalizeTyreReturnsForSession('SPRINT');
+    const nextMeta = weekend.advanceToNextSession();
+    startWeekendSession(nextMeta.id);
+    return;
+  }
   if (sceneCtrl.isCarInGarage(setupDriverId)) {
     setupModalOpen = false;
     sendOrRecallTimedCar(setupDriverId);
@@ -5070,7 +7623,7 @@ document.getElementById('se-hub-btn')?.addEventListener('click', () => {
   sessionEndModalOpen = false;
   finalizeTyreReturnsForSession(weekend.getMeta().id);
   const nextMeta = weekend.advanceToNextSession();
-  startWeekendSession(nextMeta.id);
+  startWeekendSession(nextMeta.id, { openStrategyPlanner: false });
   gameMenu?.show('home');
   sceneCtrl.setRenderPaused(true);
 });
@@ -5078,7 +7631,7 @@ document.getElementById('se-hub-btn')?.addEventListener('click', () => {
 document.getElementById('pr-hub-btn')?.addEventListener('click', () => {
   postRaceOpen = false;
   renderPostRaceModal();
-  gameMenu?.show('standings');
+  gameMenu?.show(weekend.isParcFermeReopened() ? 'home' : 'standings');
   sceneCtrl.setRenderPaused(true);
 });
 
@@ -5145,7 +7698,7 @@ function toggleAutoManage() {
   }
   showToast(
     autoManagePlayer
-      ? 'AUTO MANAGER ON · AI CONTROLLING FULL TEAM STRATEGY'
+      ? 'AUTO MANAGER ON · FOLLOWING YOUR RACE PLAN'
       : 'MANUAL PITWALL CONTROL RESTORED',
     'info',
     2200,
@@ -5174,13 +7727,30 @@ function requestTeamSwap(i: number, mateIdx: number) {
   const lead = a.position < bDrv.position ? a : bDrv;
   const trailer = lead.id === a.id ? bDrv : a;
   if (Math.abs(lead.gapSeconds - trailer.gapSeconds) > SWAP_RANGE_SEC) return;
+  const isRaceSwap = weekend.getMeta().kind === 'RACE';
+  const swapFlag: RaceFlag = isRaceSwap ? rules.getFlag() : 'GREEN';
+  if (
+    swapFlag === 'PRE_START' ||
+    swapFlag === 'CHEQUERED' ||
+    isNeutralizedRadioFlag(swapFlag) ||
+    (!isRaceSwap && (sceneCtrl.isCarInGarage(lead.id) || sceneCtrl.isCarInGarage(trailer.id)))
+  ) {
+    return;
+  }
   if (cornerCards.matches) {
-    if (tacticsRestriction(rules.getFlag())) return;
+    if (tacticsRestriction(swapFlag)) return;
     if (!window.confirm(`SWAP · ${lead.code} memberi jalan kepada ${trailer.code}?`)) return;
   }
 
-  const outcome = teamRadio.evaluateDriverSwapOrder(lead, trailer, carLaps[lead.id], TOTAL_LAPS);
-  displayRadioExchange(outcome.exchange);
+  const wxSwap = weather.getSnapshot(Math.max(1, ...carLaps));
+  const outcome = teamRadio.evaluateDriverSwapOrder(
+    lead,
+    trailer,
+    carLaps[lead.id],
+    ACTIVE_SESSION_LAPS,
+    buildRadioContext(lead, swapFlag, wxSwap, isRaceSwap),
+  );
+  displayRadioExchange(outcome.exchange, `${lead.id}:swap`, () => !lead.dnf && !trailer.dnf && rules.getFlag() !== 'CHEQUERED');
   if (outcome.accepted) {
     lead.tactics.swapYieldTo = trailer.id;
     lead.tactics.defend = false;
@@ -5342,9 +7912,11 @@ function qaCrashTest(kind: TestIncidentKind) {
   } else if (kind === 'LOCKUP_WIDE') {
     d.dnf = false;
     d.tyreLife = Math.max(5, d.tyreLife - 4);
+    if (d.id === viewedCarIdx) viewedLockupIntensity = 1.0;
     showToast(`QA ANIM · ${d.code} LOCKUP & RUN WIDE`, 'warn', 2400);
   } else if (kind === 'SPIN_360') {
     d.dnf = false;
+    if (d.id === viewedCarIdx) viewedLockupIntensity = 1.0;
     showToast(`QA ANIM · ${d.code} 360° SPIN RECOVERY`, 'warn', 2400);
   } else if (kind === 'PU_FAILURE') {
     d.damage.powerUnit = 10;
@@ -5555,7 +8127,11 @@ const hudPanels = createHudPanels([
     content: document.querySelector<HTMLElement>('#hud-menu-panel .hud-menu-card'),
     triggers: [document.getElementById('hud-menu-btn') as HTMLButtonElement],
   },
-]);
+], {
+  onChange: (active) => {
+    if (active !== 'menu') setAudioMixerOpen(false);
+  },
+});
 
 // "Race" view button closes any open drawer panel and restores the race camera.
 drawerButtons
@@ -5676,7 +8252,11 @@ function updateHubIncidents() {
     for (const d of drivers) {
       if (!d.isPlayer || d.inPit || d.pitRequested || d.dnf || d.dsq) continue;
       for (const [issue, reason] of Object.entries({
-        WRONG_TYRE_WET: 'lintasan basah', WING_DAMAGE: 'sayap rusak', TYRE_CLIFF: 'ban aus',
+        WRONG_TYRE_WET: 'lintasan basah',
+        WRONG_TYRE_HEAVY_WET: 'hujan deras (butuh Wet)',
+        WRONG_TYRE_DRY: 'trek kering (butuh slick)',
+        WING_DAMAGE: 'sayap rusak',
+        TYRE_CLIFF: 'ban aus',
       })) {
         const key = d.id + ':' + issue;
         if (!radioIssues.has(key)) continue;
@@ -5703,11 +8283,14 @@ gameMenu = createGameMenu({
       hasSprint: weekend.hasSprint(),
       verSetupPct: weekend.getSetupState(0).confidencePct,
       norSetupPct: weekend.getSetupState(1).confidencePct,
+      parcFermeReopened: weekend.isParcFermeReopened(),
+      setupUnlocked: weekend.isSetupUnlocked(),
     };
   },
   // TASK-10: panel alokasi ban FIA di kartu Home (Fresh vs Scrubbed + Auto-Return Most Worn).
   getTyreAllocationHtml: () => renderTyreAllocationPanelHtml('hub'),
-  onTyreAllocationAction: (action, carIdx, setId) => handleTyrePanelAction(action, carIdx, setId),
+  onTyreAllocationAction: (action, carIdx, setId, targetSessionId) =>
+    handleTyrePanelAction(action, carIdx, setId, targetSessionId),
   // TASK-24: ⚡ Simulate (headless, fisika f1Physics) — FP/Q, kualifikasi penuh, Sprint/Race, sisa sesi 3D.
   onFastSimulate(mode: FastSimMode) {
     const race = mode === 'RACE' || (mode === 'REMAINDER' && weekend.getMeta().kind === 'RACE');
@@ -5737,7 +8320,27 @@ gameMenu = createGameMenu({
     return meta.id + ' · ' + status;
   },
   onStartOrResumeRace() {
-    if (gameMenu?.hasLiveSession()) return returnToLiveSession();
+    if (weekend.isParcFermeReopened()) {
+      gameMenu?.hide();
+      sceneCtrl.setRenderPaused(false);
+      finalizeTyreReturnsForSession('SPRINT');
+      const nextMeta = weekend.advanceToNextSession();
+      startWeekendSession(nextMeta.id);
+      return;
+    }
+    if (gameMenu?.hasLiveSession()) {
+      if (
+        weekend.getMeta().kind === 'RACE' &&
+        rules.getFlag() === 'PRE_START' &&
+        strategyLockedSessionKey !== currentStrategySessionKey()
+      ) {
+        gameMenu?.hide();
+        sceneCtrl.setRenderPaused(false);
+        openStrategyPlanner('PRE_RACE');
+        return;
+      }
+      return returnToLiveSession();
+    }
     gameMenu?.hide();
     sceneCtrl.setRenderPaused(false);
     if (!raceSessionStarted) {
@@ -5746,13 +8349,20 @@ gameMenu = createGameMenu({
       const fp1Res = processFp1RookieSession(st);
       if (fp1Res.ok) saveCareerState(st);
       startWeekendSession();
-    } else if (rules.getFlag() === 'CHEQUERED' && weekend.getMeta().kind === 'RACE') {
+    } else if (rules.getFlag() === 'CHEQUERED' && weekend.getMeta().id === 'RACE') {
       resetTyreAllocationForWeekend();
       weekend.resetWeekend();
       startWeekendSession('FP1');
     } else {
       syncUI();
     }
+  },
+  onOpenStrategyPlanner() {
+    const isPendingRaceStart =
+      raceSessionStarted &&
+      weekend.getMeta().kind === 'RACE' &&
+      rules.getFlag() === 'PRE_START';
+    openStrategyPlanner(isPendingRaceStart ? 'PRE_RACE' : 'HUB_PREVIEW');
   },
   onJumpToSession(sessionId: WeekendSessionId) {
     devJumpToSession(sessionId);
@@ -5785,19 +8395,36 @@ gameMenu = createGameMenu({
     hudPanels.open('car');
   },
   onSyncCareer() {
-    // Mode B (TASK-03): grid 24 mobil vs 22 mobil butuh scene/physics/weekend dibuat ulang → reload.
-    if (Boolean(getCareerState().customTeam) !== customGridActive) {
+    const cur = getCareerState();
+    const curCustom = cur.customTeam?.short ?? null;
+    // Mode B (TASK-03): grid 24 mobil vs 22 mobil (atau ganti Tim ke-12 berbeda) butuh scene/physics/weekend dibuat ulang → reload.
+    if (Boolean(cur.customTeam) !== customGridActive || (customGridActive && curCustom !== bootCustomTeamShort)) {
+      try { sessionStorage.setItem('f1m.skipStartGateOnce', '1'); } catch { /* ignore */ }
       window.location.reload();
       return;
     }
     syncSponsorsAndCrewFromCareer();
+    startGateCtrl.refresh();
   },
+  onActivateSaveSlot: (slotId, options) => {
+    activateSaveSlot(slotId, { wasEmpty: options.wasEmpty, closeGate: false });
+  },
+  onSaveSlotMutated: (slotId, action, meta) => {
+    handleSaveSlotMutated(slotId, action, meta);
+  },
+  getAudioMixer: () => f1Audio.getMixer(),
+  onAudioMixerChange: (partial) => applyAudioMixerChange(partial),
+  isAudioEnabled: () => f1Audio.isEnabled(),
+  onToggleAudio: () => toggleMasterAudio(),
+  onTestAudioSfx: () => testAudioSfx(),
 });
 syncSponsorsAndCrewFromCareer();
 
 // 10Hz Throttled Simulation Tick for all cars
 let hubAlertsCleared = false;
 setInterval(() => {
+  // Drain even behind a modal so a paused or hidden session never catches up in one tick.
+  const elapsedSimSeconds = sceneCtrl.consumeSimSeconds();
   if (portrait.matches || document.hidden) return;
   if (gameMenu?.hasLiveSession()) {
     hubAlertsCleared = false;
@@ -5811,11 +8438,14 @@ setInterval(() => {
     }
     if (gameMenu?.isVisible()) return;
   }
-  if (sessionEndModalOpen) return;
+  if (sessionEndModalOpen || strategyPlannerOpen) return;
   const wkMeta = weekend.getMeta();
   const isRace = wkMeta.kind === 'RACE';
-  const mult = speedMultiplier;
-  const simDt = 0.1 * mult;
+  // The scene caps frame time on slow devices. Fuel, wear and the session clock
+  // must advance by the distance simulation's actual time, not a second clock.
+  const simDt = speedMultiplier > 0 ? elapsedSimSeconds : 0;
+  const mult = simDt / 0.1;
+  if (mult > 0) radioSimClockSec += simDt;
   const leaderLap = Math.max(...carLaps);
   if (scRestartBoostTimer > 0 && mult > 0) scRestartBoostTimer = Math.max(0, scRestartBoostTimer - simDt);
 
@@ -5823,9 +8453,18 @@ setInterval(() => {
   if (isRace) {
     rules.tick(simDt, 0.1, leaderLap, wreckSt.hasWreck, wreckSt.maxRemainingSec);
   }
-  sceneCtrl.setStartLights(isRace ? rules.getStartLights() : 0);
+  const curLights = isRace ? rules.getStartLights() : 0;
+  sceneCtrl.setStartLights(curLights);
 
   const flag = isRace ? rules.getFlag() : 'GREEN';
+  if (isRace && flag === 'PRE_START' && !gameMenu?.isVisible()) {
+    if (curLights > prevStartLightsCount && curLights >= 1 && curLights <= 5) {
+      f1Audio.playStartLightBeep(curLights);
+    }
+    prevStartLightsCount = curLights > 0 ? curLights : 0;
+  } else {
+    prevStartLightsCount = 0;
+  }
   if (
     isRace &&
     mult > 0 &&
@@ -5850,6 +8489,7 @@ setInterval(() => {
     Math.max(1, leaderLap),
   );
   const wx = weather.getSnapshot(Math.max(1, leaderLap));
+  latestWaterDepthMm = wx.waterDepthMm;
   sceneCtrl.setWeatherVisual(wx.rainIntensity, wx.cloudCover, wx.waterDepthMm);
   if (isRace && flag === 'RED' && autoManagePlayer && redFlagServiceActive) {
     autoRedResumeTimer -= 0.1;
@@ -5914,6 +8554,7 @@ setInterval(() => {
   }
 
   // Step real F1 Physics Phenomena Engine (Weather, Damage, Slipstream, Dirty Air, Graining, Blistering, Marbles, LiCo)
+  const careerNow = getCareerState();
   physics.step(
     simDt,
     drivers.map((d, idx) => {
@@ -5921,7 +8562,11 @@ setInterval(() => {
       const baseKmh = sceneCtrl.getTrackBaseSpeedKmh(idx);
       const cornerW = Math.max(0, Math.min(1, (285 - baseKmh) / 150));
       const wetFactor = weather.getWetTyreFactor(d.tyre);
-      if (sceneCtrl.isCarDnf(idx)) d.dnf = true;
+      if (sceneCtrl.isCarDnf(idx)) {
+        const wasDnf = d.dnf;
+        d.dnf = true;
+        if (!wasDnf) emitPlayerDnfRadio(d);
+      }
       return {
         t: sceneCtrl.getCarTrackT(idx),
         lane: sceneCtrl.getCarLane(idx),
@@ -5934,10 +8579,12 @@ setInterval(() => {
         tyreLife: d.tyreLife,
         paceMode: d.paceMode,
         fuelMode: d.fuelMode,
-        inPit: pit.phase !== 'NONE',
+        inPit: pit.phase !== 'NONE' || sceneCtrl.isCarInGarage(idx),
+        inGarage: sceneCtrl.isCarInGarage(idx),
         flag,
         waterDepthMm: wx.waterDepthMm,
         trackTempC: wx.trackTempC,
+        airTempC: wx.airTempC,
         wetSpeedMult: wetFactor.speedMult,
         wetWearMult: wetFactor.wearMult,
         wetTempBias: wetFactor.tempBias,
@@ -5945,8 +8592,10 @@ setInterval(() => {
         dnf: d.dnf,
         carPerf: d.isPlayer
           ? (gameMenu?.getCarPerformanceProfile(idx) ?? undefined)
-          : getCareerState().rivalTeamRatings[d.teamShort],
-        puWearPct: d.isPlayer ? getCarPuWearPct(getCareerState(), idx === 1 ? 1 : 0) : 100,
+          : careerNow.rivalTeamRatings[d.teamShort],
+        puWearPct: d.isPlayer ? getCarPuWearPct(careerNow, idx === 1 ? 1 : 0)
+          : aiPowerUnit(careerNow, d.teamShort).remainingPct,
+        adaptability: d.dbId ? careerNow.driverProgression[d.dbId]?.adaptability : undefined,
         isPlayer: d.isPlayer,
       };
     }),
@@ -6000,9 +8649,10 @@ setInterval(() => {
       d.aeroMode = 'AUTO';
       d.tactics = { overtake: 'LOW', defend: false, avoidKerbs: false, holdPosition: false };
     } else if (isRace && (!d.isPlayer || autoManagePlayer) && !d.dnf) {
-      const strat = evaluateTeamStrategy(idx, drivers, {
+      const isSprintSession = wkMeta.id === 'SPRINT';
+      const stratCtx: StrategyContext = {
         lap: carLaps[idx],
-        totalLaps: TOTAL_LAPS,
+        totalLaps: ACTIVE_SESSION_LAPS,
         flag,
         overtakeEnabled,
         inStraight,
@@ -6010,11 +8660,24 @@ setInterval(() => {
         carcassTemp: phys.carcassTemp,
         blistering: phys.blistering,
         fuelKg: phys.fuelKg,
+        fuelBurnPerLapRef: 1.78 * activeCircuit.lengthM / 5412,
+        lastPitLap: lastStopLap,
         weather: wx,
-        mustUseSecondDry: !rules.checkMandatoryTyres(d.usedCompounds),
+        mustUseSecondDry: !isSprintSession && !rules.checkMandatoryTyres(d.usedCompounds),
         isBusyInPit: pitInfo.phase !== 'NONE' || pitInfo.requested,
         scRestartBoost: scRestartBoostTimer > 0,
-      });
+        isSprint: isSprintSession,
+        racePlan: aiRacePlans[idx],
+        lapsToPitEntry: lapsToPitCall(curT),
+        lapSec: activeCircuit.refLapSec,
+        pitLossSec: getPitLossSec(activeRoundNumber, activeCircuit),
+      };
+      const strat = evaluateTeamStrategy(idx, drivers, stratCtx);
+      if (d.isPlayer && idx < 2) {
+        const carIdx = idx as 0 | 1;
+        const plan = getLivePlan(carIdx);
+        if (plan) applyPlayerPlan(strat, d, stratCtx, plan, planStintIdx[carIdx], getLiveNextStop(carIdx));
+      }
       d.ersMode = strat.ersMode;
       d.paceMode = strat.paceMode;
       d.fuelMode = strat.fuelMode;
@@ -6033,6 +8696,7 @@ setInterval(() => {
 
     if (
       !d.dnf &&
+      !sceneCtrl.isCarInGarage(idx) &&
       mult > 0 &&
       flag !== 'PRE_START' &&
       flag !== 'RED' &&
@@ -6069,7 +8733,8 @@ setInterval(() => {
       // reference lap time (Austria 66.2 s -> x1.473) so tyre life stays consistent per lap.
       const smoothness = d.dbId ? getCareerState().driverProgression[d.dbId]?.smoothness : undefined;
       const surface = getCircuitSurface(activeCircuit.climateKey);
-      const circuitWearScale = (97.5 / activeCircuit.refLapSec) * surface.abrasionMult * (1 + (80 - (smoothness ?? 80)) * .002);
+      const circuitWearScale = wearReferenceScale(activeCircuit.refLapSec, activeCircuit.lengthM, wkMeta.id === 'SPRINT')
+        * surface.abrasionMult * (1 + (80 - (smoothness ?? 80)) * .002);
       d.tyreLife = Math.max(
         5,
         d.tyreLife - baseWearPerSec * circuitWearScale * paceWearMult * kerbWearMult * phys.wearMultiplier * simDt,
@@ -6086,30 +8751,86 @@ setInterval(() => {
 
       // Live Driver Emotion Drift & Spontaneous Event-Driven Team Radio (strictly throttled, never spammy)
       if (isRace) {
-        if (phys.dirtyAirLossPct > 8) dirtyAirStreakSec[idx] += simDt;
+        if (flag === 'GREEN' && d.position > 1 && phys.dirtyAirLossPct > 8) dirtyAirStreakSec[idx] += simDt;
         else dirtyAirStreakSec[idx] = Math.max(0, dirtyAirStreakSec[idx] - simDt * 1.5);
+
+        const onWetTyre = d.tyre === 'INTER' || d.tyre === 'WET';
+        if (onWetTyre && wx.waterDepthMm <= 0.15 && !d.inPit) {
+          wrongDryTyreStreakSec[idx] += simDt;
+        } else {
+          wrongDryTyreStreakSec[idx] = 0;
+        }
 
         if (d.isPlayer && !d.pitRequested && !d.inPit) {
           const onSlicks = d.tyre === 'SOFT' || d.tyre === 'MEDIUM' || d.tyre === 'HARD';
           const wet = onSlicks && wx.waterDepthMm >= 0.75;
+          const heavyWet = d.tyre === 'INTER' && wx.waterDepthMm >= 2.2;
+          const rainImminent = wx.lapsToRain !== null && wx.lapsToRain <= 1;
+          const dryOnWet = onWetTyre && wx.waterDepthMm <= 0.15 && wrongDryTyreStreakSec[idx] >= 8 && !rainImminent;
           const wing = d.damage.frontWing < 64;
           const worn = d.tyreLife < 26 || phys.blistering > 38;
           if (!wet) radioIssues.delete(d.id + ':WRONG_TYRE_WET');
+          if (!heavyWet) radioIssues.delete(d.id + ':WRONG_TYRE_HEAVY_WET');
+          if (!dryOnWet) radioIssues.delete(d.id + ':WRONG_TYRE_DRY');
           if (!wing) radioIssues.delete(d.id + ':WING_DAMAGE');
           if (!worn) radioIssues.delete(d.id + ':TYRE_CLIFF');
-          if (wet || wing || worn) {
-            const kind = wet ? 'WRONG_TYRE_WET' : wing ? 'WING_DAMAGE' : 'TYRE_CLIFF';
-            const key = d.id + ':' + kind;
-            // Preserve the simulation's existing cooldown and emotion side effects.
-            const ex = teamRadio.maybeEmitSpontaneous(d, kind);
-            if (ex && !radioIssues.has(key)) {
+          let nextIssue: RadioSpontaneousKind | null = null;
+          if (wet && !radioIssues.has(d.id + ':WRONG_TYRE_WET')) nextIssue = 'WRONG_TYRE_WET';
+          else if (heavyWet && !radioIssues.has(d.id + ':WRONG_TYRE_HEAVY_WET')) nextIssue = 'WRONG_TYRE_HEAVY_WET';
+          else if (dryOnWet && !radioIssues.has(d.id + ':WRONG_TYRE_DRY')) nextIssue = 'WRONG_TYRE_DRY';
+          else if (wing && !radioIssues.has(d.id + ':WING_DAMAGE')) nextIssue = 'WING_DAMAGE';
+          else if (worn && !radioIssues.has(d.id + ':TYRE_CLIFF')) nextIssue = 'TYRE_CLIFF';
+          if (nextIssue) {
+            const key = d.id + ':' + nextIssue;
+            const calloutCmpd = activeCallout && activeCallout.carIdx === d.id ? activeCallout.call.compound : undefined;
+            const nextStop = d.id < 2 ? getLiveNextStop(d.id as 0 | 1) : null;
+            const candidateCmpd = calloutCmpd ?? nextStop?.compound;
+            const matchingCmpd =
+              nextIssue === 'WRONG_TYRE_DRY'
+                ? candidateCmpd === 'SOFT' || candidateCmpd === 'MEDIUM' || candidateCmpd === 'HARD'
+                  ? candidateCmpd
+                  : undefined
+                : candidateCmpd;
+            const ex = teamRadio.maybeEmitSpontaneous(
+              d,
+              nextIssue,
+              undefined,
+              buildRadioContext(d, flag, wx, true, { pitRecommendedCompound: matchingCmpd }),
+            );
+            if (ex) {
               radioIssues.add(key);
-              displayRadioExchange(ex, key, () => radioIssues.has(key) && !d.inPit && !d.pitRequested);
+              displayRadioExchange(
+                ex,
+                key,
+                () =>
+                  radioIssues.has(key) &&
+                  !d.inPit &&
+                  !d.pitRequested &&
+                  !d.dnf &&
+                  rules.getFlag() !== 'RED' &&
+                  rules.getFlag() !== 'RED_RETURN' &&
+                  rules.getFlag() !== 'CHEQUERED',
+              );
             }
-          } else if (dirtyAirStreakSec[idx] > 24) {
-            dirtyAirStreakSec[idx] = 0;
-            displayRadioExchange(teamRadio.maybeEmitSpontaneous(d, 'STUCK_DIRTY_AIR'));
+          } else if (flag === 'GREEN' && d.position > 1 && dirtyAirStreakSec[idx] > 24 && !wet && !heavyWet && !dryOnWet && !wing && !worn) {
+            const dirtyEx = teamRadio.maybeEmitSpontaneous(
+              d,
+              'STUCK_DIRTY_AIR',
+              undefined,
+              buildRadioContext(d, flag, wx, true),
+            );
+            if (dirtyEx) {
+              dirtyAirStreakSec[idx] = 0;
+              displayRadioExchange(
+                dirtyEx,
+                d.id + ':dirty',
+                () => !d.inPit && !d.pitRequested && !d.dnf && rules.getFlag() === 'GREEN',
+              );
+            }
           }
+        } else if (!d.isPlayer && !d.inPit && flag === 'GREEN' && dirtyAirStreakSec[idx] > 24) {
+          dirtyAirStreakSec[idx] = 0;
+          adjustDriverEmotion(d, -2);
         }
         // Gradual emotional recovery in clean air, mild frustration if tyres are ignored below 22%
         if (d.tyreLife < 22 && !d.pitRequested) adjustDriverEmotion(d, -0.08 * simDt);
@@ -6117,12 +8838,42 @@ setInterval(() => {
       }
     }
 
-    if (isRace && !radioRainWarned && wx.lapsToRain !== null && wx.lapsToRain <= 2 && wx.waterDepthMm < 0.4) {
-      radioRainWarned = true;
-      const targetDrv = drivers[viewedCarIdx === 1 ? 1 : 0];
-      displayRadioExchange(
-        teamRadio.maybeEmitSpontaneous(targetDrv, 'RAIN_INCOMING', { lapsToRain: wx.lapsToRain }),
-      );
+    radioRainWarned = shouldRearmRainWarning(radioRainWarned, wx.waterDepthMm, wx.lapsToRain);
+    if (
+      isRace &&
+      !radioRainWarned &&
+      wx.lapsToRain !== null &&
+      wx.lapsToRain <= 2 &&
+      wx.waterDepthMm < 0.4 &&
+      flag !== 'PRE_START' &&
+      flag !== 'RED' &&
+      flag !== 'RED_RETURN' &&
+      flag !== 'CHEQUERED'
+    ) {
+      const viewed = drivers[viewedCarIdx === 1 ? 1 : 0];
+      const targetDrv = viewed && !viewed.dnf ? viewed : drivers.find((x) => x.isPlayer && !x.dnf);
+      if (targetDrv) {
+        const rainEx = teamRadio.maybeEmitSpontaneous(
+          targetDrv,
+          'RAIN_INCOMING',
+          {
+            lapsToRain: wx.lapsToRain,
+            circuit: getActiveCircuitShortName(),
+          },
+          buildRadioContext(targetDrv, flag, wx, true),
+        );
+        if (rainEx) {
+          radioRainWarned = true;
+          displayRadioExchange(
+            rainEx,
+            'race:rain_incoming',
+            () =>
+              !targetDrv.dnf &&
+              rules.getFlag() !== 'CHEQUERED' &&
+              weather.getSnapshot(Math.max(1, ...carLaps)).waterDepthMm < 1.2,
+          );
+        }
+      }
     }
 
     // Art. B7.1.1-B7.1.2: Active Aero (OFF / PARTIAL front-only in Low Grip / FULL)
@@ -6234,8 +8985,8 @@ setInterval(() => {
       const nextPos = rankIdx + 1;
       const idx = item.d.id;
       if (flag === 'GREEN' && !item.d.dnf && carLapElapsed[idx] > 8 && nextPos !== prevPositions[idx]) {
+        const gained = nextPos < prevPositions[idx];
         if (item.d.isPlayer) {
-          const gained = nextPos < prevPositions[idx];
           addEngineerLog(
             `${item.d.code} ${gained ? 'GAINED' : 'LOST'} P${nextPos} (${
               gained ? `▲${prevPositions[idx] - nextPos}` : `▼${nextPos - prevPositions[idx]}`
@@ -6245,21 +8996,32 @@ setInterval(() => {
           if (gained) {
             adjustDriverEmotion(item.d, 5);
             if (carLaps[idx] >= 2 && carLapElapsed[idx] > 14) {
-              displayRadioExchange(teamRadio.maybeEmitSpontaneous(item.d, 'OVERTAKE_DONE', { pos: nextPos }));
+              displayRadioExchange(
+                teamRadio.maybeEmitSpontaneous(
+                  item.d,
+                  'OVERTAKE_DONE',
+                  { pos: nextPos },
+                  buildRadioContext(item.d, flag, wx, true),
+                ),
+                item.d.id + ':overtake',
+                () => !item.d.dnf && !item.d.inPit && rules.getFlag() === 'GREEN',
+              );
             }
           } else {
             adjustDriverEmotion(item.d, -4);
           }
+        } else if (!item.d.inPit) {
+          adjustDriverEmotion(item.d, gained ? 3 : -2);
         }
         prevPositions[idx] = nextPos;
       }
       item.d.position = nextPos;
       item.d.gapSeconds = item.d.dnf ? 999 : Math.max(0, (leaderProg - item.progress) * activeCircuit.refLapSec);
     });
-    liveConfidence.forEach((confidence, i) => {
-      confidence.tick(simDt, drivers[i], drivers, carLaps[i], flag === 'GREEN',
+    for (let i = 0; i < liveConfidence.length; i++) {
+      liveConfidence[i]?.tick(simDt, drivers[i], drivers, carLaps[i], flag === 'GREEN',
         physics.getCar(i).dirtyAirLossPct, sceneCtrl.getAIStatus(i).offTrack);
-    });
+    }
   }
 
   sceneCtrl.setCarStates(simInputs);
@@ -6276,9 +9038,10 @@ if (savedRound !== activeRoundNumber) {
     drivers.length,
     getRound(activeRoundNumber).isSprint,
     CIRCUITS[getCircuitIdForRound(activeRoundNumber)].refLapSec,
+    computeSprintLaps(getCircuitForRound(activeRoundNumber).lengthM, ACTIVE_REGULATIONS),
   );
 }
-tyreAllocation = loadWeekendTyreAllocation(
+tyreAllocation = loadSlotTyreAllocation(
   activeRoundNumber,
   getRound(activeRoundNumber).isSprint,
   drivers.length,
@@ -6287,6 +9050,78 @@ tyreAllocation = loadWeekendTyreAllocation(
 syncCircuitRuntime();
 syncSponsorsAndCrewFromCareer();
 
+function activateSaveSlot(slotId: SaveSlotId, options: { wasEmpty: boolean; closeGate?: boolean }) {
+  const targetMeta = listSaveSlots().find((s) => s.slotId === slotId);
+  const targetIsCustom = Boolean(targetMeta?.occupied && targetMeta.isCustomTeam);
+  const targetTeamId = targetMeta?.occupied ? targetMeta.teamId : null;
+  setActiveSaveSlotId(slotId);
+
+  const needsGridReload =
+    targetIsCustom !== customGridActive ||
+    (customGridActive && targetIsCustom && targetTeamId !== bootCustomTeamShort);
+
+  if (needsGridReload) {
+    try {
+      // Hapus slot dari Start Gate: setelah reload tetap di Start Gate.
+      if (options.closeGate || !startGateCtrl.isOpen()) sessionStorage.setItem('f1m.skipStartGateOnce', '1');
+      if (options.wasEmpty) sessionStorage.setItem('f1m.openNewCareerOnce', '1');
+    } catch {
+      /* ignore */
+    }
+    window.location.reload();
+    return;
+  }
+
+  reloadCareerStateFromActiveSlot({ persistIfEmpty: !options.wasEmpty });
+  gameMenu?.reloadFromActiveSlot({ openNewCareer: options.wasEmpty });
+  if (options.closeGate) startGateCtrl.close();
+  startGateCtrl.refresh();
+}
+
+function handleSaveSlotMutated(
+  slotId: SaveSlotId,
+  action: 'duplicate' | 'delete' | 'import',
+  meta?: { deletedActive?: boolean; nextActiveSlotId?: SaveSlotId },
+) {
+  const activeId = getActiveSaveSlotId();
+  if (action === 'delete' && meta?.deletedActive) {
+    const nextSlot = meta.nextActiveSlotId ?? activeId;
+    const nextMeta = listSaveSlots().find((s) => s.slotId === nextSlot);
+    activateSaveSlot(nextSlot, { wasEmpty: !nextMeta?.occupied, closeGate: false });
+    return;
+  }
+  if (action === 'import' && slotId === activeId) {
+    activateSaveSlot(slotId, { wasEmpty: false, closeGate: false });
+    return;
+  }
+  startGateCtrl.refresh();
+}
+
+startGateCtrl.setSlotHandlers({
+  onEnter: ({ explicit }) => {
+    // Masuk lewat profil/tamu dengan slot kosong: pilih karier dulu di wizard, jangan diam-diam jadi MER.
+    if (explicit) claimCareerSlot();
+    else if (!getActiveSaveSlotMeta().occupied) gameMenu?.openNewCareerWizard();
+    if (gameMenu?.isVisible()) gameMenu.render();
+    startGateCtrl.refresh();
+  },
+  onPlaySlot: (slotId, options) => {
+    activateSaveSlot(slotId, { wasEmpty: options.wasEmpty, closeGate: true });
+  },
+  onSlotMutated: (slotId, action, meta) => {
+    handleSaveSlotMutated(slotId, action, meta);
+  },
+});
+
 startWeekendSession('FP1');
 gameMenu.show('home');
 sceneCtrl.setRenderPaused(true);
+try {
+  if (sessionStorage.getItem('f1m.openNewCareerOnce') === '1') {
+    sessionStorage.removeItem('f1m.openNewCareerOnce');
+    gameMenu.openNewCareerWizard();
+  }
+} catch {
+  /* ignore */
+}
+if (!startGateCtrl.isOpen() && !gameMenu.isNewCareerWizardOpen()) claimCareerSlot();

@@ -148,6 +148,54 @@ export function isPracticeSession(sessionId: WeekendSessionId): boolean {
   return sessionId === 'FP1' || sessionId === 'FP2' || sessionId === 'FP3';
 }
 
+export function isWetTrackFromRecommended(recommendedTyre?: string | null): boolean {
+  return recommendedTyre === 'INTER' || recommendedTyre === 'WET';
+}
+
+/**
+ * Aturan resmi FIA Sprint Qualifying (kondisi kering):
+ *  - SQ1: wajib MEDIUM (prioritas Fresh 100%, fallback scrubbed Medium terbaik).
+ *  - SQ2: wajib MEDIUM (prioritas Fresh 100%, fallback scrubbed Medium terbaik).
+ *  - SQ3: wajib SOFT (Fresh atau Scrubbed).
+ * Saat trek basah (`isWet === true`), seluruh aturan kompon slick dicabut otomatis.
+ */
+export function getRequiredCompoundForSession(
+  sessionId: WeekendSessionId,
+  isWet: boolean,
+): TyreCompound | null {
+  if (isWet) return null;
+  if (sessionId === 'SQ1' || sessionId === 'SQ2') return 'MEDIUM';
+  if (sessionId === 'SQ3') return 'SOFT';
+  return null;
+}
+
+export function isCompoundAllowedForSession(
+  sessionId: WeekendSessionId,
+  compound: TyreCompound,
+  isWet: boolean,
+): boolean {
+  const required = getRequiredCompoundForSession(sessionId, isWet);
+  return required === null || compound === required;
+}
+
+export function getSessionCompoundLockReason(
+  sessionId: WeekendSessionId,
+  isWet: boolean,
+): string | null {
+  const required = getRequiredCompoundForSession(sessionId, isWet);
+  if (!required) return null;
+  if (sessionId === 'SQ1') {
+    return 'FIA SQ1 (kering): wajib MEDIUM (prioritas Fresh 100%) — kompon lain terkunci';
+  }
+  if (sessionId === 'SQ2') {
+    return 'FIA SQ2 (kering): wajib MEDIUM (prioritas Fresh 100%) — kompon lain terkunci';
+  }
+  if (sessionId === 'SQ3') {
+    return 'FIA SQ3 (kering): wajib SOFT (Fresh/Scrubbed) — kompon lain terkunci';
+  }
+  return null;
+}
+
 export function createWeekendTyreAllocation(
   round: number,
   isSprint: boolean,
@@ -257,16 +305,32 @@ export function countUsedSets(inv: DriverTyreInventory): number {
   return inv.sets.filter((s) => s.status !== 'RETURNED' && s.usedInSessions.length > 0).length;
 }
 
-/** Pilih set yang akan dipasang pada sesi berikutnya (hanya set AVAILABLE). */
+export interface SelectSetOptions {
+  /** Sesi target untuk validasi aturan kompon wajib FIA (mis. SQ1/SQ2/SQ3). */
+  sessionId?: WeekendSessionId;
+  /** Kondisi trek basah (mencabut aturan slick SQ1/SQ2/SQ3 otomatis). */
+  isWet?: boolean;
+  /** Rekomendasi cuaca (INTER/WET) bila `isWet` tidak dikirim eksplisit. */
+  recommendedTyre?: string | null;
+}
+
+/** Pilih set yang akan dipasang pada sesi berikutnya (hanya set AVAILABLE & sesuai aturan FIA). */
 export function selectSetForSession(
   alloc: WeekendTyreAllocation,
   carIdx: number,
   setId: string,
+  opts?: SelectSetOptions,
 ): boolean {
   const inv = getDriverInventory(alloc, carIdx);
   if (!inv) return false;
   const set = inv.sets.find((s) => s.id === setId);
   if (!set || set.status !== 'AVAILABLE') return false;
+  if (opts?.sessionId) {
+    const isWet = opts.isWet ?? isWetTrackFromRecommended(opts.recommendedTyre);
+    if (!isCompoundAllowedForSession(opts.sessionId, set.compound, isWet)) {
+      return false;
+    }
+  }
   inv.selectedSetId = setId;
   return true;
 }
@@ -309,6 +373,8 @@ export function mountSet(
 export interface MountTyreOptions {
   /** Rekomendasi cuaca dari weather snapshot: WET / INTER memaksa ban basah bila tersedia. */
   recommendedTyre?: string | null;
+  /** Override status trek basah (true = cabut aturan kompon slick SQ). */
+  isWet?: boolean;
   /** Prioritas kompon ban kering (mis. ['MEDIUM'] untuk SQ1/SQ2). */
   preferCompounds?: TyreCompound[];
   /** Hormati pilihan pemain (selectedSetId). Default true. */
@@ -323,6 +389,13 @@ function rankBestAvailable(a: TyreSet, b: TyreSet): number {
   const co = COMPOUND_ORDER[a.compound] - COMPOUND_ORDER[b.compound];
   if (co !== 0) return co;
   return a.id.localeCompare(b.id);
+}
+
+function rankFreshFirst(a: TyreSet, b: TyreSet): number {
+  const aFresh100 = a.fresh && a.lifePct >= 100 ? 0 : 1;
+  const bFresh100 = b.fresh && b.lifePct >= 100 ? 0 : 1;
+  if (aFresh100 !== bFresh100) return aFresh100 - bFresh100;
+  return rankBestAvailable(a, b);
 }
 
 function rankPracticeWorn(a: TyreSet, b: TyreSet): number {
@@ -347,24 +420,27 @@ function pickBestForCompounds(
   inv: DriverTyreInventory,
   compounds: TyreCompound[],
   practice: boolean,
+  freshFirst = false,
 ): TyreSet | null {
   const available = inv.sets.filter((s) => s.status === 'AVAILABLE');
   if (available.length === 0) return null;
+  const sorter = practice ? rankPracticeWorn : freshFirst ? rankFreshFirst : rankBestAvailable;
   for (const compound of compounds) {
     const pool = available.filter((s) => s.compound === compound);
     if (pool.length === 0) continue;
-    pool.sort(practice ? rankPracticeWorn : rankBestAvailable);
+    pool.sort(sorter);
     return pool[0];
   }
   const fallback = [...available];
-  fallback.sort(practice ? rankPracticeWorn : rankBestAvailable);
+  fallback.sort(sorter);
   return fallback[0] ?? null;
 }
 
 /**
  * Memasang set terbaik untuk sesi:
- *  - Menghormati pilihan pemain (Fresh 100% / Scrubbed 92–96%) bila tersedia & cocok cuaca.
- *  - Cuaca WET/INTER memprioritaskan ban basah.
+ *  - Menghormati pilihan pemain (Fresh 100% / Scrubbed 92–96%) bila tersedia, cocok cuaca & aturan FIA.
+ *  - SQ1/SQ2 (kering): wajib MEDIUM (prioritas Fresh 100%); SQ3 (kering): wajib SOFT (Fresh/Scrubbed).
+ *  - Cuaca WET/INTER mencabut aturan slick SQ dan memprioritaskan ban basah.
  *  - Practice memakai set scrubbed paling worn dulu; Qualifying/Race memakai set terbaik.
  */
 export function mountBestForSession(
@@ -376,34 +452,48 @@ export function mountBestForSession(
   const inv = getDriverInventory(alloc, carIdx);
   if (!inv) return null;
   const weather = opts.recommendedTyre ?? null;
-  const wetNeed: 'WET' | 'INTER' | null = weather === 'WET' ? 'WET' : weather === 'INTER' ? 'INTER' : null;
+  const wetNeed: 'WET' | 'INTER' | null =
+    weather === 'WET' ? 'WET' : weather === 'INTER' ? 'INTER' : opts.isWet ? 'INTER' : null;
+  const isWet = opts.isWet ?? wetNeed !== null;
+  const requiredDry = getRequiredCompoundForSession(sessionId, isWet);
+  const freshFirst = !isWet && (sessionId === 'SQ1' || sessionId === 'SQ2');
   const practice = isPracticeSession(sessionId);
-  const dryPrefs = opts.preferCompounds && opts.preferCompounds.length > 0
-    ? opts.preferCompounds
-    : defaultCompoundsForSession(sessionId);
+  const baseDryPrefs =
+    opts.preferCompounds && opts.preferCompounds.length > 0
+      ? opts.preferCompounds
+      : defaultCompoundsForSession(sessionId);
+  const dryPrefs = requiredDry
+    ? [requiredDry, ...defaultCompoundsForSession(sessionId).filter((c) => c !== requiredDry)]
+    : baseDryPrefs;
 
-  // 1) Hormati pilihan pemain bila tersedia & sesuai kondisi cuaca.
+  // 1) Hormati pilihan pemain bila tersedia & sesuai kondisi cuaca / aturan kompon wajib FIA.
   if (opts.honorSelection !== false && inv.selectedSetId) {
     const sel = inv.sets.find((s) => s.id === inv.selectedSetId);
     if (sel && sel.status === 'AVAILABLE') {
-      const compatible = !wetNeed
-        ? true
-        : wetNeed === 'WET'
-          ? sel.compound === 'WET'
-          : sel.compound === 'INTER' || sel.compound === 'WET';
+      const compatible = isWet
+        ? sel.compound === 'INTER' || sel.compound === 'WET'
+        : requiredDry === null || sel.compound === requiredDry;
       if (compatible) return mountSet(alloc, carIdx, sel.id);
     }
   }
 
-  // 2) Pertahankan set yang sudah terpasang bila komponnya masih sesuai.
+  // 2) Pertahankan set yang sudah terpasang bila komponnya masih sesuai & tak ada Fresh 100% yang wajib diprioritaskan.
   if (!opts.forceNew && inv.mountedSetId) {
     const cur = inv.sets.find((s) => s.id === inv.mountedSetId);
     if (cur && cur.status === 'MOUNTED') {
-      const acceptable = wetNeed
+      let acceptable = isWet
         ? wetNeed === 'WET'
-          ? cur.compound === 'WET'
+          ? cur.compound === 'WET' || cur.compound === 'INTER'
           : cur.compound === 'INTER' || cur.compound === 'WET'
-        : dryPrefs.includes(cur.compound);
+        : requiredDry
+          ? cur.compound === requiredDry
+          : dryPrefs.includes(cur.compound);
+      if (acceptable && freshFirst && requiredDry && !(cur.fresh && cur.lifePct >= 100)) {
+        const hasFreshAvailable = inv.sets.some(
+          (s) => s.status === 'AVAILABLE' && s.compound === requiredDry && s.fresh && s.lifePct >= 100,
+        );
+        if (hasFreshAvailable) acceptable = false;
+      }
       if (acceptable) return cur;
     }
   }
@@ -414,13 +504,13 @@ export function mountBestForSession(
     candidate = pickBestForCompounds(inv, ['WET', 'INTER'], practice);
     if (candidate && candidate.compound !== 'WET' && candidate.compound !== 'INTER') {
       // Tidak ada ban basah tersisa -> pakai ban kering.
-      candidate = pickBestForCompounds(inv, dryPrefs, practice);
+      candidate = pickBestForCompounds(inv, dryPrefs, practice, freshFirst);
     }
   } else if (wetNeed === 'INTER') {
     const wetPick = pickBestForCompounds(inv, ['INTER', 'WET'], practice);
     candidate = wetPick;
   } else {
-    candidate = pickBestForCompounds(inv, dryPrefs, practice);
+    candidate = pickBestForCompounds(inv, dryPrefs, practice, freshFirst);
   }
   if (!candidate) return null;
   return mountSet(alloc, carIdx, candidate.id);

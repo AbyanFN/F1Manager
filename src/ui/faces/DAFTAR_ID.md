@@ -1,0 +1,222 @@
+# Foto wajah
+
+Taruh gambar di folder ini dengan nama `<id>.webp` (atau .png/.jpg), lalu jalankan build.
+Tanpa gambar, game memakai siluet polos.
+
+Ukuran yang disarankan 216x232 px (rasio 54:58), wajah di tengah atas, di bawah 30 KB.
+
+## Pembalap (109)
+
+- `max_verstappen` Max Verstappen
+- `lando_norris` Lando Norris
+- `charles_leclerc` Charles Leclerc
+- `lewis_hamilton` Lewis Hamilton
+- `oscar_piastri` Oscar Piastri
+- `gabriel_bortoleto` Gabriel Bortoleto
+- `george_russell` George Russell
+- `kimi_antonelli` Kimi Antonelli
+- `yuki_tsunoda` Yuki Tsunoda
+- `liam_lawson` Liam Lawson
+- `fernando_alonso` Fernando Alonso
+- `lance_stroll` Lance Stroll
+- `carlos_sainz` Carlos Sainz
+- `alexander_albon` Alexander Albon
+- `pierre_gasly` Pierre Gasly
+- `jack_doohan` Jack Doohan
+- `esteban_ocon` Esteban Ocon
+- `oliver_bearman` Oliver Bearman
+- `nico_hulkenberg` Nico Hülkenberg
+- `valtteri_bottas` Valtteri Bottas
+- `sergio_perez` Sergio Pérez
+- `isack_hadjar` Isack Hadjar
+- `arvid_lindblad` Arvid Lindblad
+- `franco_colapinto` Franco Colapinto
+- `zhou_guanyu` Zhou Guanyu
+- `leonardo_fornaroli` Leonardo Fornaroli
+- `luke_browning` Luke Browning
+- `jak_crawford` Jak Crawford
+- `felipe_drugovich` Felipe Drugovich
+- `pato_oward` Pato O'Ward
+- `ryo_hirakawa` Ryo Hirakawa
+- `paul_aron` Paul Aron
+- `alex_dunne` Alex Dunne
+- `rafael_camara` Rafael Câmara
+- `dino_beganovic` Dino Beganovic
+- `nikola_tsolov` Nikola Tsolov
+- `gabriele_mini` Gabriele Minì
+- `oliver_goethe` Oliver Goethe
+- `mari_boya` Mari Boya
+- `sebastian_montoya` Sebastián Montoya
+- `martinius_stenshorne` Martinius Stenshorne
+- `kush_maini` Kush Maini
+- `colton_herta` Colton Herta
+- `joshua_duerksen` Joshua Duerksen
+- `ritomo_miyata` Ritomo Miyata
+- `noel_leon` Noel León
+- `roman_bilinski` Roman Bilinski
+- `richard_verschoor` Richard Verschoor
+- `pepe_marti` Pepe Martí
+- `roman_stanek` Roman Staněk
+- `laurens_van_hoepen` Laurens van Hoepen
+- `tasanapol_inthraphuvasak` Tasanapol Inthraphuvasak
+- `rafael_villagomez` Rafael Villagómez
+- `nicolas_varrone` Nicolás Varrone
+- `john_bennett` John Bennett
+- `emerson_fittipaldi_jr` Emerson Fittipaldi Jr.
+- `ugo_ugochukwu` Ugo Ugochukwu
+- `freddie_slater` Freddie Slater
+- `tuukka_taponen` Tuukka Taponen
+- `theophile_nael` Théophile Naël
+- `brando_badoer` Brando Badoer
+- `charlie_wurz` Charlie Wurz
+- `santiago_ramos` Santiago Ramos
+- `nikita_bedrin` Nikita Bedrin
+- `christian_ho` Christian Ho
+- `ernesto_rivera` Ernesto Rivera
+- `mattia_colnaghi` Mattia Colnaghi
+- `james_wharton` James Wharton
+- `callum_voisin` Callum Voisin
+- `tim_tramnitz` Tim Tramnitz
+- `louis_sharp` Louis Sharp
+- `alessandro_giusti` Alessandro Giusti
+- `brad_benavides` Brad Benavides
+- `noah_stromsted` Noah Strømsted
+- `kacper_sztuka` Kacper Sztuka
+- `ivan_domingues` Ivan Domingues
+- `gerrard_xie` Gerrard Xie
+- `matias_zagazeta` Matías Zagazeta
+- `kean_nakamura_berta` Kean Nakamura-Berta
+- `gabriel_gomez` Gabriel Gomez
+- `luka_sammalisto` Luka Sammalisto
+- `sebastian_wheldon` Sebastian Wheldon
+- `oleksandr_bondarev` Oleksandr Bondarev
+- `salim_hanna` Salim Hanna
+- `zhenrui_chi` Zhenrui Chi
+- `fionn_mclaughlin` Fionn McLaughlin
+- `james_piszcyk` James Piszcyk
+- `martin_molnar` Martin Molnár
+- `theo_palmer` Theo Palmer
+- `ethan_jeff_hall` Ethan Jeff-Hall
+- `dries_van_langendonck` Dries Van Langendonck
+- `thomas_strauven` Thomas Strauven
+- `rene_lammers` René Lammers
+- `ean_eyckmans` Ean Eyckmans
+- `jan_przyrowski` Jan Przyrowski
+- `noah_monteiro` Noah Monteiro
+- `emanuele_olivieri` Emanuele Olivieri
+- `kenzo_craigie` Kenzo Craigie
+- `andy_consani` Andy Consani
+- `christian_costoya` Christian Costoya
+- `alp_aksoy` Alp Aksoy
+- `niccolo_maccagnani` Niccolò Maccagnani
+- `rashid_al_dhaheri` Rashid Al Dhaheri
+- `doriane_pin` Doriane Pin
+- `alisha_palmowski` Alisha Palmowski
+- `alba_larsen` Alba Larsen
+- `nina_gademan` Nina Gademan
+- `emma_felbermayr` Emma Felbermayr
+- `luna_fluxa` Luna Fluxà
+
+## Staf desain mobil (51)
+
+- `pierre_wache` Pierre Waché
+- `enrico_balbo` Enrico Balbo
+- `paul_monaghan` Paul Monaghan
+- `ben_waterhouse` Ben Waterhouse
+- `loic_serra` Loïc Serra
+- `enrico_gualtieri` Enrico Gualtieri
+- `diego_tondi` Diego Tondi
+- `franck_sanchez` Franck Sanchez
+- `corrado_onorato` Corrado Onorato
+- `james_allison` James Allison
+- `simone_resta` Simone Resta
+- `john_owen` John Owen
+- `hywel_thomas` Hywel Thomas
+- `peter_prodromou` Peter Prodromou
+- `rob_marshall` Rob Marshall
+- `neil_houldey` Neil Houldey
+- `mark_temple` Mark Temple
+- `adrian_newey` Adrian Newey
+- `enrico_cardile` Enrico Cardile
+- `jarrod_murphy` Jarrod Murphy
+- `bob_bell` Bob Bell
+- `david_sanchez` David Sanchez
+- `jason_somerville` Jason Somerville
+- `simon_virrill` Simon Virrill
+- `pat_fry` Pat Fry
+- `matt_harman` Matt Harman
+- `dave_wheater` Dave Wheater
+- `juan_molina` Juan Molina
+- `andrea_de_zordo` Andrea De Zordo
+- `davide_paganelli` Davide Paganelli
+- `tom_coupland` Tom Coupland
+- `mattia_binotto` Mattia Binotto
+- `james_key` James Key
+- `alessandro_cinelli` Alessandro Cinelli
+- `eric_gandelin` Eric Gandelin
+- `tim_goss` Tim Goss
+- `dan_fallows` Dan Fallows
+- `jody_egginton` Jody Egginton
+- `nick_chester` Nick Chester
+- `eric_blandin` Eric Blandin
+- `craig_skinner` Craig Skinner
+- `tim_lean` Tim Lean
+- `mike_elliott` Mike Elliott
+- `pat_symonds` Pat Symonds
+- `andrew_green` Andrew Green
+- `luca_furbatto` Luca Furbatto
+- `guillaume_dezoteux` Guillaume Dezoteux
+- `rene_hilhorst` René Hilhorst
+- `sebastien_philippe` Sébastien Philippe
+- `andres_castillo` Andrés Castillo
+- `sander_dorsman` Sander Dorsman
+
+## Race engineer (35)
+
+- `gianpiero_lambiase` Gianpiero Lambiase
+- `will_joseph` Will Joseph
+- `bryan_bozzi` Bryan Bozzi
+- `carlo_santi` Carlo Santi
+- `riccardo_adami` Riccardo Adami
+- `tom_stallard` Tom Stallard
+- `marcus_dudley` Marcus Dudley
+- `peter_bonnington` Peter Bonnington
+- `richard_wood` Richard Wood
+- `alexandre_iliopoulos` Alexandre Iliopoulos
+- `pierre_hamelin` Pierre Hamelin
+- `andrew_vizard` Andrew Vizard
+- `gary_gannon` Gary Gannon
+- `james_urwin` James Urwin
+- `gaetan_jago` Gaëtan Jago
+- `josh_peckett` Josh Peckett
+- `stuart_barlow` Stuart Barlow
+- `laura_muller` Laura Müller
+- `ronan_ohare` Ronan O'Hare
+- `steven_petrik` Steven Petrik
+- `jose_manuel_lopez` José Manuel López
+- `john_howard` John Howard
+- `carlo_pasetti` Carlo Pasetti
+- `hugh_bird` Hugh Bird
+- `ben_michell` Ben Michell
+- `mark_slade` Mark Slade
+- `chris_cronin` Chris Cronin
+- `stephen_knowles` Stephen Knowles
+- `matteo_togninalli` Matteo Togninalli
+- `karel_loos` Karel Loos
+- `tomasso_rossi` Tomasso Rossi
+- `guillaume_capietto` Guillaume Capietto
+- `julien_moncet` Julien Moncet
+- `jeremy_cotterill` Jeremy Cotterill
+- `harry_rush` Harry Rush
+
+## Kepala mesin (8)
+
+- `pt_hywel_thomas` Hywel Thomas
+- `pt_enrico_gualtieri` Enrico Gualtieri
+- `pt_ben_hodgkinson` Ben Hodgkinson
+- `pt_tetsushi_kakuda` Tetsushi Kakuda
+- `pt_stefan_dreyer` Stefan Dreyer
+- `pt_alex_hitzinger` Alex Hitzinger
+- `pt_daniel_kremer` Daniel Kremer
+- `pt_kenji_nakamura` Kenji Nakamura
+

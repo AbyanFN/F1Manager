@@ -35,9 +35,9 @@ export function confidenceSpeed(score: number, lapSec: number, braking: boolean)
 
 const changes = { PASS: 3, PURPLE: 2, UNDERCUT: 5, NEAR_MISS: -4, DIRTY_AIR: -2,
   SLOW_STOP: -5, LOCKUP: -6, WIDE: -3, CONTACT: -9 };
-type Event = keyof typeof changes;
+export type ConfidenceEvent = keyof typeof changes;
 
-interface Runner {
+export interface ConfidenceRunner {
   id: number;
   position: number;
   gapSeconds: number;
@@ -46,16 +46,33 @@ interface Runner {
 }
 
 export class LiveConfidence {
+  public score: number;
   private dirtySeconds = 0;
   private caution = 0;
   private passCooldown = 0;
   private wasInPit = false;
-  private battling?: number;
-  private rival?: { id: number; lap: number; stopped: boolean };
+  private battlingId = -1;
+  private rivalId = -1;
+  private rivalLap = 0;
+  private rivalStopped = false;
 
-  constructor(public score: number) {}
+  constructor(score: number) {
+    this.score = pct(score);
+  }
 
-  event(kind: Event) {
+  reset(score: number) {
+    this.score = pct(score);
+    this.dirtySeconds = 0;
+    this.caution = 0;
+    this.passCooldown = 0;
+    this.wasInPit = false;
+    this.battlingId = -1;
+    this.rivalId = -1;
+    this.rivalLap = 0;
+    this.rivalStopped = false;
+  }
+
+  event(kind: ConfidenceEvent) {
     if (kind === 'PASS') {
       if (this.caution > 0 || this.passCooldown > 0) return;
       this.passCooldown = 5;
@@ -65,7 +82,7 @@ export class LiveConfidence {
     this.score = pct(this.score + changes[kind]);
   }
 
-  tick(dt: number, car: Runner, field: Runner[], lap: number, green: boolean, dirtyAirPct: number, offTrack = false) {
+  tick(dt: number, car: ConfidenceRunner, field: ConfidenceRunner[], lap: number, green: boolean, dirtyAirPct: number, offTrack = false) {
     if (dt <= 0 || car.dnf) return;
     this.caution = Math.max(0, this.caution - dt);
     this.passCooldown = Math.max(0, this.passCooldown - dt);
@@ -75,30 +92,51 @@ export class LiveConfidence {
       this.dirtySeconds -= 15;
     }
 
-    // Track a real on-track duel across two consecutive timing samples.
-    const ahead = field.find(d => d.position === car.position - 1);
-    const previous = this.battling === undefined ? undefined : field[this.battling];
+    // Track a real on-track duel across two consecutive timing samples (0 GC allocations).
+    let ahead: ConfidenceRunner | undefined;
+    if (car.position > 1) {
+      const targetPos = car.position - 1;
+      for (let j = 0; j < field.length; j++) {
+        if (field[j].position === targetPos) {
+          ahead = field[j];
+          break;
+        }
+      }
+    }
+    const previous = this.battlingId >= 0 ? field[this.battlingId] : undefined;
     const clean = green && !car.inPit && !offTrack;
     if (clean && previous && !previous.inPit && !previous.dnf && previous.position > car.position) {
       this.event('PASS');
     }
-    this.battling = clean && ahead && !ahead.inPit && !ahead.dnf &&
-      Math.abs(car.gapSeconds - ahead.gapSeconds) < 1 ? ahead.id : undefined;
+    this.battlingId = clean && ahead && !ahead.inPit && !ahead.dnf &&
+      Math.abs(car.gapSeconds - ahead.gapSeconds) < 1 ? ahead.id : -1;
 
     // Only compare against the car directly ahead before our stop, after both rejoin.
     if (car.inPit && !this.wasInPit) {
-      this.rival = green && ahead && !ahead.inPit && !ahead.dnf && car.gapSeconds - ahead.gapSeconds <= 5
-        ? { id: ahead.id, lap, stopped: false } : undefined;
+      if (green && ahead && !ahead.inPit && !ahead.dnf && car.gapSeconds - ahead.gapSeconds <= 5) {
+        this.rivalId = ahead.id;
+        this.rivalLap = lap;
+        this.rivalStopped = false;
+      } else {
+        this.rivalId = -1;
+        this.rivalStopped = false;
+      }
     }
     this.wasInPit = car.inPit;
-    if (!this.rival) return;
-    const other = field[this.rival.id];
-    if (!green || !other || other.dnf || lap > this.rival.lap + 4) this.rival = undefined;
-    else if (other.inPit && lap > this.rival.lap) this.rival.stopped = true;
-    else if (other.inPit) this.rival = undefined;
-    else if (this.rival.stopped && !other.inPit && !car.inPit) {
+    if (this.rivalId < 0) return;
+    const other = field[this.rivalId];
+    if (!green || !other || other.dnf || lap > this.rivalLap + 4) {
+      this.rivalId = -1;
+      this.rivalStopped = false;
+    } else if (other.inPit && lap > this.rivalLap) {
+      this.rivalStopped = true;
+    } else if (other.inPit) {
+      this.rivalId = -1;
+      this.rivalStopped = false;
+    } else if (this.rivalStopped && !other.inPit && !car.inPit) {
       if (car.position < other.position) this.event('UNDERCUT');
-      this.rival = undefined;
+      this.rivalId = -1;
+      this.rivalStopped = false;
     }
   }
 }

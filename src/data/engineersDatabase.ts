@@ -119,7 +119,7 @@ export function computeCarEngineerRatings(ovr: number, specialty: string): CarEn
 
 function buildCarEngineer(row: CarEngRaw): CarEngineerDbEntry {
   const [id, fullName, nationality, age, role, currentTeamShort, currentAffiliation, ovr, specialty] = row;
-  const isRivalF1 = currentTeamShort !== null && currentTeamShort !== 'APX';
+  const isRivalF1 = currentTeamShort !== null;
   const salaryM = Number(Math.max(0.8, (ovr - 50) * 0.16).toFixed(1));
   const buyoutM = Number((salaryM * (isRivalF1 ? 3 : 1.5)).toFixed(1));
   return {
@@ -151,9 +151,9 @@ const CAR_ENGINEERS_RAW: CarEngRaw[] = [
   ['franck_sanchez', 'Franck Sanchez', 'FRA', 46, 'HEAD_OF_AERO', 'FER', 'Scuderia Ferrari', 85, 'Aero Development'],
   ['corrado_onorato', 'Corrado Onorato', 'ITA', 45, 'CHIEF_DESIGNER', 'FER', 'Scuderia Ferrari', 85, 'Chassis Design'],
   ['james_allison', 'James Allison', 'GBR', 57, 'TECHNICAL_DIRECTOR', 'MER', 'Mercedes-AMG', 93, 'Technical Direction'],
-  ['simone_resta', 'Simone Resta', 'ITA', 54, 'TECHNICAL_DIRECTOR', 'MER', 'Mercedes-AMG', 88, 'Technical Strategy'],
-  ['john_owen', 'John Owen', 'GBR', 50, 'CHIEF_DESIGNER', 'MER', 'Mercedes-AMG', 88, 'Chassis & Suspension'],
-  ['hywel_thomas', 'Hywel Thomas', 'GBR', 48, 'CHIEF_DESIGNER', 'MER', 'Mercedes-AMG', 90, 'Power Unit & Cooling'],
+  ['simone_resta', 'Simone Resta', 'ITA', 54, 'HEAD_OF_AERO', 'MER', 'Mercedes-AMG Petronas F1 Team', 88, 'Aerodynamics & Strategy'],
+  ['john_owen', 'John Owen', 'GBR', 50, 'CHIEF_DESIGNER', 'MER', 'Mercedes-AMG Petronas F1 Team', 88, 'Chassis & Suspension'],
+  ['hywel_thomas', 'Hywel Thomas', 'GBR', 48, 'CHIEF_DESIGNER', 'MER', 'Mercedes-AMG Petronas F1 Team', 90, 'Power Unit & Cooling'],
   ['peter_prodromou', 'Peter Prodromou', 'GBR', 58, 'HEAD_OF_AERO', 'MCL', 'McLaren F1 Team', 92, 'Aerodynamics'],
   ['rob_marshall', 'Rob Marshall', 'GBR', 54, 'CHIEF_DESIGNER', 'MCL', 'McLaren F1 Team', 92, 'Engineering & Design'],
   ['neil_houldey', 'Neil Houldey', 'GBR', 49, 'TECHNICAL_DIRECTOR', 'MCL', 'McLaren F1 Team', 89, 'Technical Direction'],
@@ -176,9 +176,9 @@ const CAR_ENGINEERS_RAW: CarEngRaw[] = [
   ['james_key', 'James Key', 'GBR', 53, 'TECHNICAL_DIRECTOR', 'AUD', 'Audi F1 Factory', 86, 'Technical Direction'],
   ['alessandro_cinelli', 'Alessandro Cinelli', 'ITA', 48, 'HEAD_OF_AERO', 'AUD', 'Audi F1 Factory', 82, 'Aerodynamics'],
   ['eric_gandelin', 'Eric Gandelin', 'FRA', 46, 'CHIEF_DESIGNER', 'AUD', 'Audi F1 Factory', 81, 'Chassis & Manufacturing'],
-  ['tim_goss', 'Tim Goss', 'GBR', 58, 'CHIEF_DESIGNER', 'APX', 'Apex GP Racing', 86, 'Chassis & Technical'],
-  ['dan_fallows', 'Dan Fallows', 'GBR', 50, 'HEAD_OF_AERO', 'APX', 'Apex GP Racing', 85, 'Aerodynamics'],
-  ['jody_egginton', 'Jody Egginton', 'GBR', 48, 'CHIEF_DESIGNER', 'APX', 'Apex GP Racing', 83, 'Vehicle Design'],
+  ['tim_goss', 'Tim Goss', 'GBR', 58, 'CHIEF_DESIGNER', 'RBS', 'Visa Cash App Racing Bulls', 86, 'Chassis & Technical'],
+  ['dan_fallows', 'Dan Fallows', 'GBR', 50, 'TECHNICAL_DIRECTOR', 'RBS', 'Visa Cash App Racing Bulls', 85, 'Aerodynamics & Technical Direction'],
+  ['jody_egginton', 'Jody Egginton', 'GBR', 48, 'CHIEF_DESIGNER', 'RBS', 'Visa Cash App Racing Bulls', 83, 'Vehicle Design'],
   ['nick_chester', 'Nick Chester', 'GBR', 56, 'TECHNICAL_DIRECTOR', 'CAD', 'Cadillac F1 Team', 84, 'Technical Direction'],
   ['eric_blandin', 'Eric Blandin', 'FRA', 49, 'HEAD_OF_AERO', 'CAD', 'Cadillac F1 Team', 86, 'Aerodynamics'],
   ['craig_skinner', 'Craig Skinner', 'GBR', 45, 'CHIEF_DESIGNER', 'CAD', 'Cadillac F1 Team', 87, 'Chassis & Manufacturing'],
@@ -186,8 +186,8 @@ const CAR_ENGINEERS_RAW: CarEngRaw[] = [
   ['mike_elliott', 'Mike Elliott', 'GBR', 50, 'TECHNICAL_DIRECTOR', null, 'Free Agent · ex-Mercedes CTO', 87, 'Technical Direction'],
   ['pat_symonds', 'Pat Symonds', 'GBR', 71, 'TECHNICAL_DIRECTOR', null, 'Free Agent · Consultant', 86, 'Technical Direction & Aero'],
   ['andrew_green', 'Andrew Green', 'GBR', 58, 'TECHNICAL_DIRECTOR', null, 'Free Agent · ex-Aston CTO', 85, 'Chief Technology'],
-  ['luca_furbatto', 'Luca Furbatto', 'ITA', 52, 'CHIEF_DESIGNER', null, 'Free Agent · ex-Alfa/Aston Design', 82, 'Chassis Design'],
-  ['guillaume_dezoteux', 'Guillaume Dezoteux', 'FRA', 48, 'HEAD_OF_AERO', null, 'Free Agent · Vehicle Performance', 81, 'Vehicle Performance'],
+  ['luca_furbatto', 'Luca Furbatto', 'ITA', 52, 'CHIEF_DESIGNER', 'AST', 'Aston Martin Aramco F1 Team', 82, 'Chassis Design'],
+  ['guillaume_dezoteux', 'Guillaume Dezoteux', 'FRA', 48, 'HEAD_OF_AERO', 'RBS', 'Visa Cash App Racing Bulls', 81, 'Vehicle Performance'],
   ['rene_hilhorst', 'René Hilhorst', 'NED', 46, 'TECHNICAL_DIRECTOR', null, 'Prema F2 Tech Lead', 71, 'Technical Direction'],
   ['sebastien_philippe', 'Sébastien Philippe', 'FRA', 49, 'CHIEF_DESIGNER', null, 'ART F2 Tech Lead', 69, 'Chassis Design'],
   ['andres_castillo', 'Andrés Castillo', 'ARG', 44, 'HEAD_OF_AERO', null, 'Campos F2 Tech Lead', 68, 'Aerodynamics'],
@@ -319,7 +319,7 @@ export function computeRaceEngineerRatings(ovr: number, specialty: string): Race
 
 function buildRaceEngineer(row: RaceEngRaw): RaceEngineerDbEntry {
   const [id, fullName, radioCallsign, nationality, age, currentTeamShort, currentAffiliation, pairedDriverCode, ovr, specialty, baseAffinityDrivers] = row;
-  const isRivalF1 = currentTeamShort !== null && currentTeamShort !== 'APX';
+  const isRivalF1 = currentTeamShort !== null;
   const salaryM = Number(Math.max(0.5, (ovr - 50) * 0.075).toFixed(1));
   const buyoutM = Number((salaryM * (isRivalF1 ? 2.6 : 1.2)).toFixed(1));
   return {
@@ -345,27 +345,27 @@ function buildRaceEngineer(row: RaceEngRaw): RaceEngineerDbEntry {
 }
 
 const RACE_ENGINEERS_RAW: RaceEngRaw[] = [
-  ['gianpiero_lambiase', 'Gianpiero Lambiase', 'GP · RACE ENG', 'ITA', 44, 'APX', 'Apex GP Racing', 'VER', 93, 'Race Engineering & Strategy', { VER: 96 }],
-  ['will_joseph', 'Will Joseph', 'WILL · RACE ENG', 'GBR', 38, 'APX', 'Apex GP Racing', 'NOR', 89, 'Fuel/ERS & Wet Crossover', { NOR: 92 }],
-  ['bryan_bozzi', 'Bryan Bozzi', 'BRYAN · RACE ENG', 'ITA', 42, 'FER', 'Scuderia Ferrari', 'LEC', 88, 'Tyre Thermal & Strategy', { LEC: 90 }],
-  ['carlo_santi', 'Carlo Santi', 'CARLO · RACE ENG', 'ITA', 48, 'FER', 'Scuderia Ferrari', 'HAM', 87, 'Race Engineering & Setup', { HAM: 86 }],
-  ['riccardo_adami', 'Riccardo Adami', 'RICCARDO · RACE ENG', 'ITA', 50, 'FER', 'Scuderia Ferrari', null, 86, 'Race Engineering & Strategy', {}],
-  ['tom_stallard', 'Tom Stallard', 'TOM · RACE ENG', 'GBR', 47, 'MCL', 'McLaren F1 Team', 'PIA', 89, 'Race Engineering & Tyre', { PIA: 92 }],
-  ['marcus_dudley', 'Marcus Dudley', 'MARCUS · RACE ENG', 'GBR', 41, 'MER', 'Mercedes-AMG', 'RUS', 88, 'Race Engineering & Setup', { RUS: 90 }],
-  ['peter_bonnington', 'Peter Bonnington', 'BONO · RACE ENG', 'GBR', 50, 'MER', 'Mercedes-AMG', 'ANT', 94, 'Race Engineering & Strategy', { ANT: 82, HAM: 95 }],
-  ['richard_wood', 'Richard Wood', 'WOODY · RACE ENG', 'GBR', 44, 'RBR', 'Red Bull Racing', null, 85, 'Race Engineering & Strategy', { HAD: 82, TSU: 80 }],
-  ['alexandre_iliopoulos', 'Alexandre Iliopoulos', 'ALEX · RACE ENG', 'FRA', 40, 'RBR', 'Red Bull Racing', 'LAW', 82, 'Race Engineering & Fuel', { LAW: 82 }],
-  ['pierre_hamelin', 'Pierre Hamelin', 'PIERRE · RACE ENG', 'FRA', 43, 'RBR', 'Red Bull Racing', 'TSU', 83, 'Race Engineering & Setup', { TSU: 86 }],
-  ['andrew_vizard', 'Andrew Vizard', 'VIZARD · RACE ENG', 'GBR', 46, 'AST', 'Aston Martin', 'ALO', 86, 'Race Engineering & Strategy', { ALO: 88 }],
-  ['gary_gannon', 'Gary Gannon', 'GARY · RACE ENG', 'GBR', 47, 'AST', 'Aston Martin', 'STR', 86, 'Race Engineering & Tyre', { STR: 82 }],
-  ['james_urwin', 'James Urwin', 'URWIN · RACE ENG', 'GBR', 42, 'WIL', 'Williams Racing', 'ALB', 85, 'Race Engineering & Setup', { ALB: 91 }],
-  ['gaetan_jago', 'Gaëtan Jago', 'JAGO · RACE ENG', 'FRA', 44, 'WIL', 'Williams Racing', 'SAI', 84, 'Race Engineering & Strategy', { SAI: 85 }],
-  ['josh_peckett', 'Josh Peckett', 'JOSH · RACE ENG', 'GBR', 40, 'ALP', 'Alpine F1 Team', 'GAS', 82, 'Race Engineering & Strategy', { GAS: 88 }],
-  ['stuart_barlow', 'Stuart Barlow', 'STUART · RACE ENG', 'GBR', 45, 'ALP', 'Alpine F1 Team', 'DOO', 80, 'Race Engineering & Setup', { DOO: 82 }],
+  ['gianpiero_lambiase', 'Gianpiero Lambiase', 'GP · RACE ENG', 'ITA', 44, 'RBR', 'Oracle Red Bull Racing', 'VER', 93, 'Race Engineering & Strategy', { VER: 96 }],
+  ['will_joseph', 'Will Joseph', 'WILL · RACE ENG', 'GBR', 38, 'MCL', 'McLaren Mastercard F1 Team', 'NOR', 89, 'Fuel/ERS & Wet Crossover', { NOR: 92 }],
+  ['bryan_bozzi', 'Bryan Bozzi', 'BRYAN · RACE ENG', 'ITA', 42, 'FER', 'Scuderia Ferrari HP', 'LEC', 88, 'Tyre Thermal & Strategy', { LEC: 91 }],
+  ['carlo_santi', 'Carlo Santi', 'CARLO · RACE ENG', 'ITA', 48, 'FER', 'Scuderia Ferrari HP', 'HAM', 87, 'Race Engineering & Setup', { HAM: 88 }],
+  ['riccardo_adami', 'Riccardo Adami', 'RICCARDO · RACE ENG', 'ITA', 50, 'FER', 'Scuderia Ferrari HP', null, 86, 'Race Engineering & Strategy', {}],
+  ['tom_stallard', 'Tom Stallard', 'TOM · RACE ENG', 'GBR', 47, 'MCL', 'McLaren Mastercard F1 Team', 'PIA', 89, 'Race Engineering & Tyre', { PIA: 92 }],
+  ['marcus_dudley', 'Marcus Dudley', 'MARCUS · RACE ENG', 'GBR', 41, 'MER', 'Mercedes-AMG Petronas F1 Team', 'RUS', 88, 'Race Engineering & Setup', { RUS: 90 }],
+  ['peter_bonnington', 'Peter Bonnington', 'BONO · RACE ENG', 'GBR', 50, 'MER', 'Mercedes-AMG Petronas F1 Team', 'ANT', 94, 'Race Engineering & Strategy', { ANT: 88, HAM: 95 }],
+  ['richard_wood', 'Richard Wood', 'WOODY · RACE ENG', 'GBR', 44, 'RBR', 'Oracle Red Bull Racing', 'HAD', 85, 'Race Engineering & Strategy', { HAD: 84, TSU: 80 }],
+  ['alexandre_iliopoulos', 'Alexandre Iliopoulos', 'ALEX · RACE ENG', 'FRA', 40, 'RBS', 'Visa Cash App Racing Bulls', 'LAW', 82, 'Race Engineering & Fuel', { LAW: 84 }],
+  ['pierre_hamelin', 'Pierre Hamelin', 'PIERRE · RACE ENG', 'FRA', 43, 'RBS', 'Visa Cash App Racing Bulls', 'LIN', 83, 'Race Engineering & Setup', { LIN: 80, TSU: 86 }],
+  ['andrew_vizard', 'Andrew Vizard', 'VIZARD · RACE ENG', 'GBR', 46, 'AST', 'Aston Martin Aramco F1 Team', 'ALO', 86, 'Race Engineering & Strategy', { ALO: 88 }],
+  ['gary_gannon', 'Gary Gannon', 'GARY · RACE ENG', 'GBR', 47, 'AST', 'Aston Martin Aramco F1 Team', 'STR', 86, 'Race Engineering & Tyre', { STR: 82 }],
+  ['james_urwin', 'James Urwin', 'URWIN · RACE ENG', 'GBR', 42, 'WIL', 'Williams F1 Team', 'ALB', 85, 'Race Engineering & Setup', { ALB: 91 }],
+  ['gaetan_jago', 'Gaëtan Jago', 'JAGO · RACE ENG', 'FRA', 44, 'WIL', 'Williams F1 Team', 'SAI', 84, 'Race Engineering & Strategy', { SAI: 85 }],
+  ['josh_peckett', 'Josh Peckett', 'JOSH · RACE ENG', 'GBR', 40, 'ALP', 'BWT Alpine F1 Team', 'GAS', 82, 'Race Engineering & Strategy', { GAS: 88 }],
+  ['stuart_barlow', 'Stuart Barlow', 'STUART · RACE ENG', 'GBR', 45, 'ALP', 'BWT Alpine F1 Team', 'COL', 80, 'Race Engineering & Setup', { COL: 82, DOO: 80 }],
   ['laura_muller', 'Laura Müller', 'LAURA · RACE ENG', 'GER', 38, 'HAA', 'Haas F1 Team', 'OCO', 84, 'Race Engineering & Tire', { OCO: 86 }],
   ['ronan_ohare', "Ronan O'Hare", 'RONAN · RACE ENG', 'IRL', 41, 'HAA', 'Haas F1 Team', 'BEA', 83, 'Race Engineering & Setup', { BEA: 87 }],
-  ['steven_petrik', 'Steven Petrik', 'STEVEN · RACE ENG', 'CZE', 43, 'AUD', 'Audi F1 Factory', 'HUL', 82, 'Race Engineering & Strategy', { HUL: 85 }],
-  ['jose_manuel_lopez', 'José Manuel López', 'LOPEZ · RACE ENG', 'ESP', 42, 'AUD', 'Audi F1 Factory', 'BOR', 81, 'Race Engineering & Setup', { BOR: 82 }],
+  ['steven_petrik', 'Steven Petrik', 'STEVEN · RACE ENG', 'CZE', 43, 'AUD', 'Revolut Audi F1 Team', 'HUL', 82, 'Race Engineering & Strategy', { HUL: 85 }],
+  ['jose_manuel_lopez', 'José Manuel López', 'LOPEZ · RACE ENG', 'ESP', 42, 'AUD', 'Revolut Audi F1 Team', 'BOR', 81, 'Race Engineering & Setup', { BOR: 82 }],
   ['john_howard', 'John Howard', 'HOWARD · RACE ENG', 'GBR', 46, 'CAD', 'Cadillac F1 Team', 'BOT', 81, 'Race Engineering & Strategy', { BOT: 82 }],
   ['carlo_pasetti', 'Carlo Pasetti', 'PASETTI · RACE ENG', 'ITA', 44, 'CAD', 'Cadillac F1 Team', 'PER', 82, 'Race Engineering & Tyre', { PER: 83 }],
   ['hugh_bird', 'Hugh Bird', 'HUGH · RACE ENG', 'GBR', 40, null, 'Free Agent · ex-Red Bull', null, 83, 'Race Engineering & Strategy', {}],

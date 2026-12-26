@@ -1,8 +1,8 @@
-# F1 Manager Mobile 3D — Melbourne (Albert Park), Shanghai, Bahrain 2026 & Austria (Red Bull Ring)
+# F1 Manager Mobile 3D — 16 Sirkuit 3D 1:1 F1 2026 (termasuk MadRing Madrid & Monza)
 
 Game F1 Manager 3D berbasis web/mobile (Vite + TypeScript + Three.js) dengan simulasi mekanik balap FIA 2026 lengkap: **22 pembalap / 11 tim**, **Team Principal Hub 12 tab**, **Full Race Weekend (FP1–FP3 → Q1–Q3 → 57 Lap GP)**, Pitwall 6-Monitor, Team Radio F1 Live, dan selebrasi podium 3D bergaya karakter **Lollipopman**.
-**Multi-sirkuit 3D 1:1:** Ronde 1 **Albert Park Circuit Melbourne (5.278 km, 14 tikungan, 58 lap)**, Ronde 2 **Shanghai International Circuit (5.451 km, 16 tikungan, 56 lap — lebar trek variabel 13.2–20 m)**, Ronde 4 **Bahrain International Circuit (5.412 km, 15 tikungan asli, 57 lap)**, dan Ronde 10 **Red Bull Ring Austria (4.326 km, 71 lap, 10 tikungan)**.
-Centerline Bahrain & Austria didigitasi dari peta resmi Wikimedia Commons, Melbourne dari **OSM relation 280443 "Albert Park Circuit"** (309 node, 5.296 km), Shanghai dari **OSM relation 2094941 "Shanghai International Circuit"** (257 node, 5.445 km) — semuanya terverifikasi overlay citra satelit dan diskalakan tepat ke panjang FIA, dengan racing line *Out → Late Apex Kerb → Full-Width Exit* yang 100% legal FIA (2 ban dalam di kerb, 2 ban luar di dalam garis putih); sejak v0.3.3 anchor line dihaluskan menjadi *feasible smooth line* agar fisiknya bisa diikuti AI tanpa wajib menempel kerb setiap apex. Sejak v0.3.6 trek mendukung **lebar aspal variabel** (`getHalfWidthAt(t)`: Shanghai 13.2 m di T7–T10 hingga 20 m di T14/T15) yang dipakai renderer, AI track-limits, dan deteksi kerb.
+**Multi-sirkuit 3D 1:1:** Ronde 1 **Albert Park Circuit Melbourne (5.278 km, 14 tikungan, 58 lap)**, Ronde 2 **Shanghai International Circuit (5.451 km, 16 tikungan, 56 lap — lebar trek variabel 13.2–20 m)**, Ronde 4 **Bahrain International Circuit (5.412 km, 15 tikungan asli, 57 lap)**, dan Ronde 10 **Red Bull Ring Austria (4.326 km, 71 lap, 10 tikungan)**, Ronde 15 **Autodromo Nazionale Monza (5.793 km, 11 tikungan, 53 lap)**, dan Ronde 16 **MadRing — Madrid Street Circuit / IFEMA (5.414 km, 22 tikungan + Curve 23, 57 lap, elevasi +2,00..+33,41 m)** — total 16 sirkuit 3D terdaftar di `src/scene/circuitTracks.ts` (termasuk Suzuka, Barcelona, Jeddah, Miami, Montreal, Monaco, Silverstone, Spa, Hungaroring, Zandvoort).
+Centerline Bahrain & Austria didigitasi dari peta resmi Wikimedia Commons, Melbourne dari **OSM relation 280443 "Albert Park Circuit"** (309 node, 5.296 km), Shanghai dari **OSM relation 2094941 "Shanghai International Circuit"** (257 node, 5.445 km), Monza dari **OSM relation 284565** (293 node, 5.793 km), dan Madrid dari **OSM relation 18813472 "MadRing"** (22 way GP, 215 node, 5.429 m → 5.414 m; elevasi **EU-DEM 25 m**, pit lane OSM way 1552567031) — semuanya diskalakan tepat ke panjang FIA, dengan racing line *Out → Late Apex Kerb → Full-Width Exit* yang 100% legal FIA (2 ban dalam di kerb, 2 ban luar di dalam garis putih); sejak v0.3.3 anchor line dihaluskan menjadi *feasible smooth line* agar fisiknya bisa diikuti AI tanpa wajib menempel kerb setiap apex. Sejak v0.3.6 trek mendukung **lebar aspal variabel** (`getHalfWidthAt(t)`: Shanghai 13.2 m di T7–T10 hingga 20 m di T14/T15, Madrid 12–25 m sesuai tabel resmi) yang dipakai renderer, AI track-limits, dan deteksi kerb.
 
 > Semua aset 100% prosedural (geometri Three.js, tekstur canvas, sintesis Web Audio) — **tanpa file 3D/MP3 eksternal dan tanpa CDN**, sehingga ringan untuk HP kelas bawah.
 
@@ -45,6 +45,8 @@ node scratch/full-race-audit.mjs
 node scratch/full-race-audit.mjs --austria    # Sirkuit Austria / Red Bull Ring 71 lap
 node scratch/full-race-audit.mjs --melbourne  # Albert Park Melbourne 58 lap
 node scratch/full-race-audit.mjs --shanghai   # Shanghai International Circuit 56 lap
+node scratch/full-race-audit.mjs --circuit=monza    # Monza 53 lap (Round 15)
+node scratch/full-race-audit.mjs --circuit=madrid   # MadRing Madrid 57 lap (Round 16)
 
 # Smoke test off-track Phase 1–4 (database, career state, clock, car dev, sponsorship, recruitment, staff, weekend)
 .\node_modules\.bin\esbuild.cmd scratch/check-offtrack.ts --bundle --platform=node --format=esm --outfile=scratch/check-offtrack.mjs
@@ -78,11 +80,12 @@ src/config/
   calendar2026.ts          Kalender resmi 24 seri 2026 + jadwal 3 hari + sprint points
 src/scene/                 Melbourne / Albert Park 1:1, Shanghai 1:1 (16 turn, lebar variabel),
                            Bahrain 1:1 (15-turn real layout), Austria / Red Bull Ring 1:1,
+                           Monza 1:1 (Round 15), MadRing Madrid 1:1 (Round 16, IFEMA + EU-DEM),
                            circuitTracks (registry), mobil F1 2026, chibi pit crew,
                            podium Lollipopman, race engine
 src/sim/                   Geometri (melbourneGeometry, shanghaiGeometry, bahrainGeometry,
-                           austriaGeometry), AI CMA-ES (27 gen), fisika, cuaca, aturan FIA,
-                           weekend, radio
+                           austriaGeometry, monzaGeometry, madridGeometry, dll), AI CMA-ES
+                           (27 gen), fisika, cuaca, aturan FIA, weekend, radio
 src/sim/careerState.ts     CareerStateV2 (localStorage v2, migrasi v1→v2, Cost Cap, inbox)
 src/sim/careerClock.ts     Jam karir harian: ATR, Summer Shutdown, R&D, gardening leave, scouting, PR
 src/sim/carDevelopment.ts  R&D Design/Research, manufaktur, damage/fallback, PU pool, pit crew

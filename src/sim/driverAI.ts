@@ -1,5 +1,5 @@
 import { ACTIVE_REGULATIONS, type RegulationRuleset } from '../config/regulations';
-import type { DriverPersonality, DriverTactics, RaceFlag } from '../types';
+import type { DriverPersonality, DriverTactics, RaceFlag, TyreCompound } from '../types';
 import { TRAINED_AI_POLICY, type AIPolicyGenome } from './aiPolicy';
 
 /**
@@ -41,7 +41,14 @@ export interface TrackQuery {
   getHalfWidthAt?: (t: number) => number;
 }
 
+// Live scene frames share the race controller's stable car ordering.
+let raceLaps: readonly number[] = [];
+export function bindAiRaceLaps(laps: readonly number[]) {
+  raceLaps = laps;
+}
+
 export interface AICarFrame {
+  lap?: number;
   t: number; // 0..1 lap progress
   lane: number; // lateral offset in meters (+ = right)
   speedKmh: number; // effective speed last frame
@@ -54,6 +61,8 @@ export interface AICarFrame {
   dnf?: boolean;
   inPit?: boolean;
   recovered?: boolean;
+  tyre?: TyreCompound; // launch bite + wet-patch cooling (optional: neutral bite / no cooling when absent)
+  adaptability?: number; // 0..1 clutch bite-point feel (optional: falls back to consistency)
 }
 
 export interface AIDecision {
@@ -79,6 +88,31 @@ export interface RaceAICallbacks {
 }
 
 const NSECT = 30;
+
+// ---- V4-05 standing start + FIA racecraft constants
+/** Strict launch corridor: cars hold their own grid column, zero lateral pushing. */
+export const LAUNCH_CORRIDOR_SEC = 2.8;
+/** End of the committed T1 funnel; normal racecraft takes over. */
+export const LAUNCH_FUNNEL_SEC = 8.5;
+/** Two cars are physically side by side only below one car length. */
+export const SIDE_OVERLAP_M = 5.6;
+/** Front axle (z +1.56) alongside the rival's mirror (z +0.63): max centre-to-centre deficit at the apex. */
+export const MIRROR_OVERLAP_M = 0.93;
+/** Opening seconds during which columns always queue with a full stopping-distance margin. */
+const START_QUEUE_SEC = 14;
+/** Braking capability (m/s2) assumed when judging whether we can still stop behind the car ahead. */
+const QUEUE_BRAKE = 30;
+/** Wet-weather tyres hunt damp patches only while the track is in this drying window. */
+const WET_PATCH_MIN_MM = 0.2;
+const WET_PATCH_MAX_MM = 0.65;
+
+const smooth01 = (v: number) => {
+  const t = v < 0 ? 0 : v > 1 ? 1 : v;
+  return t * t * (3 - 2 * t);
+};
+/** Launch bite of each compound off the line (Soft hooks up, Hard spins; wets are neutral on a wet grid). */
+const launchBiteOf = (tyre: TyreCompound | undefined) =>
+  tyre === 'SOFT' ? 0.035 : tyre === 'HARD' ? -0.04 : 0;
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 const lerp = (a: number, b: number, t: number) => a + (b - a) * clamp(t, 0, 1);
 
@@ -114,7 +148,7 @@ class DriverBrain {
   attackPlan: AttackPlan = 'NONE';
   attackSide = 0;
   attackTimer = 0;
-  switchbackPhase: 0 | 1 | 2 = 0; // 0 = inactive, 1 = wide entry setup, 2 = cutback underneath
+  switchbackPhase: 0 | 1 | 2 | 3 = 0; // 0 = inactive, 1 = wide entry setup, 2 = cutback underneath, 3 = over-under after a failed outside move
   followTimer = 0;
   cleanAirSign = 1;
 
@@ -130,6 +164,29 @@ class DriverBrain {
   incidentGrace = 0;
   passSide = 0;
   passLockTimer = 0;
+
+  // Standing start: own grid column, single-direction dodge and committed T1 funnel side
+  launchArmed = false;
+  launchAnchorLane = 0;
+  launchDodgeSide = 0;
+  launchCommitLane = 0;
+  launchCommitted = false;
+  /** Deterministic per-driver clutch bite-point jitter (-1..1). */
+  readonly launchJitter: number;
+
+  // Decisive slipstream pull-out: one clean move, then the lane is held
+  pullOutLane = 0;
+  pullOutTimer = 0;
+  pullOutCooldown = 0;
+  // Lateral lock captured when a defender hits the brakes (no moving under braking)
+  brakeLockLane = 0;
+  // Contact-avoidance side hysteresis (which rival, which way)
+  sideRival = -1;
+  sideSign = 0;
+  // Wet-patch cooling on a drying track (AI-side heat estimate, 0..1.2)
+  wetHeat = 0;
+  wetPatchSide = 0;
+  wetPatchTimer = 0;
 
   clock = 0;
   wobblePhase: number;
@@ -153,6 +210,8 @@ class DriverBrain {
     this.rng = mulberry32(seed);
     this.wobblePhase = this.rng() * 100;
     this.cleanAirSign = this.rng() < 0.5 ? -1 : 1;
+    // Hashed from the seed (not rng()) so the trained line-discovery sequence stays identical
+    this.launchJitter = ((Math.imul(seed ^ 0x5bd1e995, 0x9e3779b1) >>> 0) / 4294967296) * 2 - 1;
     for (let s = 0; s < NSECT; s++) {
       this.hiddenOptimal[s] = (this.rng() - 0.5) * 1.1;
     }
@@ -410,6 +469,7 @@ export function createRaceAI(
         out[i].targetLane = frames[i].lane;
         out[i].speedFactor = 0;
         out[i].lateralRate = 0;
+        brains[i].launchArmed = false;
       }
       return;
     }
@@ -666,13 +726,68 @@ export function createRaceAI(
         if (b.passLockTimer <= 0) b.passSide = 0;
       }
 
-      // Standing start launch discipline (22-car clean formation off the line through Bahrain T1 funnel)
-      const inStartLaunch = launchElapsedSec < 8.5;
-      if (launchElapsedSec < 2.6) {
-        target = f.lane;
-      } else if (inStartLaunch) {
-        const blend = (launchElapsedSec - 2.6) / 5.9;
-        target = lerp(f.lane, target, blend);
+      // Standing start: strict grid-column corridor (0-2.8 s), then one committed side into the T1 funnel
+      const inStartLaunch = !isTimedSession && launchElapsedSec < LAUNCH_FUNNEL_SEC;
+      const inLaunchCorridor = inStartLaunch && launchElapsedSec < LAUNCH_CORRIDOR_SEC;
+      let funnelHold = 0;
+      if (inStartLaunch) {
+        if (!b.launchArmed) {
+          b.launchArmed = true;
+          b.launchAnchorLane = f.lane;
+          b.launchDodgeSide = 0;
+          b.launchCommitted = false;
+          b.sideRival = -1;
+          b.pullOutTimer = 0;
+        }
+        if (inLaunchCorridor) {
+          target = b.launchAnchorLane;
+        } else {
+          if (!b.launchCommitted) {
+            // Commit once: stay in the own column and open just enough room for a clean 2-wide funnel
+            b.launchCommitted = true;
+            const columnSide = f.lane >= 0 ? 1 : -1;
+            b.launchCommitLane = columnSide * clamp(Math.abs(f.lane), 1.7, Math.max(1.7, maxTrackLane - 1.4));
+          }
+          // Hold the committed column down the straight; release into the racing line only once it turns
+          funnelHold = 1 - smooth01((launchElapsedSec - 5.6) / (LAUNCH_FUNNEL_SEC - 5.6));
+          target = lerp(target, b.launchCommitLane, funnelHold);
+        }
+        lateralRate = 1.3 + 1.1 * smooth01((launchElapsedSec - LAUNCH_CORRIDOR_SEC) / 5.0);
+      } else {
+        b.launchArmed = false;
+      }
+
+      // ---- 2a. Wet-patch tyre cooling: INTER/WET overheating on a drying line drift onto the damp edge
+      // of clear straights, then rejoin the racing line well before the next braking zone.
+      const dryingOnWets =
+        (f.tyre === 'INTER' || f.tyre === 'WET') &&
+        waterDepthMm >= WET_PATCH_MIN_MM &&
+        waterDepthMm <= WET_PATCH_MAX_MM;
+      if (dryingOnWets && !inStartLaunch) {
+        const onDampEdge = b.wetPatchTimer > 0 && Math.abs(f.lane) > maxTrackLane - 2.2;
+        const heatRate = onDampEdge
+          ? -0.22
+          : (f.tyre === 'WET' ? 0.034 : 0.022) * (0.5 + f.speedKmh / 300);
+        b.wetHeat = clamp(b.wetHeat + heatRate * simDt, 0, 1.2);
+        const clearStraight =
+          cornerW < 0.14 && !inBraking && upcomingMinSpeed > 215 && aheadDist > 26 && behindDist > 22;
+        if (b.wetPatchTimer <= 0) {
+          if (b.wetHeat > 0.8 && clearStraight && b.mode === 'LINE' && !noOvertake) {
+            b.wetPatchSide = f.lane >= 0 ? 1 : -1; // nearest edge: one short, smooth move
+            b.wetPatchTimer = 3.4;
+          }
+        } else {
+          b.wetPatchTimer -= simDt;
+          if (!clearStraight || b.mode !== 'LINE' || b.wetHeat < 0.3) b.wetPatchTimer = 0;
+          else {
+            target = b.wetPatchSide * (maxTrackLane - 1.0);
+            lateralRate = 2.2;
+            b.sectorClean = false;
+          }
+        }
+      } else if (b.wetHeat > 0) {
+        b.wetHeat = 0;
+        b.wetPatchTimer = 0;
       }
 
       // ---- 2b. Team Order Driver Swap Yield (smoothly moves off-line & lifts on safe straight/exit)
@@ -694,8 +809,25 @@ export function createRaceAI(
         }
       }
 
+      const follower = behindIdx >= 0 && behindDist < 35 && !isTimedSession && !noOvertake
+        ? frames[behindIdx] : undefined;
+      const blueFlag = follower && !follower.inPit && !follower.dnf &&
+        (follower.lap ?? raceLaps[behindIdx] ?? 0) > (f.lap ?? raceLaps[frames.indexOf(f)] ?? 0);
+      if (blueFlag) {
+        b.mode = 'LINE';
+        b.attackPlan = 'NONE';
+        b.attackSide = 0;
+        b.defendLockedBraking = false;
+        b.defendCooldown = 2;
+        const side = follower.lane >= baseLine ? -1 : 1;
+        const limit = Math.max(0, maxTrackLane - .8);
+        target = inBraking ? f.lane : clamp(baseLine + side * 3.5, -limit, limit);
+        speedFactor = Math.min(speedFactor, inBraking ? .98 : .93);
+        lateralRate = Math.max(lateralRate, 3.8);
+      }
+
       // ---- 3. Multi-Phase Wheel-to-Wheel Overtaking (SLIPSTREAM -> PULL_OUT -> DIVE / SWEEP / SWITCHBACK)
-      if (aheadIdx >= 0 && aheadDist < 85) {
+      if (!blueFlag && aheadIdx >= 0 && aheadDist < 85) {
         const a = frames[aheadIdx];
         if (aheadDist < 42) b.sectorClean = false;
 
@@ -779,9 +911,12 @@ export function createRaceAI(
             const proxBonus = clamp((pullOutDist - aheadDist) / pullOutDist, 0, 0.45);
             const aggrMod = 0.72 + 0.45 * effAggression;
 
+            // Tyres under ~28% have no late-braking grip left: stay in the tow instead of divebombing.
+            const wornTyreDive = isTimedSession ? 0 : clamp((32 - f.tyreLife) / 12, 0, 1) * 0.6;
+
             const uInside =
               allowCornerAttack && insideClear && cornerW < 0.45
-                ? (0.38 + speedEdge + proxBonus + (inBraking ? 0.14 : 0) - defInsideCover * 0.55) * aggrMod
+                ? (0.38 + speedEdge + proxBonus + (inBraking ? 0.14 : 0) - defInsideCover * 0.55 - wornTyreDive) * aggrMod
                 : -1;
 
             const uSwitchback =
@@ -830,6 +965,16 @@ export function createRaceAI(
                 b.attackPlan = 'OUTSIDE_SWEEP';
                 b.attackSide = outsideSide;
               }
+              if (cornerW < 0.22 && !inBraking && b.attackPlan !== 'SWITCHBACK') {
+                // Decisive pull-out: pick the lane once and hold it until the braking zone
+                b.pullOutLane = clamp(
+                  a.lane + b.attackSide * (policy.sideBySideSpaceM + 0.5),
+                  -maxTrackLane + 0.18,
+                  maxTrackLane - 0.18,
+                );
+                b.pullOutTimer = 2.4;
+                b.passSide = 0;
+              }
             } else if (b.mode !== 'ALT_LINE') {
               b.mode = 'FOLLOW';
               b.attackPlan = 'NONE';
@@ -838,11 +983,16 @@ export function createRaceAI(
             b.mode = 'FOLLOW';
             b.attackPlan = 'NONE';
           }
+          // Sit still in the wake until the pull-out is on (no peeking left and right down the straight)
+          if (b.mode === 'FOLLOW' && b.attackPlan === 'NONE' && cornerW < 0.22 && !inBraking && b.pullOutTimer <= 0) {
+            target = lerp(target, clamp(a.lane, -maxTrackLane + 0.5, maxTrackLane - 0.5), policy.towAlignGain);
+          }
         }
 
         // Clean-air hunting while following in medium/fast corners (reduces dirty air loss & tyre heat!)
         if (b.mode === 'FOLLOW' && !inBraking && cornerW > 0.26 && cornerW < 0.74 && aheadDist < 30 && aheadDist > 8) {
-          const offsetDir = Math.abs(a.lane) > 1.5 ? -Math.sign(a.lane) : b.cleanAirSign;
+          if (Math.abs(a.lane) > 2.2) b.cleanAirSign = a.lane > 0 ? -1 : 1; // sticky side: no flip-flop near the middle
+          const offsetDir = b.cleanAirSign;
           const cleanShift = offsetDir * policy.dirtyAirCleanLineOffset * clamp(1 - aheadDist / 30, 0.2, 1);
           const candidateClean = clamp(baseLine + cleanShift, -maxTrackLane + 0.3, maxTrackLane - 0.3);
           if (isLaneClear(i, candidateClean, frames, 10, policy.sideBySideSpaceM - 0.1)) {
@@ -876,19 +1026,28 @@ export function createRaceAI(
               b.switchbackPhase = 2;
             }
           } else {
-            const cutbackLane = clamp(b.attackSide * (maxAtk - 0.9), -maxAtk, maxAtk);
+            const cutbackLane =
+              b.switchbackPhase === 3
+                ? clamp(a.lane + b.attackSide * (policy.sideBySideSpaceM + 0.35), -maxAtk + 0.9, maxAtk - 0.9)
+                : clamp(b.attackSide * (maxAtk - 0.9), -maxAtk, maxAtk);
             target = lerp(baseLine, cutbackLane, 0.86);
             lateralRate = Math.max(lateralRate, 4.9);
             // Superior late-apex exit traction slingshot!
             speedFactor *= 1 + policy.overtakeSpeedCommit * (inExit ? 1.45 : .75) * confidenceEffects(cb.confidenceScore?.(i)).attack;
           }
         } else if (b.attackPlan === 'INSIDE_DIVE') {
-          // Abort reckless divebomb if no overlap before deep apex
-          if (cornerW > 0.6 && aheadDist > 6.2 && !inExit) {
+          // FIA inside rule: the corner is only ours with the front axle alongside the rival's mirror
+          // before the apex. Otherwise back out: no overlap -> slot in behind, partial overlap -> keep
+          // our own lane, lift and leave the apex to the car ahead (never a late dive-bomb).
+          const apexClaimed = cornerW <= 0.6 || inExit || aheadDist <= MIRROR_OVERLAP_M;
+          if (!apexClaimed && aheadDist > SIDE_OVERLAP_M) {
             b.mode = 'FOLLOW';
             b.attackPlan = 'NONE';
             b.attackSide = 0;
             b.followTimer = 1.6 + b.rng() * 1.4;
+          } else if (!apexClaimed) {
+            target = clamp(a.lane + b.attackSide * (policy.sideBySideSpaceM + 0.35), -maxAtk, maxAtk);
+            speedFactor *= 0.965;
           } else {
             // Hug inside relative to defender (not a rigid constant rail!), blending smoothly into apex
             const desiredCorridor = clamp(
@@ -912,6 +1071,23 @@ export function createRaceAI(
           target = lerp(baseLine, lerp(desiredOut, sweepArc, cornerW * 0.52), inExit ? 1 - policy.cornerExitTrackOut : 0.85);
           speedFactor *= 1 + policy.overtakeSpeedCommit * (0.65 + 0.45 * p.skill) * confidenceEffects(cb.confidenceScore?.(i)).attack;
           lateralRate = Math.max(lateralRate, 4.2);
+          // Not ahead at the apex from the outside: cut back underneath on exit (over-under) as soon as
+          // there is a full car length to cross behind the rival's gearbox.
+          // Skipped in chicanes, where the next corner turns the under-cut side into the outside kerb.
+          if (
+            inExit &&
+            aheadDist > SIDE_OVERLAP_M &&
+            aheadDist < 16 &&
+            (upcomingInside === 0 || upcomingInside === -b.attackSide)
+          ) {
+            const underLane = clamp(-b.attackSide * (maxAtk - 0.9), -maxAtk, maxAtk);
+            if (isLaneClear(i, underLane, frames, 9, policy.sideBySideSpaceM - 0.1)) {
+              b.attackPlan = 'SWITCHBACK';
+              b.attackSide = -b.attackSide;
+              b.switchbackPhase = 3;
+              b.attackTimer = Math.min(b.attackTimer, 2.6);
+            }
+          }
         }
 
         if (b.attackTimer <= 0 || aheadDist > 68) {
@@ -928,6 +1104,7 @@ export function createRaceAI(
         !isTimedSession &&
         !noOvertake &&
         !yieldingForSwap &&
+        !blueFlag &&
         !inDensePack &&
         behindIdx >= 0 &&
         behindDist < policy.defendAnticipationM &&
@@ -955,11 +1132,14 @@ export function createRaceAI(
       if (b.mode === 'DEFEND') {
         b.defendTimer -= simDt;
         // FIA Rule: NO moving under braking — lock lateral target once braking begins
-        if (inBraking) {
+        if (inBraking && !b.defendLockedBraking) {
           b.defendLockedBraking = true;
+          b.brakeLockLane = f.lane;
+        } else if (!inBraking && b.defendLockedBraking) {
+          b.defendLockedBraking = false; // brakes released: free to turn in
         }
         if (b.defendLockedBraking) {
-          target = lerp(f.lane, b.defendLane, 0.25);
+          target = b.brakeLockLane;
         } else {
           // Smoothly blend defensive inside line into corner exit release
           const defWeight = inExit ? 0.35 : 0.85;
@@ -1020,7 +1200,13 @@ export function createRaceAI(
       // ---- 7. FIA Driving Standards Side-by-Side Corner Corridor & Calm Contact-Avoidance
       const clearance = inStartLaunch || inDensePack ? Math.max(2.95, policy.sideBySideSpaceM + 0.25) : policy.sideBySideSpaceM + 0.48;
       let sideBySideOverlap = false;
-      const sideRangeM = b.mistakeTimer > 0 ? 7.5 : inDensePack ? 11.4 : 10.4;
+      // On straights (and all through the start) only a genuine overlap may push cars apart; the longer
+      // corner range fades in with corner weight so nose-to-tail cars never shove each other sideways.
+      const cornerRangeM = b.mistakeTimer > 0 ? 7.5 : inDensePack ? 11.4 : 10.4;
+      const sideRangeM = inStartLaunch
+        ? SIDE_OVERLAP_M
+        : lerp(SIDE_OVERLAP_M, cornerRangeM, (cornerW - 0.16) / 0.24);
+      let rivalSeen = false;
       for (let k = 0; k < nearbyCount; k++) {
         const dm = nearbyDm[k];
         if (dm <= -sideRangeM || dm >= sideRangeM) continue;
@@ -1031,12 +1217,22 @@ export function createRaceAI(
           if (absDm < 6.5) sideBySideOverlap = true;
           const longFade = clamp(1 - absDm / sideRangeM, 0, 1);
           const latWeight = clamp((clearance - Math.abs(dLat)) / clearance, 0, 1);
-          const pushSign = dLat === 0 ? (i < j ? -1 : 1) : Math.sign(dLat);
+          let pushSign = dLat === 0 ? (i < j ? -1 : 1) : Math.sign(dLat);
+          if (j === b.sideRival) {
+            // Hysteresis: keep the chosen side until the lanes have clearly crossed
+            if (Math.abs(dLat) < 0.9) pushSign = b.sideSign;
+            else b.sideSign = pushSign;
+            rivalSeen = true;
+          } else if (b.sideRival < 0) {
+            b.sideRival = j;
+            b.sideSign = pushSign;
+            rivalSeen = true;
+          }
           const respect = 0.85 + 0.2 * (1 - driverEgo * 0.5) + calmDiscipline * 0.2;
           // Damped lateral push in deep corners to prevent side-by-side hairpin jitter
           const cornerDamp = cornerW > 0.55 ? 0.78 : 1.0;
-          target += pushSign * latWeight * longFade * (inStartLaunch ? 1.65 : 2.2) * respect * cornerDamp;
-          lateralRate = Math.max(lateralRate, inStartLaunch ? 3.4 : 4.2);
+          target += pushSign * latWeight * longFade * (inStartLaunch ? 1.2 : 2.2) * respect * cornerDamp;
+          lateralRate = Math.max(lateralRate, inStartLaunch ? 2.4 : 4.2);
           if (cornerW > 0.42 && absDm < 7.4) {
             // FIA "Ahead at the Apex" corner discipline: trailing outside car yields smoothly to hold clean exit!
             const onOutside = upcomingInside !== 0 && dLat * upcomingInside < 0;
@@ -1049,9 +1245,10 @@ export function createRaceAI(
           b.sectorClean = false;
         }
       }
+      if (!rivalSeen) b.sideRival = -1;
       // Smooth corner-exit traction unwind when clear of overlap
       if (inExit && !sideBySideOverlap && b.mode !== 'MISTAKE' && b.mode !== 'ATTACK') {
-        target = lerp(target, baseLine, policy.cornerExitTrackOut * 0.55);
+        target = lerp(target, baseLine, policy.cornerExitTrackOut * 0.55 * (1 - funnelHold));
       }
 
       // ---- 8. Predictive Corridor Braking & Smooth Pull-Out (Zero 22-Car Pack Pileups)
@@ -1071,8 +1268,17 @@ export function createRaceAI(
           raceFlag === 'SC' || raceFlag === 'SC_IN' ? Math.max(18, baseTrigger) : baseTrigger;
 
         if (blockDist < Math.max(triggerDist, 26)) {
-          if (!noOvertake && !yieldingForSwap && b.mistakeTimer <= 0 && launchElapsedSec >= 6.5 && cornerW < (inDensePack ? 0.48 : 0.68)) {
-            if (b.passSide === 0) {
+          if (!noOvertake && !yieldingForSwap && b.mistakeTimer <= 0 && !inStartLaunch && cornerW < (inDensePack ? 0.48 : 0.68)) {
+            const onStraight = cornerW < 0.22 && !inBraking;
+            // Stepping out needs a reason: a real run on the car ahead on a straight, a committed attack, or
+            // a crippled car. Just following through corners stays in line (no slalom behind the gearbox).
+            const crippled = blocker.speedKmh < track.getTargetSpeedKmh(blocker.t) * 0.72 && f.speedKmh > blocker.speedKmh + 8;
+            const wantsOut =
+              crippled ||
+              (onStraight
+                ? b.pullOutTimer <= 0 && b.pullOutCooldown <= 0 && f.speedKmh > blocker.speedKmh + 1.5 && blockDist < 22
+                : b.mode === 'ATTACK');
+            if (b.passSide === 0 && wantsOut) {
               const openLane = pickOpenPassingLane(
                 i,
                 blocker.lane,
@@ -1083,9 +1289,13 @@ export function createRaceAI(
               if (openLane !== null) {
                 b.passSide = Math.sign(openLane - blocker.lane) || 1;
                 b.passLockTimer = 1.45;
+                if (onStraight) {
+                  b.pullOutLane = openLane;
+                  b.pullOutTimer = 2.4;
+                }
               }
             }
-            if (b.passSide !== 0) {
+            if (b.passSide !== 0 && b.pullOutTimer <= 0) {
               const maxSafe = maxTrackLane - 0.15;
               const passLane = clamp(
                 blocker.lane + b.passSide * (policy.sideBySideSpaceM + 0.35),
@@ -1128,12 +1338,28 @@ export function createRaceAI(
         }
       }
 
+      // Pull-out hold: one clean lateral move on the straight, then a dead-straight run to the brakes.
+      // If the move does not stick, tuck back in once and wait before trying again (no in-out-in-out).
+      if (b.pullOutCooldown > 0) b.pullOutCooldown -= simDt;
+      if (b.pullOutTimer > 0) {
+        b.pullOutTimer -= simDt;
+        const holdable =
+          !noOvertake && !yieldingForSwap && !blueFlag && b.mistakeTimer <= 0 && b.mode !== 'DEFEND' &&
+          !inBraking && cornerW < 0.3 && b.attackPlan !== 'SWITCHBACK';
+        if (!holdable) b.pullOutTimer = 0;
+        else {
+          // Re-clamped every tick: the road may narrow while the lane is being held
+          target = clamp(b.pullOutLane, -maxTrackLane + 0.75, maxTrackLane - 0.75);
+          lateralRate = 4.4;
+        }
+        if (b.pullOutTimer <= 0) b.pullOutCooldown = 4.5;
+      }
+
       // ---- 8b. Braking-Zone Cone Safety: never carry excess closing speed into ANY car ahead in
       // your path (not just the single nearest blocker). Real drivers only commit to a gap they can
       // stop behind — this eliminates the classic heavy-braking T1/T8 contact chains in a 22-car pack.
-      if (!noOvertake && !yieldingForSwap && b.mistakeTimer <= 0 && launchElapsedSec >= 3.0) {
+      if (!noOvertake && !yieldingForSwap && b.mistakeTimer <= 0 && launchElapsedSec >= 1.2) {
         let capSpeed = Infinity;
-        const coneRange = inDensePack ? 26 : 20;
         // On a straight a slipstream tow can close fast, but into a braking zone the allowed closing
         // rate must collapse so the car can always stop behind the car ahead (no T1/turn-in pileups).
         const approachBraking =
@@ -1141,6 +1367,10 @@ export function createRaceAI(
           cornerW > 0.34 ||
           track.getTargetSpeedKmh(f.t + d135) < adaptive.vNow * 0.88;
         const maxClose = approachBraking ? 55 : 165;
+        const startQueue = launchElapsedSec < START_QUEUE_SEC;
+        const queueing = startQueue || (approachBraking && !isTimedSession);
+        const queueGapM = startQueue ? 6.4 : 5.4;
+        const coneRange = queueing ? 45 : inDensePack ? 26 : 20;
         for (let k = 0; k < nearbyCount; k++) {
           const dm = nearbyDm[k];
           if (dm <= 2.2 || dm > coneRange) continue;
@@ -1152,7 +1382,16 @@ export function createRaceAI(
           if (latNow > 2.7 && latTgt > 2.7) continue;
           // Allowed closing speed shrinks linearly to zero as the gap approaches a safe 5 m buffer.
           const allowedClosingKmh = clamp((dm - 5.0) * 5.2, -34, maxClose);
-          const cap = frameSpeed[j] + allowedClosingKmh;
+          let cap = frameSpeed[j] + allowedClosingKmh;
+          if (queueing) {
+            // Braking concertina: always able to stop behind a braking car (Gipps safe speed), so a
+            // column keeps its order instead of being squeezed out sideways or rammed from behind.
+            const vl = frameSpeed[j] / 3.6;
+            const brakeLag = QUEUE_BRAKE * 0.22;
+            const vSafe =
+              Math.sqrt(brakeLag * brakeLag + vl * vl + 2 * QUEUE_BRAKE * Math.max(0, dm - queueGapM)) - brakeLag;
+            if (vSafe * 3.6 < cap) cap = vSafe * 3.6;
+          }
           if (cap < capSpeed) capSpeed = cap;
         }
         if (capSpeed < f.baseKmh) {
@@ -1165,6 +1404,7 @@ export function createRaceAI(
       // lift smoothly and slot behind instead of forcing chaotic contact!
       const yieldDmMax = inDensePack ? 11.5 : 9.0;
       const minGapSide = policy.sideBySideSpaceM + 0.06;
+      const sideHoldM = inStartLaunch ? SIDE_OVERLAP_M : lerp(SIDE_OVERLAP_M, 7.0, (cornerW - 0.16) / 0.24);
       for (let k = 0; k < nearbyCount; k++) {
         const dm = nearbyDm[k];
         if (dm <= -7.0 || dm >= yieldDmMax) continue;
@@ -1180,10 +1420,31 @@ export function createRaceAI(
             speedFactor = Math.min(speedFactor, maxSafeSpd / Math.max(1, f.baseKmh));
           }
         }
-        if (dm > -7.0 && dm < 7.0) {
-          if (jLane > selfLane) target = Math.min(target, jLane - minGapSide);
+        if (dm > -sideHoldM && dm < sideHoldM) {
+          const rivalOnRight = j === b.sideRival && Math.abs(jLane - selfLane) < 0.9 ? b.sideSign < 0 : jLane > selfLane;
+          if (rivalOnRight) target = Math.min(target, jLane - minGapSide);
           else target = Math.max(target, jLane + minGapSide);
         }
+      }
+      if (inLaunchCorridor) {
+        // Nothing may bend the launch: straight down the own column, except one smooth single-direction
+        // dodge around a stalled car less than 10 m ahead.
+        if (b.launchDodgeSide === 0 && launchElapsedSec > 0.9) {
+          for (let k = 0; k < nearbyCount; k++) {
+            const j = nearbyIdx[k];
+            const stalled = frameDnf[j] === 1 || (frameSpeed[j] < 25 && f.speedKmh > frameSpeed[j] + 20);
+            if (stalled && nearbyDm[k] > 0 && nearbyDm[k] < 10 && Math.abs(frameLane[j] - selfLane) < 2.2) {
+              b.launchDodgeSide = b.launchAnchorLane >= 0 ? -1 : 1; // towards the middle of the road
+              break;
+            }
+          }
+        }
+        target =
+          b.launchDodgeSide === 0
+            ? b.launchAnchorLane
+            : b.launchAnchorLane + b.launchDodgeSide * (policy.sideBySideSpaceM - 0.2);
+        lateralRate = b.launchDodgeSide === 0 ? 1.3 : 3.2;
+        if (b.launchDodgeSide !== 0) b.launchCommitLane = target;
       }
       if (b.mistakeTimer <= 0 && Math.abs(target) > maxTrackLane - 0.1) {
         target = clamp(target, -maxTrackLane, maxTrackLane);
@@ -1246,14 +1507,33 @@ export function createRaceAI(
       out[i].targetLane = clamp(b.smoothTarget, -laneBound, laneBound);
       // Progressively ramped pedal: decisive braking/lift-off when the target drops sharply, but
       // smooth throttle squeeze on corner exit & re-apply so the car never steps/jerks under power.
-      const sfTarget = clamp(speedFactor, 0.15, 1.045);
+      let sfFloor = 0.15;
+      if (inStartLaunch && f.speedKmh < 150 && raceFlag === 'GREEN') {
+        // Clutch bite-point: traction-limited launch that differs per driver and compound, fading out
+        // as the car hooks up. Expressed as a one-tick speed ceiling, so it scales with any simDt.
+        const feel = f.adaptability ?? p.consistency;
+        const wetBite = isWet ? -0.05 : 0;
+        const bite = clamp(
+          0.8 + 0.09 * p.consistency + 0.05 * feel + 0.035 * b.launchJitter + launchBiteOf(f.tyre) + wetBite,
+          0.74,
+          1,
+        );
+        const hookUp = lerp(bite, 1, (f.speedKmh - 70) / 80);
+        const biteCap = (f.speedKmh + (118 - f.speedKmh * 0.26) * hookUp * simDt) / Math.max(1, f.baseKmh);
+        if (biteCap < speedFactor) {
+          speedFactor = biteCap;
+          b.smoothSpeed = biteCap;
+        }
+        sfFloor = 0;
+      }
+      const sfTarget = clamp(speedFactor, sfFloor, 1.045);
       const sfDelta = sfTarget - b.smoothSpeed;
       if (sfDelta < -0.04) {
         b.smoothSpeed += sfDelta * Math.min(1, simDt * 16);
       } else {
         b.smoothSpeed += sfDelta * expThrottle;
       }
-      out[i].speedFactor = clamp(b.smoothSpeed, 0.15, 1.045);
+      out[i].speedFactor = clamp(b.smoothSpeed, sfFloor, 1.045);
       out[i].lateralRate = lateralRate;
     }
   };

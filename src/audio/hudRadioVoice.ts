@@ -9,7 +9,15 @@ type LocalLine = {
   source?: AudioBufferSourceNode;
 };
 
-export function createRadioVoice(radioContext: () => AudioContext | null) {
+export interface RadioVoiceMixerHooks {
+  getVoiceGain?: () => GainNode | null;
+  getVoiceVolume?: () => number;
+}
+
+export function createRadioVoice(
+  radioContext: () => AudioContext | null,
+  mixerHooks?: RadioVoiceMixerHooks,
+) {
   let bank: ArrayBuffer | undefined;
   let bankPromise: Promise<void> | undefined;
   let local: LocalLine | undefined;
@@ -69,8 +77,20 @@ export function createRadioVoice(radioContext: () => AudioContext | null) {
     if (current) release(true);
   }
 
+  function getVoiceVol(): number {
+    const raw = mixerHooks?.getVoiceVolume ? mixerHooks.getVoiceVolume() : 1;
+    return Math.max(0, Math.min(1, Number.isFinite(raw) ? raw : 1));
+  }
+
+  function syncVolume() {
+    if (getVoiceVol() <= 0.001 && current) {
+      release(true);
+    }
+  }
+
   function speak(text: string, engineer: boolean) {
     stop();
+    if (getVoiceVol() <= 0.001) return;
     preload();
     const range = clips[(engineer ? 'engineer:' : 'driver:') + text];
     const ctx = radioContext();
@@ -85,10 +105,14 @@ export function createRadioVoice(radioContext: () => AudioContext | null) {
     void ctx.decodeAudioData(bytes).then(buffer => {
       // A newer message, pause or mute invalidates an in-flight decode.
       if (local !== line) return;
+      if (getVoiceVol() <= 0.001) {
+        local = undefined;
+        return;
+      }
       if (ctx.state !== 'running') throw new Error('Radio audio suspended');
       const source = ctx.createBufferSource();
       source.buffer = buffer;
-      source.connect(ctx.destination);
+      source.connect(mixerHooks?.getVoiceGain?.() ?? ctx.destination);
       source.onended = () => {
         source.disconnect();
         if (local === line) local = undefined;
@@ -105,6 +129,8 @@ export function createRadioVoice(radioContext: () => AudioContext | null) {
   }
 
   function speakFallback(text: string, engineer: boolean) {
+    const vol = getVoiceVol();
+    if (vol <= 0.001) return;
     if (!voices.length) refresh();
     const locale = engineer ? 'en-AU' : 'en-US';
     const voice = maleVoices[engineer ? 0 : 1] ?? maleVoices[0]
@@ -117,7 +143,7 @@ export function createRadioVoice(radioContext: () => AudioContext | null) {
       line.lang = voice.lang.replace(/_/g, '-');
       line.pitch = maleVoices.length ? (engineer ? 0.92 : 1.04) : (engineer ? 0.68 : 0.78);
       line.rate = engineer ? 1 : 1.09;
-      line.volume = 0.85;
+      line.volume = Math.max(0, Math.min(1, 0.85 * vol));
       line.onend = line.onerror = () => {
         if (current === line) release(false);
       };
@@ -162,5 +188,5 @@ export function createRadioVoice(radioContext: () => AudioContext | null) {
     if (elapsed > 2500 && !synth.speaking) stop();
     return !!current;
   }
-  return { speak, tick, stop, refresh, preload };
+  return { speak, tick, stop, refresh, preload, syncVolume };
 }

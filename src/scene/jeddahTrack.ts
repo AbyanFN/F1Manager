@@ -9,8 +9,10 @@ import type { BahrainTrack, BroadcastCam } from './bahrainTrack';
 import {
   DEFAULT_GARAGE_TEAMS,
   DEFAULT_TEAM_COLORS,
+  GARAGE_BAY_SPAN_M,
   buildDatePalmCanopyGeometry,
   buildRibbonGeometry,
+  buildTeamGarageBays,
   createGrandstand,
   createTrackClearanceHelper,
   makeAsphaltTexture,
@@ -22,7 +24,6 @@ import {
   makeGroundTexture,
   makeKerbTexture,
   makeRunoffTexture,
-  makeTeamSignTexture,
   sampleTrackFrame,
   validateIndexedGeometries,
 } from './trackShared';
@@ -230,7 +231,6 @@ export function createJeddahTrack(): BahrainTrack {
   const concreteMat = new THREE.MeshLambertMaterial({ color: 0x94a3b8 });
   const plinthMat = new THREE.MeshLambertMaterial({ color: 0x334155 });
   const sandWallMat = new THREE.MeshLambertMaterial({ color: 0xe3d3b8 });
-  const garageDarkMat = new THREE.MeshLambertMaterial({ color: 0x0b1220 });
   const roofMat = new THREE.MeshLambertMaterial({ color: 0xe5e9f0 });
   const roofDarkMat = new THREE.MeshLambertMaterial({ color: 0x293548 });
   const steelMat = new THREE.MeshLambertMaterial({ color: 0x475569 });
@@ -458,11 +458,14 @@ export function createJeddahTrack(): BahrainTrack {
   group.add(gantry);
 
   // ---- LEFT-SIDE (-1) PIT LANE, SOLID 3D PIT WALL, 2-BLOCK PIT BUILDING & 11 TEAM GARAGES
+  // The paddock plaza narrows after the pit building so it never covers the neighbouring track at the exit
+  const plazaExtraM = (t: number): number =>
+    THREE.MathUtils.lerp(36, 5, THREE.MathUtils.smoothstep(t > 0.5 ? 0 : t, 0.082, 0.09));
   const pitGeo = buildRibbonGeometry(curve, {
-    samples: 220,
+    samples: 880, // 28 m chords cut the corner at the pit exit and left a hole in the road
     lengthM: length,
     uvLenM: 18,
-    latLeft: () => PIT_OUTER_LAT - 36.0, // continuous asphalt plaza extending under garages & paddock!
+    latLeft: (t) => PIT_OUTER_LAT - plazaExtraM(t), // continuous asphalt plaza extending under garages & paddock!
     latRight: (t) => (inPitLaneZone(t) ? -hwAt(t) + 0.15 : -hwAt(t)),
     yLeft: () => 0.03,
     yRight: () => 0.03,
@@ -474,11 +477,11 @@ export function createJeddahTrack(): BahrainTrack {
 
   // Skirt anchoring pit plaza outer edge down to GROUND_Y (zero floating asphalt edge!)
   const pitSkirtGeo = buildRibbonGeometry(curve, {
-    samples: 110,
+    samples: 880,
     lengthM: length,
     uvLenM: 32,
-    latLeft: () => PIT_OUTER_LAT - 52.0,
-    latRight: () => PIT_OUTER_LAT - 35.8,
+    latLeft: (t) => PIT_OUTER_LAT - plazaExtraM(t) * 1.45,
+    latRight: (t) => PIT_OUTER_LAT - plazaExtraM(t) + 0.2,
     yLeft: (t) => GROUND_Y - curve.getPointAt(t).y,
     yRight: () => 0.02,
     skip: (t) => !inPitLaneZone(t),
@@ -532,12 +535,27 @@ export function createJeddahTrack(): BahrainTrack {
   pitPlinth.position.set(14.0, -pitDrop * 0.5 + 0.1, 0);
   pitGroup.add(pitPlinth);
 
+  // Ground floor set back behind real V4-02 recessed garage bays (pit is on the LEFT of the track).
+  const BAY_FACADE_X = -7.5; // front face of the 15 m body => lat -25.0 m
+  const BAY_DEPTH = 7.2;
+  const BAY_HEIGHT = 4.0;
+  const WALL_HEIGHT = 5.8;
+  const GARAGE_FACADE_LAT = -32.5 + 7.5; // -25.0 m
+  const lowerBackFrontX = BAY_FACADE_X + BAY_DEPTH + 0.1; // -0.2
   const blockLen = 126;
   const blockGap = 24;
   for (const dir of [-1, 1] as const) {
     const zPos = dir * (blockLen * 0.5 + blockGap * 0.5);
-    const body = new THREE.Mesh(new THREE.BoxGeometry(15, 11.5, blockLen), sandWallMat);
-    body.position.set(0, 5.75, zPos);
+    const bodyLower = new THREE.Mesh(
+      new THREE.BoxGeometry(7.5 - lowerBackFrontX, WALL_HEIGHT, blockLen),
+      sandWallMat,
+    );
+    bodyLower.position.set((7.5 + lowerBackFrontX) * 0.5, WALL_HEIGHT * 0.5, zPos);
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(15, 11.5 - WALL_HEIGHT, blockLen),
+      sandWallMat,
+    );
+    body.position.set(0, WALL_HEIGHT + (11.5 - WALL_HEIGHT) * 0.5, zPos);
     const floor2Glass = new THREE.Mesh(new THREE.BoxGeometry(15.35, 3.1, blockLen - 4), glassMat);
     floor2Glass.position.set(-0.08, 7.6, zPos);
     // Vertical architectural sandstone mullions along upper hospitality glazing
@@ -574,7 +592,7 @@ export function createJeddahTrack(): BahrainTrack {
     rearWin.position.set(22, 7.2, zPos);
     const rearRoof = new THREE.Mesh(new THREE.BoxGeometry(15.2, 0.7, blockLen - 6), roofDarkMat);
     rearRoof.position.set(22, 10.85, zPos);
-    pitGroup.add(body, floor2Glass, cornice, ledTrim, rear, rearWin, rearRoof);
+    pitGroup.add(bodyLower, body, floor2Glass, cornice, ledTrim, rear, rearWin, rearRoof);
   }
   // Slatted golden-bronze pergola trellis plaza (real beams instead of solid brown slab!)
   for (let s = -4; s <= 4; s++) {
@@ -603,28 +621,29 @@ export function createJeddahTrack(): BahrainTrack {
   pitGroup.add(pitRoofSign);
   group.add(pitGroup);
 
-  // 11 Illuminated Team Garage Bays & Overhead Signs aligned to `teamBoxes` (recessed dark bay + team fascia)
+  // Shared V4-02 garage bay row aligned to `teamBoxes` (pit on LEFT, rotated 180° so +X faces track)
+  const bayZ: number[] = [];
   DEFAULT_GARAGE_TEAMS.forEach((tm) => {
-    const bt = teamBoxes[tm.code];
-    const bf = sampleTrackFrame(curve, bt);
-    const gBay = new THREE.Group();
-    gBay.position.set(bf.pos.x + bf.right.x * -24.75, bf.pos.y, bf.pos.z + bf.right.z * -24.75);
-    gBay.rotation.y = Math.atan2(bf.tan.x, bf.tan.z);
-    const opening = new THREE.Mesh(new THREE.BoxGeometry(0.65, 3.1, 9.6), garageDarkMat);
-    opening.position.set(0.05, 1.55, 0);
-    const accentFrameL = new THREE.Mesh(new THREE.BoxGeometry(0.75, 3.3, 0.55), new THREE.MeshBasicMaterial({ color: tm.color }));
-    accentFrameL.position.set(0.0, 1.65, -5.05);
-    const accentFrameR = accentFrameL.clone();
-    accentFrameR.position.z = 5.05;
-    const accentTop = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.35, 10.65), new THREE.MeshBasicMaterial({ color: tm.color }));
-    accentTop.position.set(0.0, 3.25, 0);
-    const signTex = makeTeamSignTexture(tm.code, tm.fullName, tm.color);
-    const sign = new THREE.Mesh(new THREE.PlaneGeometry(11.2, 2.2), new THREE.MeshBasicMaterial({ map: signTex }));
-    sign.rotation.y = -Math.PI / 2;
-    sign.position.set(-0.42, 4.65, 0);
-    gBay.add(opening, accentFrameL, accentFrameR, accentTop, sign);
-    group.add(gBay);
+    bayZ.push(-((teamBoxes[tm.code] - pitCenterT) * length));
   });
+  const garageRow = buildTeamGarageBays({
+    teams: DEFAULT_GARAGE_TEAMS,
+    bayZ,
+    bayWidth: 16.0,
+    bayDepth: BAY_DEPTH,
+    bayHeight: BAY_HEIGHT,
+    wallHeight: WALL_HEIGHT,
+    rowMinZ: -140,
+    rowMaxZ: 140,
+    boxLaneDistance: Math.abs(GARAGE_FACADE_LAT - -18.5),
+    stallSpanM: GARAGE_BAY_SPAN_M,
+    nameplateWidth: 21.8,
+    facadeColor: 0xe3d3b8,
+    namePrefix: 'jeddah_pit',
+  });
+  garageRow.position.set(BAY_FACADE_X + 0.18, 0, 0);
+  garageRow.rotation.y = Math.PI;
+  pitGroup.add(garageRow);
 
   // ---- RIGHT-SIDE (+1) 270 m WHITE MAIN GRANDSTAND ("SAUDI ARABIA") — Grounded + Steel Ribs
   const mainGsT = 0.038;
@@ -1059,6 +1078,16 @@ export function createJeddahTrack(): BahrainTrack {
       exitT: PIT_LANE_END_T,
       fastLaneOffset: -13.0,
       boxLaneOffset: -18.5,
+      speedLimitStartT: 0.98462,
+      speedLimitEndT: 0.05637,
+      garageBayOffset: GARAGE_FACADE_LAT - 0.8,
+      garageBaySpanM: GARAGE_BAY_SPAN_M,
+      laneStartT: PIT_LANE_START_T,
+      laneEndT: PIT_LANE_END_T,
+      pitInnerLat: PIT_INNER_LAT,
+      pitOuterLat: PIT_OUTER_LAT,
+      pitEdgeLeftAt: (t) => PIT_OUTER_LAT - plazaExtraM(t),
+      pitEdgeRightAt: (t) => (inPitLaneZone(t) ? -hwAt(t) + 0.15 : -hwAt(t)),
       teamBoxes,
       teamColors: { ...DEFAULT_TEAM_COLORS },
     },

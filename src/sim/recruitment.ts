@@ -7,14 +7,17 @@ import {
 import {
   getCarEngineerById,
   getRaceEngineerById,
+  POWERTRAIN_HEADS_DATABASE,
 } from '../data/engineersDatabase';
 import type { DriverState } from '../types';
 import {
   addInboxEmail,
   affinityKey,
+  boardObjective,
   clampNum,
   getDriverProgress,
   recordExpenditure,
+  syncRosterContracts,
   type ActiveScout,
   type CareerStateV2,
   type DriverNegotiation,
@@ -23,6 +26,8 @@ import {
   type OfferRole,
 } from './careerState';
 import { scoutKey } from './careerClock';
+import { placeDepartingDriver } from './aiTeamPrincipal';
+import { DRIVERS_DATABASE } from '../data/driversDatabase';
 import { TEAMS_DATABASE } from '../data/teamsDatabase';
 
 export type ScoutTargetKind = 'DRIVER' | 'CAR_ENGINEER' | 'RACE_ENGINEER';
@@ -302,7 +307,113 @@ function hasLoan(state: CareerStateV2, id: string) {
   return state.driverLoans.some(l => l.driverId === id);
 }
 
+export function renewalTerms(state: CareerStateV2, id: string) {
+  const current = state.contracts[id];
+  if (!current || current.endYear !== state.seasonYear || state.currentRound < 12) return;
+  const driver = getDriverDbById(id);
+  const staff = getCarEngineerById(id) ?? getRaceEngineerById(id);
+  const head = POWERTRAIN_HEADS_DATABASE.find(h => h.id === id);
+  const terms = driver ? contractTerms(state, driver, current.role === 'MAIN' ? 'MAIN' : 'RESERVE', 'EQUAL',
+    id === state.activeSeats.car2DriverId ? 2 : 1) : staff ? contractTerms(state, staff) : undefined;
+  if (!terms && !head) return;
+  const salaryM = terms?.salaryM ?? current.salaryM;
+  return { salaryM, terms, endYear: state.seasonYear + 2 };
+}
+
+export function renewContract(state: CareerStateV2, id: string) {
+  syncRosterContracts(state);
+  const quote = renewalTerms(state, id);
+  if (!quote) return 'Kontrak tidak tersedia untuk diperpanjang.';
+  const { salaryM, endYear, terms } = quote;
+  const rejection = terms && refusal(terms, { salaryM, performanceExitClause: terms.requiresExit }, 0, 2);
+  if (rejection) return rejection;
+  Object.assign(state.contracts[id], { salaryM, endYear, exitClause: terms?.requiresExit === true });
+  const staff = state.staffRecords[id];
+  if (staff) Object.assign(staff, { salaryM, contractEndYear: endYear });
+  const message = `Kontrak diperpanjang hingga ${endYear} · $${salaryM.toFixed(2)}M/tahun`;
+  addInboxEmail(state, { from: 'HR', role: 'Contract Desk', tag: 'CONTRACT', subject: id.replace(/_/g, ' '), body: message });
+  return message;
+}
+
+// ===== V4-15: Performance Exit Clause =====
+/** Selisih peringkat dari target Board yang membuat klausul keluar aktif (P10+ cukup finis terakhir). */
+const EXIT_CLAUSE_RANK_GAP = 2;
+
+/** Dipanggil saat rollover: pembalap utama berklausul mengirim ultimatum bila tim finis jauh di bawah target Board. */
+export function raiseExitUltimatums(state: CareerStateV2, closedSeason: number, finalRank: number): void {
+  state.exitUltimatums = [];
+  const target = Number(boardObjective(state).match(/\d+/)?.[0] ?? 6);
+  const lastRank = Object.keys(state.aiTeamPrincipals.teams).length + 1;
+  if (finalRank <= target || finalRank < Math.min(target + EXIT_CLAUSE_RANK_GAP, lastRank)) return;
+  for (const driverId of [state.activeSeats.car1DriverId, state.activeSeats.car2DriverId]) {
+    const contract = state.contracts[driverId];
+    const db = getDriverDbById(driverId);
+    if (!db || !contract?.exitClause || contract.role !== 'MAIN') continue;
+    // Bonus bertahan: 75% gaji setahun + $1.5M per posisi di bawah target.
+    const bonusUsd = Math.round(Math.max(3, contract.salaryM * 0.75 + (finalRank - target) * 1.5) * 10) * 100_000;
+    const mail = addInboxEmail(state, {
+      from: 'Driver Management',
+      role: 'Contract Desk',
+      tag: 'CONTRACT',
+      subject: `ULTIMATUM · ${db.code} mengaktifkan Performance Exit Clause`,
+      body: `Tim finis P${finalRank} musim ${closedSeason}, jauh di bawah target Board (${boardObjective(state)}). ${db.code} bersedia bertahan bila Retention Bonus $${(bonusUsd / 1e6).toFixed(1)}M dibayar. Tanpa jawaban sampai akhir pekan GP berikutnya, ${db.code} hengkang.`,
+    });
+    state.exitUltimatums.push({ mailId: mail.id, driverId, season: state.seasonYear, bonusUsd });
+  }
+}
+
+/** Ultimatum yang masih berlaku (pembalapnya masih menempati kursi utama). */
+export function activeExitUltimatums(state: CareerStateV2) {
+  const { car1DriverId, car2DriverId } = state.activeSeats;
+  return (state.exitUltimatums ?? []).filter((u) => u.driverId === car1DriverId || u.driverId === car2DriverId);
+}
+
+/** Jawab ultimatum: bayar Retention Bonus (bertahan) atau lepas pembalap ke rival / Free Agent. */
+export function resolveExitUltimatum(state: CareerStateV2, driverId: string, retain: boolean): ActionResult {
+  const item = activeExitUltimatums(state).find((u) => u.driverId === driverId);
+  if (!item) return { ok: false, message: 'Ultimatum sudah tidak berlaku.' };
+  const code = getDriverDbById(driverId)?.code ?? driverId;
+  const close = (message: string): ActionResult => {
+    state.exitUltimatums = state.exitUltimatums.filter((u) => u !== item);
+    const mail = state.inbox.find((m) => m.id === item.mailId);
+    if (mail) mail.body += ' · ' + message;
+    return { ok: true, message };
+  };
+  if (retain) {
+    if (state.balanceUsd < item.bonusUsd) {
+      return { ok: false, message: `Dana tidak cukup untuk Retention Bonus $${(item.bonusUsd / 1e6).toFixed(1)}M.` };
+    }
+    recordExpenditure(state, item.bonusUsd, 'DRIVER_SALARY', false);
+    return close(`Retention Bonus $${(item.bonusUsd / 1e6).toFixed(1)}M dibayar, ${code} bertahan.`);
+  }
+
+  const taken = new Set([...Object.values(state.aiTeamRosters).flat(), ...Object.values(state.activeSeats)]);
+  const eligible = (id: string) => id !== driverId && !state.regen?.retired[id] && canSignMainSeat(state, id).ok;
+  const reserve = state.activeSeats.reserveDriverId;
+  const replacement = reserve && eligible(reserve) ? reserve : DRIVERS_DATABASE
+    .filter((d) => !d.currentTeamShort && !taken.has(d.id) && eligible(d.id))
+    .sort((a, b) => b.ovr - a.ovr)[0]?.id;
+  if (!replacement) return { ok: false, message: 'Belum ada pengganti yang memenuhi syarat Super Licence.' };
+  const seat: 1 | 2 = state.activeSeats.car1DriverId === driverId ? 1 : 2;
+  const swapped = swapTeamDriver(state, seat, replacement);
+  if (!swapped.ok) return swapped;
+  const team = placeDepartingDriver(state, driverId);
+  syncRosterContracts(state);
+  return close(`${code} hengkang ke ${team ?? 'Free Agent'}. Car #${seat} diisi ${getDriverDbById(replacement)?.code ?? replacement}.`);
+}
+
+/** Batas waktu lewat: ultimatum yang tidak dijawab berarti pembalap hengkang. */
+export function expireExitUltimatums(state: CareerStateV2): void {
+  for (const { driverId } of activeExitUltimatums(state)) {
+    const result = resolveExitUltimatum(state, driverId, false);
+    addInboxEmail(state, { from: 'Driver Management', role: 'Contract Desk', tag: 'CONTRACT',
+      subject: 'Ultimatum berakhir', body: result.message });
+  }
+  state.exitUltimatums = [];
+}
+
 export function canSignMainSeat(state: CareerStateV2, driverId: string): EligibilityResult {
+  if (state.activeRaceBan[driverId]) return { ok: false, reason: 'Ban FIA · 1 GP' };
   if (hasLoan(state, driverId)) return { ok: false, reason: loanLock };
   const db = getDriverDbById(driverId);
   if (!db) return { ok: false, reason: `Pembalap tidak dikenal: ${driverId}` };
@@ -531,6 +642,11 @@ export function resolveDriverNegotiation(
     }
     if (salaryBonusUsd > 0) recordExpenditure(state, salaryBonusUsd, 'DRIVER_SALARY', false);
     if (buyoutUsd > 0) recordExpenditure(state, buyoutUsd, 'DRIVER_BUYOUT', false);
+    if (neg.role !== 'ACADEMY') {
+      state.contracts[neg.driverId] = { role: neg.role, salaryM: neg.offerSalaryM, endYear: state.seasonYear + neg.offerYears - 1,
+        exitClause: performanceExitClause === true };
+      syncRosterContracts(state);
+    }
 
     neg.status = 'ACCEPTED';
     delete neg.counterSalaryM;
@@ -630,11 +746,22 @@ export function promoteFromAcademy(
   return { ok: true, message: `${db.fullName} dipromosikan menjadi Reserve Driver.` };
 }
 
+import { getDriverAllTimeStats } from './driverHistory';
+
 // ===== Rookie FP1 duty =====
-export function setFp1RookieDuty(state: CareerStateV2, idx: 0 | 1 | null): ActionResult {
-  if (idx !== null && !state.activeSeats.reserveDriverId) {
-    return { ok: false, message: 'Tidak ada Reserve Driver untuk sesi FP1 rookie.' };
+function rookieError(state: CareerStateV2): string | undefined {
+  const id = state.activeSeats.reserveDriverId;
+  if (!id || !getDriverDbById(id)) return 'Tidak ada Reserve Driver untuk sesi FP1 rookie.';
+  if (state.activeRaceBan[id] || Object.values(state.raceReplacements).some(r => r.driverId === id)) {
+    return 'Reserve tidak tersedia untuk rookie FP1 akhir pekan ini.';
   }
+  const starts = getDriverAllTimeStats(state.championshipBook, id).starts;
+  if (starts > 2) return `Tidak memenuhi syarat rookie FP1 · ${starts} start GP (maksimal 2).`;
+}
+
+export function setFp1RookieDuty(state: CareerStateV2, idx: 0 | 1 | null): ActionResult {
+  const error = idx === null ? undefined : rookieError(state);
+  if (error) return { ok: false, message: error };
   state.fp1RookieDriverIdx = idx;
   if (idx === null) return { ok: true, message: 'Rookie FP1 duty dimatikan.' };
   const reserveDb = state.activeSeats.reserveDriverId
@@ -651,6 +778,8 @@ export function processFp1RookieSession(state: CareerStateV2): ActionResult {
   const idx = state.fp1RookieDriverIdx;
   const reserveId = state.activeSeats.reserveDriverId;
   if (idx === null || !reserveId) return { ok: false, message: 'Tidak ada rookie FP1 duty aktif.' };
+  const error = rookieError(state);
+  if (error) return { ok: false, message: error };
   if (state.fp1RookieProcessedRound === state.currentRound) {
     return { ok: false, message: 'Sesi FP1 rookie untuk round ini sudah diproses.' };
   }

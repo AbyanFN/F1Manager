@@ -2,13 +2,17 @@ import { getDriverDbById } from '../data/driversDatabase';
 import { trainWeekly } from './driverDevelopment';
 // TASK-22: AI Team Principal — tick harian (cicilan Concorde internal) + keputusan mingguan.
 import { advanceAiTeamPrincipals } from './aiTeamPrincipal';
+import { tickGreyAreaDaily } from './greyAreaInnovation';
 // TASK-24: Pre-Season Testing 3 hari Bahrain — jendela H-3 s.d. H-1 sebelum GP pembuka musim.
 import { PRE_SEASON_TESTING_DAYS, preSeasonTestDay } from './fastSessionSim';
+// V3-13: Paddock Dilemmas & Next-Year Car Launch Concept gate sebelum pre-season testing.
+import { applyLaunchConcept, ensurePaddockEvents, isLaunchConceptPending } from './paddockEvents';
 import { getRound } from '../config/calendar2026';
-import { getCarEngineerById, getRaceEngineerById } from '../data/engineersDatabase';
+import { getCarEngineerById, getRaceEngineerById, POWERTRAIN_HEADS_DATABASE } from '../data/engineersDatabase';
 import { getSponsorById } from '../data/sponsorsDatabase';
 import {
   addDaysIso,
+  syncCashflow, wearFacility, chargeRaceFreight, recordExpenditure,
   addInboxEmail,
   adjustTeamReputation,
   affinityKey,
@@ -193,14 +197,52 @@ function scheduleSponsorObligations(state: CareerStateV2): void {
     }
   }
 }
+function monthlyPayroll(state: CareerStateV2) {
+  const month = syncCashflow(state);
+  if (month.payrollUsd) return 0;
+  let exempt = 0;
+  let capped = 0;
+  for (const id of new Set(Object.values(state.activeSeats))) {
+    if (id) exempt += getDriverDbById(id)?.salaryM ?? 0;
+  }
+  for (const id of new Set(Object.values(state.carEngineers))) {
+    if (id) exempt += state.staffRecords[id]?.salaryM ?? getCarEngineerById(id)?.salaryM ?? 0;
+  }
+  for (const id of new Set(Object.values(state.raceEngineers))) {
+    if (id) capped += state.staffRecords[id]?.salaryM ?? getRaceEngineerById(id)?.salaryM ?? 0;
+  }
+  const head = state.powertrainProgram.headOfPowertrainId;
+  if (head) capped += state.staffRecords[head]?.salaryM ?? POWERTRAIN_HEADS_DATABASE.find(h => h.id === head)?.salaryM ?? 0;
+  const capPay = Math.round(capped * 1e6 / 12);
+  const exemptPay = Math.round(exempt * 1e6 / 12);
+  month.payrollUsd = capPay + exemptPay;
+  recordExpenditure(state, capPay, 'OPERATIONS', true);
+  recordExpenditure(state, exemptPay, 'OPERATIONS', false);
+  for (const facility of Object.values(state.facilities)) {
+    if (facility.lvl > 0) recordExpenditure(state, facility.lvl * 10_000, 'FACILITY', facility.id !== 'hospitality');
+  }
+  return month.payrollUsd;
+}
+
 export function advanceOneDay(state: CareerStateV2): DayAdvanceResult {
+  syncCashflow(state);
+  // V3-13: jaga dilema paddock & launch concept tetap sinkron setiap tick harian.
+  ensurePaddockEvents(state);
   const prevDate = state.currentDateIso;
   const dateIso = addDaysIso(prevDate, 1);
   state.currentDateIso = dateIso;
+  const expires = Date.parse(dateIso) - 365 * 86_400_000;
+  for (const [id, points] of Object.entries(state.penaltyPoints)) {
+    state.penaltyPoints[id] = points.filter(p => Date.parse(p.dateIso) > expires);
+  }
 
   const events: string[] = [];
   const stopReasons: string[] = [];
   const payment = settleConcorde(state);
+  if (dateIso.endsWith('-01')) {
+    const payroll = monthlyPayroll(state);
+    if (payroll) events.push(`PAYROLL · −$${payroll.toLocaleString('en-US')}`);
+  }
   const debit = settleBankLoan(state);
   if (debit) events.push(`Cicilan bank · −$${debit.toLocaleString('en-US')}${state.bankLoan ? '' : ' · Lunas'}`);
   if (payment > 0) {
@@ -217,7 +259,17 @@ export function advanceOneDay(state: CareerStateV2): DayAdvanceResult {
     atrInfo.periodIndex !== state.atrState.periodIndex ||
     atrInfo.periodStartIso !== state.atrState.periodStartIso
   ) {
-    state.atrState = buildAtrPeriodState(atrInfo.periodIndex, atrInfo.periodStartIso, getConstructorRank(state), state.capSanction);
+    const { periodIndex, periodStartIso } = atrInfo;
+    if (periodIndex === 1 || periodIndex === 4) {
+      // January uses the previous WCC order saved before team points were cleared.
+      const previousRank = periodIndex === 1 && state.seasonHistory.length
+        ? state.pitGarageOrder.indexOf(state.playerTeamId) + 1 : 0;
+      state.atrState = buildAtrPeriodState(periodIndex, periodStartIso, previousRank || getConstructorRank(state), state.capSanction);
+    } else {
+      const atr = state.atrState;
+      state.atrState = { ...atr, periodIndex, periodStartIso, lastResetIso: periodStartIso,
+        remainingWtRuns: atr.totalWtRuns, remainingCfdRuns: atr.totalCfdRuns };
+    }
     events.push(
       `ATR PERIOD ${atrInfo.periodIndex} START · Allocation ${state.atrState.allocationPct}% (${state.atrState.totalWtRuns} WT / ${state.atrState.totalCfdRuns} CFD)`,
     );
@@ -340,7 +392,9 @@ export function advanceOneDay(state: CareerStateV2): DayAdvanceResult {
 
 
   if (new Date(dateIso).getUTCDay() === 1) {
+    const lastTraining = state.lastTrainingDate;
     trainWeekly(state);
+    if (state.lastTrainingDate !== lastTraining) wearFacility(state, 'raceSimulator', 2);
     events.push('TRAINING · Driver & engineer workshops');
     // TASK-21: jadwal latihan mingguan kru pit (Speed/Consistency/Rest) + fatigue triple-header.
     for (const line of applyPitCrewWeeklyTraining(state, dateIso, shutdown)) events.push(line);
@@ -360,8 +414,20 @@ export function advanceOneDay(state: CareerStateV2): DayAdvanceResult {
 
   // 8. Arrival at Race Weekend
   if (!state.raceCompletedThisRound && getDaysUntilRace(state) === 0) {
+    if (isLaunchConceptPending(state) && applyLaunchConcept(state, 'BALANCED')) {
+      events.push('CAR LAUNCH CONCEPT · Balanced (auto)');
+    }
+    const freight = chargeRaceFreight(state);
+    if (freight) events.push(`FREIGHT · −$${freight.toLocaleString('en-US')}`);
     events.push('RACE WEEKEND · Paddock gates open');
     stopReasons.push('raceWeekend');
+  }
+
+  // 8a. V3-13: Next-Year Car Launch Concept — wajib pilih sebelum Pre-Season Testing (H-3 s.d. H-1).
+  const launchDays = getDaysUntilRace(state);
+  if (isLaunchConceptPending(state) && launchDays > 0 && launchDays <= PRE_SEASON_TESTING_DAYS) {
+    events.push(`CAR LAUNCH CONCEPT · pilih arah desain sebelum Pre-Season Testing (H-${launchDays})`);
+    stopReasons.push('carLaunchConcept');
   }
 
   // 8b. TASK-24: Pre-Season Testing 3 hari Bahrain (toggle ON) — stop di H-3, H-2, H-1 GP pembuka
@@ -371,6 +437,12 @@ export function advanceOneDay(state: CareerStateV2): DayAdvanceResult {
     events.push(`PRE-SEASON TESTING · Day ${preSeason.day}/${PRE_SEASON_TESTING_DAYS} · Bahrain (H-${preSeason.daysUntilRace})`);
     stopReasons.push('preSeasonTesting');
   }
+
+  // 9. V4-14: Eureka, prototipe rahasia, Hunt Loophole & tenggat Spy Photographer. Paling akhir
+  //    supaya alasan stop lain (race weekend, launch, testing) tetap didahulukan.
+  const grey = tickGreyAreaDaily(state, { rdCompleted: rdCompleted > 0, shutdown });
+  for (const line of grey.events) events.push(line);
+  for (const reason of grey.stopReasons) stopReasons.push(reason);
 
   return { dateIso, events, stopReasons, shutdown, rdCompleted, mfgCompleted, scoutsCompleted, obligationsDue };
 }

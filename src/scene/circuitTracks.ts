@@ -1,5 +1,6 @@
 import { createBahrainTrack, type BahrainTrack } from './bahrainTrack';
-import type { RaceTimeOfDay } from '../config/calendar2026';
+import { getRound, type RaceTimeOfDay } from '../config/calendar2026';
+import { addPitRoadMarkings, type PitMarkingParts } from './pitMarkings';
 
 /** 3D-modelled circuits available in the 2026 season. */
 export type CircuitId =
@@ -16,7 +17,9 @@ export type CircuitId =
   | 'silverstone'
   | 'spa'
   | 'hungaroring'
-  | 'zandvoort';
+  | 'zandvoort'
+  | 'monza'
+  | 'madrid';
 
 export interface CircuitDefinition {
   id: CircuitId;
@@ -31,6 +34,8 @@ export interface CircuitDefinition {
    * clean-lap thresholds) to the active circuit: Bahrain 97.5 s, Austria 66.8 s, Melbourne 79.8 s.
    */
   refLapSec: number;
+  /** Net pit loss (s, 2.4 s stop included): estimate, midpoint of the real range in TRACK_PIT_STANDARDS.md section 1. */
+  pitLossSec: number;
   /** Key in `CIRCUIT_CLIMATES` (src/sim/weather.ts). */
   climateKey: string;
   /** Lighting / sky dome preset used by `raceScene.ts`. */
@@ -45,6 +50,7 @@ export const CIRCUITS: Record<CircuitId, CircuitDefinition> = {
     shortLabel: 'AUSTRALIAN GP',
     lengthM: 5278,
     refLapSec: 79.8,
+    pitLossSec: 20,
     climateKey: 'melbourne',
     timeOfDay: 'DAY',
   },
@@ -55,6 +61,7 @@ export const CIRCUITS: Record<CircuitId, CircuitDefinition> = {
     shortLabel: 'CHINESE GP',
     lengthM: 5451,
     refLapSec: 99.5,
+    pitLossSec: 23,
     climateKey: 'shanghai',
     timeOfDay: 'DAY',
   },
@@ -65,6 +72,7 @@ export const CIRCUITS: Record<CircuitId, CircuitDefinition> = {
     shortLabel: 'JAPANESE GP',
     lengthM: 5807,
     refLapSec: 96.5,
+    pitLossSec: 22.5,
     climateKey: 'suzuka',
     timeOfDay: 'DAY',
   },
@@ -75,6 +83,7 @@ export const CIRCUITS: Record<CircuitId, CircuitDefinition> = {
     shortLabel: 'BAHRAIN GP',
     lengthM: 5412,
     refLapSec: 97.5,
+    pitLossSec: 23,
     climateKey: 'bahrain',
     timeOfDay: 'TWILIGHT',
   },
@@ -85,6 +94,7 @@ export const CIRCUITS: Record<CircuitId, CircuitDefinition> = {
     shortLabel: 'SAUDI ARABIAN GP',
     lengthM: 6174,
     refLapSec: 95.8,
+    pitLossSec: 20.75,
     climateKey: 'jeddah',
     timeOfDay: 'NIGHT',
   },
@@ -95,6 +105,7 @@ export const CIRCUITS: Record<CircuitId, CircuitDefinition> = {
     shortLabel: 'MIAMI GP',
     lengthM: 5412,
     refLapSec: 94.8,
+    pitLossSec: 20.25,
     climateKey: 'miami',
     timeOfDay: 'DAY',
   },
@@ -105,6 +116,7 @@ export const CIRCUITS: Record<CircuitId, CircuitDefinition> = {
     shortLabel: 'CANADIAN GP',
     lengthM: 4361,
     refLapSec: 78.0,
+    pitLossSec: 19.5,
     climateKey: 'montreal',
     timeOfDay: 'DAY',
   },
@@ -115,6 +127,7 @@ export const CIRCUITS: Record<CircuitId, CircuitDefinition> = {
     shortLabel: 'MONACO GP',
     lengthM: 3337,
     refLapSec: 77.0,
+    pitLossSec: 21.5,
     climateKey: 'monaco',
     timeOfDay: 'DAY',
   },
@@ -125,6 +138,7 @@ export const CIRCUITS: Record<CircuitId, CircuitDefinition> = {
     shortLabel: 'BARCELONA GP',
     lengthM: 4657,
     refLapSec: 79.5,
+    pitLossSec: 23.5,
     climateKey: 'barcelona',
     timeOfDay: 'DAY',
   },
@@ -135,6 +149,7 @@ export const CIRCUITS: Record<CircuitId, CircuitDefinition> = {
     shortLabel: 'AUSTRIAN GP',
     lengthM: 4326,
     refLapSec: 66.8,
+    pitLossSec: 20.75,
     climateKey: 'austria',
     timeOfDay: 'DAY',
   },
@@ -145,6 +160,7 @@ export const CIRCUITS: Record<CircuitId, CircuitDefinition> = {
     shortLabel: 'BRITISH GP',
     lengthM: 5891,
     refLapSec: 93.5,
+    pitLossSec: 21.5,
     climateKey: 'silverstone',
     timeOfDay: 'DAY',
   },
@@ -155,6 +171,7 @@ export const CIRCUITS: Record<CircuitId, CircuitDefinition> = {
     shortLabel: 'BELGIAN GP',
     lengthM: 7004,
     refLapSec: 110.5,
+    pitLossSec: 19.5,
     climateKey: 'spa',
     timeOfDay: 'DAY',
   },
@@ -165,6 +182,7 @@ export const CIRCUITS: Record<CircuitId, CircuitDefinition> = {
     shortLabel: 'HUNGARIAN GP',
     lengthM: 4381,
     refLapSec: 83.2,
+    pitLossSec: 21.25,
     climateKey: 'hungaroring',
     timeOfDay: 'DAY',
   },
@@ -175,7 +193,30 @@ export const CIRCUITS: Record<CircuitId, CircuitDefinition> = {
     shortLabel: 'DUTCH GP',
     lengthM: 4259,
     refLapSec: 76.0,
+    pitLossSec: 19.75,
     climateKey: 'zandvoort',
+    timeOfDay: 'DAY',
+  },
+  monza: {
+    id: 'monza',
+    round: 15,
+    name: 'AUTODROMO NAZIONALE MONZA',
+    shortLabel: 'ITALIAN GP',
+    lengthM: 5793,
+    refLapSec: 84.7,
+    pitLossSec: 24,
+    climateKey: 'monza',
+    timeOfDay: 'DAY',
+  },
+  madrid: {
+    id: 'madrid',
+    round: 16,
+    name: 'MADRID STREET CIRCUIT · MADRING',
+    shortLabel: 'SPANISH GP',
+    lengthM: 5414,
+    refLapSec: 100.1,
+    pitLossSec: 21.75,
+    climateKey: 'madrid',
     timeOfDay: 'DAY',
   },
 };
@@ -206,7 +247,28 @@ export const CIRCUIT_BY_ROUND: Record<number, CircuitId> = {
   12: 'spa',
   13: 'hungaroring',
   14: 'zandvoort',
+  15: 'monza',
+  16: 'madrid',
 };
+
+/** Targets for rounds without a 3D venue yet (TRACK_PIT_STANDARDS.md section 1; R21 is the midpoint of its range). */
+const PIT_LOSS_SEC_BY_ROUND: Record<number, number> = {
+  17: 21.0, // Baku
+  18: 27.5, // Singapore
+  19: 22.0, // Austin
+  20: 22.5, // Mexico City
+  21: 22.25, // Interlagos
+  22: 22.0, // Las Vegas
+  23: 26.0, // Qatar
+  24: 22.0, // Abu Dhabi
+};
+
+/** Net pit loss for a round; rounds running on the fallback 3D venue still use their own real target. */
+export function getPitLossSec(round: number, circuit: CircuitDefinition): number {
+  // A manually chosen circuit (override) always uses its own value
+  if (circuit.id !== getCircuitIdForRound(round)) return circuit.pitLossSec;
+  return PIT_LOSS_SEC_BY_ROUND[round] ?? circuit.pitLossSec;
+}
 
 /** Unknown rounds fall back to Bahrain (the original fully modelled venue). */
 export function getCircuitIdForRound(round: number): CircuitId {
@@ -214,17 +276,51 @@ export function getCircuitIdForRound(round: number): CircuitId {
 }
 
 export function getCircuitForRound(round: number): CircuitDefinition {
-  return CIRCUITS[getCircuitIdForRound(round)];
+  const model = CIRCUITS[getCircuitIdForRound(round)];
+  const slot = getRound(round);
+  if (slot.is3dReady || !slot.isSprint) return model;
+  // Keep the available 3D geometry and its lap-time reference. The weekend
+  // still belongs to the calendar venue (Singapore is 4,940 m, not 5,412 m).
+  return { ...model, round, name: slot.circuit, shortLabel: slot.gp,
+    lengthM: slot.trackLengthM, climateKey: slot.climateKey, pitLossSec: getPitLossSec(round, model) };
 }
 
 export function createCircuitTrack(id: CircuitId): BahrainTrack {
   // Initial synchronous fallback keeps createRaceScene() synchronous; non-default venues
   // are loaded on demand via loadCircuitTrack() to cut initial JS parse/compile time on Android.
   void id;
-  return createBahrainTrack();
+  const track = createBahrainTrack();
+  addPitRoadMarkings(track, PIT_PAINT.bahrain);
+  return track;
 }
 
+/** Painted pit lines each circuit still needs; the speed-limit lines are painted everywhere. */
+const PIT_PAINT: Record<CircuitId, PitMarkingParts> = {
+  bahrain: {},
+  austria: {},
+  melbourne: {},
+  shanghai: {},
+  suzuka: { divider: true, boxes: true, edges: true },
+  barcelona: { divider: true, boxes: true, edges: true },
+  jeddah: { divider: true, boxes: true, edges: true },
+  miami: { divider: true, boxes: true, edges: true },
+  monaco: { divider: true, boxes: true, edges: true, y: 0.07 },
+  montreal: { divider: true, boxes: true, edges: true },
+  silverstone: { divider: true, boxes: true, edges: true },
+  spa: { divider: true, boxes: true, edges: true },
+  hungaroring: { boxes: true },
+  zandvoort: { divider: true, boxes: true },
+  monza: { boxes: true },
+  madrid: { boxes: true, y: 0.11 },
+};
+
 export async function loadCircuitTrack(id: CircuitId): Promise<BahrainTrack> {
+  const track = await importCircuitTrack(id);
+  addPitRoadMarkings(track, PIT_PAINT[id]);
+  return track;
+}
+
+async function importCircuitTrack(id: CircuitId): Promise<BahrainTrack> {
   if (id === 'melbourne') {
     const { createMelbourneTrack } = await import('./melbourneTrack');
     return createMelbourneTrack();
@@ -276,6 +372,14 @@ export async function loadCircuitTrack(id: CircuitId): Promise<BahrainTrack> {
   if (id === 'zandvoort') {
     const { createZandvoortTrack } = await import('./zandvoortTrack');
     return createZandvoortTrack();
+  }
+  if (id === 'monza') {
+    const { createMonzaTrack } = await import('./monzaTrack');
+    return createMonzaTrack();
+  }
+  if (id === 'madrid') {
+    const { createMadridTrack } = await import('./madridTrack');
+    return createMadridTrack();
   }
   return createBahrainTrack();
 }

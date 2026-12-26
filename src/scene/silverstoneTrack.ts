@@ -9,7 +9,9 @@ import type { BahrainTrack, BroadcastCam } from './bahrainTrack';
 import {
   DEFAULT_GARAGE_TEAMS,
   DEFAULT_TEAM_COLORS,
+  GARAGE_BAY_SPAN_M,
   buildRibbonGeometry,
+  buildTeamGarageBays,
   buildWobbleDiscGeometry,
   createGrandstand,
   createTrackClearanceHelper,
@@ -22,9 +24,10 @@ import {
   makeGroundTexture,
   makeKerbTexture,
   makeRunoffTexture,
-  makeTeamSignTexture,
   sampleTrackFrame,
   validateIndexedGeometries,
+  makePitFloorProfile,
+  drapeAlongPitRoad,
 } from './trackShared';
 
 /**
@@ -56,7 +59,7 @@ const SF_T = 0.06;
 // Verified on OSM 227902927, 227332429 & Esri z19 sat-sf-zoom.jpg:
 // pit wall +9.8 m, fast lane +14.5 m, box lane +20.8 m, The Wing front facade +26.8 m
 const PIT_LANE_START_T = 0.005;
-const PIT_LANE_END_T = 0.122;
+const PIT_LANE_END_T = 0.1339; // rejoins past Abbey, once the car is back up to speed
 const PIT_WALL_START_T = 0.025;
 const PIT_WALL_END_T = 0.095;
 const PIT_INNER_LAT = 9.8;
@@ -184,7 +187,6 @@ export function createSilverstoneTrack(): BahrainTrack {
   const ukBlueMat = new THREE.MeshLambertMaterial({ color: 0x012169 });
   const timberMat = new THREE.MeshLambertMaterial({ color: 0x6b5344 });
   const brickMat = new THREE.MeshLambertMaterial({ color: 0xb8b2a6 });
-  const garageDarkMat = new THREE.MeshLambertMaterial({ color: 0x0f172a });
   const crowdMat = new THREE.MeshLambertMaterial({
     map: makeCrowdTexture(['#c8102e', '#f8fafc', '#012169', '#ff8000', '#00d2be', '#f59e0b', '#10b981']),
     side: THREE.DoubleSide,
@@ -349,7 +351,7 @@ export function createSilverstoneTrack(): BahrainTrack {
   gantry.position.set(sfFrame.pos.x, sfFrame.pos.y, sfFrame.pos.z);
   gantry.rotation.y = Math.atan2(sfFrame.tan.x, sfFrame.tan.z);
   const gLeftX = sfHW + KERB_WIDTH + 4.0; // +13.5 m LEFT (outside left kerb & apron!)
-  const gRightX = -(PIT_OUTER_LAT + 0.5); // -26.3 m RIGHT (anchored cleanly beside The Wing facade, outside pit boxes!)
+  const gRightX = -PIT_INNER_LAT; // on the pit wall, so no leg stands in front of a garage
   const gSpan = gLeftX - gRightX;
   const gMidX = (gLeftX + gRightX) * 0.5;
   const gDrop = sfFrame.pos.y - GROUND_Y + 0.5;
@@ -386,7 +388,7 @@ export function createSilverstoneTrack(): BahrainTrack {
   group.add(gantry);
 
   // ---- RIGHT-SIDE (+1) INTERNATIONAL PIT LANE, SOLID 3D PIT WALL & LANDMARK 1: "THE WING" (OSM 227332429)
-  // Smoothly taper pit-lane outer width at entry (0.005..0.025) & exit (0.094..0.122) so no excess asphalt juts into Abbey/Club!
+  // Smoothly taper pit-lane outer width at entry (0.005..0.025) & exit (0.094..PIT_LANE_END_T) so no excess asphalt juts into Abbey/Club!
   const pitOuterWidthAt = (t: number): number => {
     if (t < 0.025) {
       const u = THREE.MathUtils.clamp((t - PIT_LANE_START_T) / (0.025 - PIT_LANE_START_T), 0, 1);
@@ -440,9 +442,9 @@ export function createSilverstoneTrack(): BahrainTrack {
   });
   group.add(new THREE.Mesh(pitWallCapGeo, ukRedMat));
 
-  // 11 Team Boxes aligned along The Wing (t = 0.033 .. 0.087 -> ~318 m spread!)
-  const boxStartT = 0.033;
-  const boxEndT = 0.087;
+  // 11 Team Boxes aligned along The Wing (t = 0.0376 .. 0.088 -> ~297 m spread!)
+  const boxStartT = 0.0376;
+  const boxEndT = 0.088;
   const teamBoxes: Record<string, number> = {};
   DEFAULT_GARAGE_TEAMS.forEach((tm, idx) => {
     const u = idx / (DEFAULT_GARAGE_TEAMS.length - 1);
@@ -465,9 +467,18 @@ export function createSilverstoneTrack(): BahrainTrack {
   // Grounded plinth
   const wingPlinth = new THREE.Mesh(new THREE.BoxGeometry(wingDepth + 2, wingDrop + 0.5, wingLen + 2), darkConcreteMat);
   wingPlinth.position.set(-0.5, -wingDrop * 0.5 + 0.1, 0);
-  // Ground floor garage block (high-ceiling 6.5 m)
-  const wingLower = new THREE.Mesh(new THREE.BoxGeometry(wingDepth, 6.4, wingLen), concreteMat);
-  wingLower.position.set(0, 3.2, 0);
+  // Ground floor set back behind real V4-02 recessed garage bays; upper glass floors stay full depth.
+  const BAY_FACADE_X = wingDepth * 0.5; // 19.0 local => lat +27.2 m
+  const BAY_DEPTH = 7.2;
+  const BAY_HEIGHT = 4.1;
+  const WALL_HEIGHT = 6.4;
+  const GARAGE_FACADE_LAT = 46.2 - BAY_FACADE_X; // 27.2 m
+  const lowerBackFrontX = BAY_FACADE_X - BAY_DEPTH - 0.15;
+  const wingLower = new THREE.Mesh(
+    new THREE.BoxGeometry(lowerBackFrontX + BAY_FACADE_X, WALL_HEIGHT, wingLen),
+    concreteMat,
+  );
+  wingLower.position.set((lowerBackFrontX - BAY_FACADE_X) * 0.5, WALL_HEIGHT * 0.5, 0);
   // Continuous Paddock Club & Media glass curtain wall (Level 2 & 3)
   const wingGlass = new THREE.Mesh(new THREE.BoxGeometry(wingDepth + 0.6, 7.6, wingLen - 10), glassMat);
   wingGlass.position.set(0.2, 10.2, 0);
@@ -530,6 +541,17 @@ export function createSilverstoneTrack(): BahrainTrack {
   wingSign.position.set(wingDepth * 0.5 + 4.1, 19.6, 0);
   wingGroup.add(wingSign);
 
+  // The pit road is not level: floors, walls and roof lines follow it so every garage door meets its pit box
+  const pitFloorY = makePitFloorProfile(
+    curve,
+    wingGroup.position,
+    wingGroup.rotation.y,
+    GARAGE_FACADE_LAT,
+    wingCenterT - (wingLen * 0.5 + 15) / length,
+    wingCenterT + (wingLen * 0.5 + 15) / length,
+  );
+  drapeAlongPitRoad(wingGroup.children, wingGroup, pitFloorY);
+
   // Perfectly aligned concrete paddock hardstand behind The Wing (-X local = southeast paddock)
   const paddockSlab = new THREE.Mesh(new THREE.BoxGeometry(108, wingDrop + 0.25, 344), infieldConcreteMat);
   paddockSlab.position.set(-72, -wingDrop * 0.5 + 0.08, 0);
@@ -547,30 +569,29 @@ export function createSilverstoneTrack(): BahrainTrack {
   }
   group.add(wingGroup);
 
-  // 11 Illuminated Team Garage Bays & Overhead Signs aligned to `teamBoxes` at +27.1 m front facade!
+  // Shared V4-02 garage bay row aligned to `teamBoxes` at The Wing front facade (+27.2 m lat)
+  const bayZ: number[] = [];
   DEFAULT_GARAGE_TEAMS.forEach((tm) => {
-    const bt = teamBoxes[tm.code];
-    const bf = sampleTrackFrame(curve, bt);
-    const gBay = new THREE.Group();
-    gBay.position.set(bf.pos.x + bf.right.x * 27.1, bf.pos.y, bf.pos.z + bf.right.z * 27.1);
-    gBay.rotation.y = Math.atan2(bf.tan.x, bf.tan.z);
-    // Local +X faces -right (towards Hamilton Straight!)
-    const opening = new THREE.Mesh(new THREE.BoxGeometry(0.65, 3.2, 11.4), garageDarkMat);
-    opening.position.set(-0.05, 1.6, 0);
-    const colorMat = new THREE.MeshBasicMaterial({ color: tm.color });
-    const frameL = new THREE.Mesh(new THREE.BoxGeometry(0.75, 3.4, 0.5), colorMat);
-    frameL.position.set(0, 1.7, -5.95);
-    const frameR = frameL.clone();
-    frameR.position.z = 5.95;
-    const frameTop = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.35, 12.4), colorMat);
-    frameTop.position.set(0, 3.35, 0);
-    const signTex = makeTeamSignTexture(tm.code, tm.fullName, tm.color);
-    const sign = new THREE.Mesh(new THREE.PlaneGeometry(12.2, 2.2), new THREE.MeshBasicMaterial({ map: signTex }));
-    sign.rotation.y = Math.PI / 2;
-    sign.position.set(0.42, 4.75, 0);
-    gBay.add(opening, frameL, frameR, frameTop, sign);
-    group.add(gBay);
+    bayZ.push((teamBoxes[tm.code] - wingCenterT) * length);
   });
+  const garageRow = buildTeamGarageBays({
+    teams: DEFAULT_GARAGE_TEAMS,
+    bayZ,
+    bayWidth: 16.0,
+    bayDepth: BAY_DEPTH,
+    bayHeight: BAY_HEIGHT,
+    wallHeight: WALL_HEIGHT,
+    rowMinZ: -wingLen * 0.5,
+    rowMaxZ: wingLen * 0.5,
+    boxLaneDistance: GARAGE_FACADE_LAT - PIT_BOX_LAT,
+    floorY: pitFloorY,
+    stallSpanM: GARAGE_BAY_SPAN_M,
+    nameplateWidth: 22.0,
+    facadeColor: 0xd6dce4,
+    namePrefix: 'silverstone_pit',
+  });
+  garageRow.position.x = BAY_FACADE_X - 0.18;
+  wingGroup.add(garageRow);
 
   // ---- LANDMARK 2: HILTON GARDEN INN (OSM 227342443) & 70 M INDOOR SKYBRIDGE (OSM 1412628538)
   // Hilton sits on LEFT (-1) side of Hamilton Straight: centerT = 0.0536, lat = [-60.7..-37.9] -> center -49.3 m
@@ -637,8 +658,10 @@ export function createSilverstoneTrack(): BahrainTrack {
   const sbPierH = sbClearY + 3.9 + sbDrop;
   const sbPierL = new THREE.Mesh(new THREE.BoxGeometry(2.0, sbPierH, 4.8), concreteMat);
   sbPierL.position.set(37.5, sbClearY + 3.9 - sbPierH * 0.5, 0);
-  const sbPierR = new THREE.Mesh(new THREE.BoxGeometry(2.0, sbPierH, 4.8), concreteMat);
-  sbPierR.position.set(-27.8, sbClearY + 3.9 - sbPierH * 0.5, 0);
+  // The Wing carries this end: its pier stands on the garage wall top, not in front of a garage door
+  const sbPierRH = sbClearY + 3.9 - WALL_HEIGHT;
+  const sbPierR = new THREE.Mesh(new THREE.BoxGeometry(2.0, sbPierRH, 4.8), concreteMat);
+  sbPierR.position.set(-27.8, WALL_HEIGHT + sbPierRH * 0.5, 0);
   skybridge.add(sbDeck, sbTunnelGlass, sbRoof, sbSignA, sbSignB, sbPierL, sbPierR);
   group.add(skybridge);
 
@@ -1089,6 +1112,16 @@ export function createSilverstoneTrack(): BahrainTrack {
       exitT: PIT_LANE_END_T,
       fastLaneOffset: PIT_FAST_LAT,
       boxLaneOffset: PIT_BOX_LAT,
+      speedLimitStartT: 0.03556,
+      speedLimitEndT: 0.11193,
+      garageBayOffset: GARAGE_FACADE_LAT + 0.8,
+      garageBaySpanM: GARAGE_BAY_SPAN_M,
+      laneStartT: PIT_LANE_START_T,
+      laneEndT: PIT_LANE_END_T,
+      pitInnerLat: PIT_INNER_LAT,
+      pitOuterLat: PIT_OUTER_LAT,
+      pitEdgeLeftAt: (t) => hwAt(t) - 0.12,
+      pitEdgeRightAt: pitOuterWidthAt,
       teamBoxes,
       teamColors: { ...DEFAULT_TEAM_COLORS },
     },

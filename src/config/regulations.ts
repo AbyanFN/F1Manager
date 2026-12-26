@@ -13,6 +13,7 @@ export interface RegulationRuleset {
   race: {
     targetDistanceKm: number;
     monacoDistanceKm: number;
+    sprintDistanceKm: number;
     maxActiveSec: number;
     maxTotalSec: number;
     gridRowSpacingM: number;
@@ -106,6 +107,7 @@ export const REGULATIONS_2026_ISSUE_09: RegulationRuleset = {
   race: {
     targetDistanceKm: 305, // Art. B2.5.2
     monacoDistanceKm: 260, // Art. B2.5.2b
+    sprintDistanceKm: 100, // Art. B2.5.2 (FIA Sprint ~100 km)
     maxActiveSec: 7200, // Art. B2.5.3a (2 hours)
     maxTotalSec: 10800, // Art. B2.5.3b (3 hours incl. red flag suspension)
     gridRowSpacingM: 16, // Art. B5.1.2
@@ -222,4 +224,21 @@ export function computeRaceLaps(
 ): number {
   const targetKm = isMonaco ? ruleset.race.monacoDistanceKm : ruleset.race.targetDistanceKm;
   return Math.ceil((targetKm * 1000) / Math.max(1, trackLengthM));
+}
+
+export function computeSprintLaps(
+  trackLengthM: number,
+  ruleset: RegulationRuleset = ACTIVE_REGULATIONS,
+): number {
+  return Math.ceil((ruleset.race.sprintDistanceKm * 1000) / Math.max(1, trackLengthM));
+}
+
+/** Proportional starting fuel load for an FIA Sprint (~100 km, ~35–38 kg incl. safety margin). */
+export function computeSprintFuelKg(
+  trackLengthM: number,
+  sprintLaps: number = computeSprintLaps(trackLengthM, ACTIVE_REGULATIONS),
+): number {
+  const burnPerLap = 1.78 * (Math.max(1000, trackLengthM) / 5412);
+  const target = sprintLaps * burnPerLap + 2.2;
+  return Math.round(Math.min(40, Math.max(34, target)) * 10) / 10;
 }
