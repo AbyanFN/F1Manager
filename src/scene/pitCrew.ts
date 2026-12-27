@@ -7,6 +7,7 @@ import {
   makeRaceSuitTexture,
 } from './characterModels';
 import { disposeObjectTree } from './disposeUtils';
+import { VisibleGroup } from './visibleGroup';
 import type { PitPhase, TyreCompound } from '../types';
 
 const PIT_TYRE_COLORS: Record<TyreCompound, number> = {
@@ -28,6 +29,7 @@ export interface ActivePitStopInfo {
 }
 
 export interface PitCrewSystem {
+  setCameraRange: (position: THREE.Vector3, zoom: number) => void;
   update: (dt: number, activeByTeam: Map<string, ActivePitStopInfo>) => Map<string, number>;
   /** Removes all pit-crew meshes from the scene (used when the active 3D circuit is swapped). */
   dispose: () => void;
@@ -59,6 +61,7 @@ interface CrewMember {
 }
 
 interface TeamCrewRig {
+  group: THREE.Group;
   members: CrewMember[];
   deploy: number;
   workPhase: number;
@@ -240,7 +243,7 @@ export function createPitCrewSystem(parent: THREE.Object3D, track: BahrainTrack)
     track.curve.getTangentAt(boxT, tan).normalize();
     side.crossVectors(tan, up).normalize();
 
-    const teamGroup = new THREE.Group();
+    const teamGroup = new VisibleGroup();
     if (track.pitLaneInfo.samplePitFrame) {
       track.pitLaneInfo.samplePitFrame(boxT, pt, tan);
       side.crossVectors(tan, up).normalize();
@@ -346,12 +349,19 @@ export function createPitCrewSystem(parent: THREE.Object3D, track: BahrainTrack)
       });
     });
 
-    rigs.set(team, { members, deploy: 0, workPhase: 0, curLift: 0, carrierRingMat });
+    rigs.set(team, { group: teamGroup, members, deploy: 0, workPhase: 0, curLift: 0, carrierRingMat });
   }
 
+  const jackLift = new Map<string, number>();
   return {
+    setCameraRange(position, zoom) {
+      for (const rig of rigs.values()) {
+        // Keep working crews visible from the pit wall and long broadcast lenses.
+        const range = (rig.deploy > 0.001 ? 120 : 32) * zoom;
+        rig.group.visible = rig.group.position.distanceToSquared(position) < range * range;
+      }
+    },
     update(dt: number, activeByTeam: Map<string, ActivePitStopInfo>): Map<string, number> {
-      const jackLift = new Map<string, number>();
 
       for (const [team, rig] of rigs) {
         const stop = activeByTeam.get(team);
@@ -387,6 +397,8 @@ export function createPitCrewSystem(parent: THREE.Object3D, track: BahrainTrack)
         }
         rig.curLift = THREE.MathUtils.lerp(rig.curLift, targetLift, 1 - Math.exp(-dt * 15));
         jackLift.set(team, rig.curLift);
+        // Always finish the service and the walk back, even if the camera cuts away.
+        if (!rig.group.visible && !wantDeploy && rig.deploy < 0.0001) continue;
 
         const d = rig.deploy;
         const swapStep = isBox && progress > 0.24 && progress < 0.72 ? 1 : 0;

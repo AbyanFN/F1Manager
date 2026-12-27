@@ -3302,6 +3302,13 @@ body {
   display: none;
 }
 
+@media (orientation: landscape) and (max-height: 480px), (max-width: 760px) {
+  /* Short race-control updates appear in the replay caption on compact HUDs. */
+  .race-stage:has(.replay-pip:not(.hidden)) .incident-toast.info {
+    display: none;
+  }
+}
+
 .rp-head {
   display: flex;
   align-items: center;

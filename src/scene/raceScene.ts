@@ -62,6 +62,7 @@ import {
   type TeamGarageSpec,
 } from './trackShared';
 import { assignPitBoxes } from './garageOrder';
+import { prepareMobileTrack } from './mobileTrack';
 import type { RaceTimeOfDay } from '../config/calendar2026';
 import { createF1Car2026, type F1Car2026Rig } from './f1Car2026';
 import { createPitCrewSystem, type ActivePitStopInfo } from './pitCrew';
@@ -230,9 +231,9 @@ const QUALITY_DPR: Record<QualityPreset, number> = {
 // Limit fill rate on tablets as well as phones. The floor is relative to the
 // device's actual target, so a slow frame can never increase the buffer size.
 const MOBILE_QUALITY = {
-  ECO:  { dpr: 1,   floor: 0.85, pixels: 900_000 },
-  MED:  { dpr: 1.8, floor: 1.25, pixels: 1_600_000 },
-  HIGH: { dpr: 2.5, floor: 1.6,  pixels: 2_800_000 },
+  ECO:  { dpr: 1,    floor: 0.7, pixels: 500_000 },
+  MED:  { dpr: 1.45, floor: 1.0, pixels: 900_000 },
+  HIGH: { dpr: 2.25, floor: 1.2, pixels: 1_800_000 },
 };
 
 function savedQuality(): QualityPreset {
@@ -336,7 +337,8 @@ interface CurveLUT {
   tz: Float32Array;
 }
 
-function buildCurveLUT(curve: THREE.CatmullRomCurve3): CurveLUT {
+function buildCurveLUT(track: BahrainTrack): CurveLUT {
+  const { curve, length } = track;
   const px = new Float32Array(CURVE_LUT_SAMPLES);
   const py = new Float32Array(CURVE_LUT_SAMPLES);
   const pz = new Float32Array(CURVE_LUT_SAMPLES);
@@ -355,6 +357,24 @@ function buildCurveLUT(curve: THREE.CatmullRomCurve3): CurveLUT {
     tx[i] = t.x;
     ty[i] = t.y;
     tz[i] = t.z;
+  }
+  // Survey points can oscillate by fractions of a degree on a straight.
+  // Use a centred chord there, with no look-ahead bias or change to the
+  // car's path. Preserve the original tangent through turn-in and corners.
+  const span = Math.max(1, Math.round(28 * CURVE_LUT_SAMPLES / length));
+  for (let i = 0; i < CURVE_LUT_SAMPLES; i++) {
+    const a = (i - span) & CURVE_LUT_MASK;
+    const b = (i + span) & CURVE_LUT_MASK;
+    const bend = Math.max(
+      Math.abs(track.getCurvatureAt(a / CURVE_LUT_SAMPLES)),
+      Math.abs(track.getCurvatureAt(i / CURVE_LUT_SAMPLES)),
+      Math.abs(track.getCurvatureAt(b / CURVE_LUT_SAMPLES)),
+    );
+    if (bend >= 0.05) continue;
+    const blend = 1 - smoothstep01((bend - 0.01) / 0.04);
+    t.set(px[b] - px[a], 0, pz[b] - pz[a]).normalize().multiplyScalar(Math.hypot(tx[i], tz[i]));
+    tx[i] += (t.x - tx[i]) * blend;
+    tz[i] += (t.z - tz[i]) * blend;
   }
   return { px, py, pz, tx, ty, tz };
 }
@@ -473,7 +493,7 @@ export function createRaceScene(
 
   const renderer = new THREE.WebGLRenderer({
     canvas,
-    antialias: true,
+    antialias: !isMobileCoarse,
     powerPreference: 'low-power',
     alpha: false,
   });
@@ -507,9 +527,10 @@ export function createRaceScene(
   let requestedCircuitId: CircuitId = 'bahrain';
   let circuitLoadSeq = 0;
   let track: BahrainTrack = createCircuitTrack('bahrain');
-  let curveLut: CurveLUT = buildCurveLUT(track.curve);
+  let curveLut: CurveLUT = buildCurveLUT(track);
   let garageOrder = initialGarageOrder;
   assignPitBoxes(track, garageOrder, extraGarageTeam);
+  if (isMobileCoarse) prepareMobileTrack(track.group);
   scene.add(track.group);
   let pitCrew = createPitCrewSystem(scene, track);
   let victoryCeremony: PodiumCeremonySystem | null = null;
@@ -829,7 +850,7 @@ export function createRaceScene(
   let currentFlag: RaceFlag = 'GREEN';
 
   for (let i = 0; i < carCount; i++) {
-    const rig = createF1Car2026();
+    const rig = createF1Car2026(isMobileCoarse);
     rig.setLivery(initialCars[i].livery);
     rig.setTyreCompound(initialCars[i].tyre);
     scene.add(rig.root);
@@ -1096,7 +1117,7 @@ export function createRaceScene(
   // 07-minimap: the 2D backing store follows the CSS content box × DPR so the map stays crisp
   // in both compact and expanded states; drawing happens in CSS pixels via setTransform.
   const mmCtx = minimapCanvas?.getContext('2d') ?? null;
-  const mmClampDpr = () => Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+  const mmClampDpr = () => Math.max(1, Math.min(isMobileCoarse ? 2 : 3, window.devicePixelRatio || 1));
   // Tracked by an observer: asking the element itself forces a page layout on every frame.
   let mmOnScreen = true;
   if (minimapCanvas && typeof IntersectionObserver !== 'undefined') {
@@ -2442,8 +2463,8 @@ export function createRaceScene(
         if (fps < 28) {
           lowFpsStreak++;
           highFpsStreak = 0;
-          if (lowFpsStreak >= 4 && activeDpr > minDpr) {
-            activeDpr = Math.max(minDpr, activeDpr - 0.15);
+          if ((fps < 20 || lowFpsStreak >= 2) && activeDpr > minDpr) {
+            activeDpr = Math.max(minDpr, activeDpr * (fps < 20 ? 0.76 : 0.88));
             resize();
             lowFpsStreak = 0;
           }
@@ -2463,9 +2484,25 @@ export function createRaceScene(
     }
   };
 
+  // Apply detail per view so a replay cut can bring a distant car into focus.
+  const drawScene = (view: THREE.PerspectiveCamera, focus: number) => {
+    if (isMobileCoarse) {
+      const zoom = 0.445 / Math.tan(THREE.MathUtils.degToRad(view.fov * 0.5));
+      const range = (currentQuality === 'HIGH' ? 52 : currentQuality === 'MED' ? 34 : 24) * zoom;
+      for (let i = 0; i < carCount; i++) {
+        const car = cars[i];
+        car.setDistant(i !== focus && car.root.position.distanceToSquared(view.position) > range * range);
+      }
+      pitCrew.setCameraRange(view.position, zoom);
+    }
+    renderer.render(scene, view);
+  };
+
   const animate = (now: number) => {
     rafId = requestAnimationFrame(animate);
-    const dt = Math.min((now - prevTime) / 1000, 0.05);
+    // A 15 fps phone still advances at real time. Bound catch-up after a
+    // long stall and keep the original work budget during fast-forward.
+    const dt = THREE.MathUtils.clamp((now - prevTime) / 1000, 0, speedMultiplier <= 4 ? 0.1 : 0.05);
     prevTime = now;
     if (portrait.matches || document.hidden) {
       if (replayActive) stopIncidentReplay();
@@ -2521,7 +2558,7 @@ export function createRaceScene(
           camera.updateProjectionMatrix();
         }
         sky.position.copy(camera.position);
-        if (!renderPaused) renderer.render(scene, camera);
+        if (!renderPaused) drawScene(camera, -1);
       }
       if (res.finished) {
         for (let i = 0; i < carCount; i++) {
@@ -2545,6 +2582,8 @@ export function createRaceScene(
         simulate(h);
       }
     }
+
+    if (renderPaused && (simDt === 0 || currentFlag === 'PRE_START' || currentFlag === 'RED')) return;
 
     // Update Pit Stop Crew animations (BOX > closest ENTRY > EXIT) & keep crew ready for Double-Stacks
     activeStops.clear();
@@ -2662,7 +2701,7 @@ export function createRaceScene(
         }
       }
       // Smoothed visual lateral velocity (m/s) → gentle organic slip angle instead of twitchy yaw kicks
-      const visLaneRate = (carVisLane[i] - carVisLanePrev[i]) / Math.max(dt, 1e-4);
+      const visLaneRate = simDt > 0 ? (carVisLane[i] - carVisLanePrev[i]) / simDt : 0;
       carVisLanePrev[i] = carVisLane[i];
       carVisLaneVel[i] += (visLaneRate - carVisLaneVel[i]) * (1 - Math.exp(-dt * 12));
       const visT = carVisT[i];
@@ -3351,9 +3390,9 @@ export function createRaceScene(
     }
 
     sky.position.copy(camera.position);
-    updateFrameRate(now);
     if (!renderPaused) {
-      renderer.render(scene, camera);
+      updateFrameRate(now);
+      drawScene(camera, camCarIdx);
 
       // Picture-in-Picture 3D Instant Crash Replay rendered directly behind #rp-viewport (after 2.2s broadcast delay)
       if (replayActive && replayDelayTimer > 0) {
@@ -3413,7 +3452,7 @@ export function createRaceScene(
             renderer.setViewport(vx, vy, vw, vh);
             renderer.setScissor(vx, vy, vw, vh);
             renderer.clearDepth();
-            renderer.render(scene, replayCamera);
+            drawScene(replayCamera, replayFocusCar);
             renderer.setScissorTest(false);
             renderer.setViewport(0, 0, cRect.width, cRect.height);
             sky.position.copy(camera.position);
@@ -3457,8 +3496,9 @@ export function createRaceScene(
     scene.remove(track.group);
     disposeObjectTree(track.group);
     track = nextTrack;
-    curveLut = buildCurveLUT(track.curve);
+    curveLut = buildCurveLUT(track);
     assignPitBoxes(track, garageOrder, extraGarageTeam);
+    if (isMobileCoarse) prepareMobileTrack(track.group);
     scene.add(track.group);
     pitCrew = createPitCrewSystem(scene, track);
     ({ entryT, wallStartT, wallEndT, exitT, fastLaneOffset, boxLaneOffset, teamBoxes } = track.pitLaneInfo);
@@ -3627,6 +3667,11 @@ export function createRaceScene(
       speedMultiplier = mult;
     },
     setRenderPaused(paused: boolean) {
+      if (renderPaused && !paused) {
+        fpsFrames = 0;
+        fpsTime = performance.now();
+        lowFpsStreak = highFpsStreak = 0;
+      }
       renderPaused = paused;
       if (paused) stopIncidentReplay();
     },

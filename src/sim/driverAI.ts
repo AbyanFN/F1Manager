@@ -595,9 +595,13 @@ export function createRaceAI(
       const cornerW = adaptive.cornerW;
       const inBraking = adaptive.inBraking;
       const inExit = adaptive.inExit;
+      // Speed alone treats the straight after a hairpin as another corner.
+      // Use actual road shape for steering variations, preserving braking and safety margins.
+      const bend = Math.max(Math.abs(track.getCurvatureAt(f.t)), Math.abs(track.getCurvatureAt(f.t + d20)));
+      const lineWeight = cornerW * smooth01((bend - 0.015) / 0.065);
 
       const smoothOffset =
-        (b.sectorOffset[sect] * (1 - sectBlend) + b.sectorOffset[nextSect] * sectBlend) * cornerW;
+        (b.sectorOffset[sect] * (1 - sectBlend) + b.sectorOffset[nextSect] * sectBlend) * lineWeight;
       const smoothOpt =
         (b.hiddenOptimal[sect] * (1 - sectBlend) + b.hiddenOptimal[nextSect] * sectBlend) * cornerW;
 
@@ -634,7 +638,7 @@ export function createRaceAI(
       }
 
       // Subtle organic corner micro-variation (zero robotic straight-line weaving)
-      target += Math.sin(b.clock * 0.65 + b.wobblePhase) * (1 - p.consistency) * 0.08 * cornerW;
+      target += Math.sin(b.clock * 0.65 + b.wobblePhase) * (1 - p.consistency) * 0.08 * lineWeight;
 
       // ---- 2. Multi-Car Spatial Awareness, Pack Density & Wrecked Hazard Detection
       let aheadIdx = -1;
@@ -869,8 +873,6 @@ export function createRaceAI(
             // Phase 1: Tuck smoothly into slipstream tow on straightaways
             b.mode = 'FOLLOW';
             b.attackPlan = 'SLIPSTREAM';
-            const towBlend = clamp((54 - aheadDist) / 26, 0.25, 1) * policy.towAlignGain;
-            target = lerp(target, clamp(a.lane, -maxTrackLane + 0.5, maxTrackLane - 0.5), towBlend);
             lateralRate = Math.max(lateralRate, 3.3);
           } else if (
             b.followTimer <= 0 &&
@@ -983,14 +985,18 @@ export function createRaceAI(
             b.mode = 'FOLLOW';
             b.attackPlan = 'NONE';
           }
-          // Sit still in the wake until the pull-out is on (no peeking left and right down the straight)
-          if (b.mode === 'FOLLOW' && b.attackPlan === 'NONE' && cornerW < 0.22 && !inBraking && b.pullOutTimer <= 0) {
-            target = lerp(target, clamp(a.lane, -maxTrackLane + 0.5, maxTrackLane - 0.5), policy.towAlignGain);
+          // A single continuous tow target on both sides of the closing-speed
+          // threshold. Ignore small movements by the leader within the wake.
+          if (b.mode === 'FOLLOW' && cornerW < 0.22 && !inBraking && b.pullOutTimer <= 0 && hazardDist === Infinity) {
+            const towBlend = smooth01((54 - aheadDist) / 26) * policy.towAlignGain;
+            const wake = clamp(a.lane, -maxTrackLane + 0.5, maxTrackLane - 0.5);
+            const aligned = clamp(f.lane, wake - 0.45, wake + 0.45);
+            target = lerp(target, aligned, towBlend);
           }
         }
 
         // Clean-air hunting while following in medium/fast corners (reduces dirty air loss & tyre heat!)
-        if (b.mode === 'FOLLOW' && !inBraking && cornerW > 0.26 && cornerW < 0.74 && aheadDist < 30 && aheadDist > 8) {
+        if (b.mode === 'FOLLOW' && !inBraking && lineWeight > 0.26 && cornerW < 0.74 && aheadDist < 30 && aheadDist > 8) {
           if (Math.abs(a.lane) > 2.2) b.cleanAirSign = a.lane > 0 ? -1 : 1; // sticky side: no flip-flop near the middle
           const offsetDir = b.cleanAirSign;
           const cleanShift = offsetDir * policy.dirtyAirCleanLineOffset * clamp(1 - aheadDist / 30, 0.2, 1);

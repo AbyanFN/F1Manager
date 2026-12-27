@@ -5138,8 +5138,12 @@ function expireRosterContracts(state: CareerStateV2) {
     subject: 'Kontrak berakhir · ' + outgoing.size, body: [...outgoing].map(id => id.replace(/_/g, ' ')).join(' · ') });
 }
 
-export function advanceCareerRound(state: CareerStateV2, champions?: { wdc: string; wcc: string | (() => string) },
-  displayName: (d: typeof DRIVERS_DATABASE[number]) => string = d => d.fullName): void {
+export function advanceCareerRound(
+  state: CareerStateV2,
+  champions?: { wdc: string; wcc: string | (() => string) },
+  displayName: (d: typeof DRIVERS_DATABASE[number]) => string = d => d.fullName,
+  regenRandom: () => number = Math.random,
+): void {
   simulateFeederRound(state);
   syncRosterContracts(state);
   for (const id of state.servingRaceBans) {
@@ -5209,7 +5213,7 @@ export function advanceCareerRound(state: CareerStateV2, champions?: { wdc: stri
     applyTrcSeasonRollover(state);
     // TASK-05: transisi program PU, kontrak sewa, pendapatan tim Customer, reset jam dyno.
     applyPowertrainSeasonRollover(state);
-    applyRegenRollover(state);
+    applyRegenRollover(state, regenRandom);
     expireRosterContracts(state);
     syncRosterContracts(state);
     expireSponsorDeals(state);

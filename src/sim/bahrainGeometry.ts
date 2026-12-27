@@ -231,9 +231,10 @@ export function buildBahrainTrackProfile(): BahrainTrackProfile {
   // Sign convention: lane < 0 = LEFT edge, lane > 0 = RIGHT edge; c < 0 = RIGHT turn, c > 0 = LEFT turn.
   const maxLineLane = BAHRAIN_HALF_WIDTH + 0.28; // 6.78m (0.67m inside FIA 7.45m 4-wheels-off limit)
   const bahrainWaypoints: [number, number][] = [
-    [0.0100, -1.40],
-    [0.0600, -0.50],
-    [0.1120, -3.00],
+    // Hold the outside line from the final corner to T1 across the lap seam.
+    [0.0100, -4.65],
+    [0.0600, -4.70],
+    [0.1120, -5.00],
     [0.1290, -6.15],
     [0.1444, 6.78],
     [0.1560, -3.50],
@@ -260,7 +261,7 @@ export function buildBahrainTrackProfile(): BahrainTrackProfile {
     [0.5080, -3.80],
     [0.5167, -6.78],
     [0.5320, 6.30],
-    [0.5700, 2.40],
+    [0.5700, 5.35],
     [0.6280, 6.05],
     [0.6400, 6.15],
     [0.6500, -6.78],
@@ -272,12 +273,12 @@ export function buildBahrainTrackProfile(): BahrainTrackProfile {
     [0.7570, -5.60],
     [0.7750, 6.78],
     [0.7960, -6.20],
-    [0.8400, -1.80],
+    [0.8400, -5.35],
     [0.9050, -6.15],
     [0.9222, 6.78],
     [0.9380, 3.20],
     [0.9580, -5.40],
-    [0.9850, -2.60],
+    [0.9850, -4.60],
   ];
 
   // Periodic Catmull-Rom interpolation across Bahrain waypoints -> C1 smooth 360-bin racing line

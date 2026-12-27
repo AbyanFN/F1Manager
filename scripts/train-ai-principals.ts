@@ -169,6 +169,8 @@ function simulateFiveSeasons(policy: AiPrincipalPolicyGenome, seed: number, play
   const t0 = performance.now();
   resetDriversDb();
   const rng = makeRng(seed * 7919 + playerTeam.charCodeAt(0) * 31);
+  // Keep retirements and recruits reproducible without shifting the race RNG stream.
+  const regenRandom = makeRng(seed);
 
   setAiPrincipalPolicyOverride(policy);
   try {
@@ -450,7 +452,7 @@ function simulateFiveSeasons(policy: AiPrincipalPolicyGenome, seed: number, play
           preSwap.set(t, e.midSeasonSwap?.season ?? 0);
         }
 
-        advanceCareerRound(state, { wdc: 'TBD', wcc: playerTeam });
+        advanceCareerRound(state, { wdc: 'TBD', wcc: playerTeam }, undefined, regenRandom);
 
         for (const t of aiTeamList) {
           const e = state.aiTeamPrincipals.teams[t];

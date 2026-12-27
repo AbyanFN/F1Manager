@@ -5341,14 +5341,18 @@ function renderIncidentReplayPip() {
   const pitOpen = cornerCards.matches
     ? quickTabs.some((tab, i) => tab === 'pit' && !document.getElementById(`drv-quick-${i}`)?.classList.contains('hidden'))
     : activeDrvTabs.includes('pit');
-  if (!st.active || flagBannerEl.dataset.deferMessages === 'true' || pitOpen) {
+  // On small screens the incident message and replay share the centre of the HUD.
+  const toastInReplayArea = st.active && (shortFlagLayout.matches || window.innerWidth <= 760)
+    && !incidentToastEl.classList.contains('hidden');
+  const showInfoInCaption = toastInReplayArea && incidentToastEl.classList.contains('info');
+  if (!st.active || flagBannerEl.dataset.deferMessages === 'true' || pitOpen || (toastInReplayArea && !showInfoInCaption)) {
     if (st.active && st.progress > 0) sceneCtrl.stopIncidentReplay();
     pipEl.classList.add('hidden');
     return;
   }
   pipEl.classList.remove('hidden');
   document.getElementById('rp-title')!.textContent = `${st.title} · ${st.timecode}`;
-  document.getElementById('rp-caption')!.textContent = st.caption;
+  document.getElementById('rp-caption')!.textContent = showInfoInCaption ? incidentToastEl.textContent : st.caption;
   (document.getElementById('rp-prog-bar') as HTMLElement).style.width = `${Math.round(st.progress * 100)}%`;
 }
 

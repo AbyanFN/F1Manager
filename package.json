@@ -1,11 +1,13 @@
 {
   "name": "f1-manager-mobile-3d",
   "private": true,
-  "version": "0.4.2",
+  "version": "0.4.3",
   "type": "module",
   "scripts": {
     "dev": "vite --host",
     "build": "tsc && vite build",
+    "check:management": "esbuild scripts/check-offtrack-phase1.ts scripts/check-sponsorship.ts scripts/check-car-dev.ts scripts/check-car-spares.ts --bundle --platform=node --format=cjs --out-extension:.js=.cjs --outdir=node_modules/.cache/management && node node_modules/.cache/management/check-offtrack-phase1.cjs && node node_modules/.cache/management/check-sponsorship.cjs && node node_modules/.cache/management/check-car-dev.cjs && node node_modules/.cache/management/check-car-spares.cjs",
+    "check:mobile-race": "esbuild scripts/check-mobile-race.ts --bundle --platform=node --format=cjs --outfile=node_modules/.cache/check-mobile-race.cjs && node node_modules/.cache/check-mobile-race.cjs",
     "check:career": "esbuild scratch/check-all-features-sim.ts scratch/check-task22.ts scratch/check-v3-all.ts --bundle --platform=node --format=cjs --out-extension:.js=.cjs --outdir=node_modules/.cache/career --sourcemap=inline && node --enable-source-maps node_modules/.cache/career/check-all-features-sim.cjs && node --enable-source-maps node_modules/.cache/career/check-task22.cjs && node --enable-source-maps node_modules/.cache/career/check-v3-all.cjs",
     "preview": "vite preview --host",
     "train:ai": "esbuild scripts/train-ai.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/train-ai.mjs && node node_modules/.cache/train-ai.mjs",

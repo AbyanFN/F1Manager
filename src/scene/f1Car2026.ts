@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { VisibleGroup } from './visibleGroup';
 import {
   createHelmetSpoilerGeometry,
   createIridiumVisorMaterial,
@@ -22,6 +23,7 @@ const TYRE_COLORS: Record<TyreCompound, number> = {
 
 export interface F1Car2026Rig {
   root: THREE.Group;
+  setDistant: (distant: boolean) => void;
   setTyreCompound: (compound: TyreCompound) => void;
   setAeroOpen: (frontOpen: number, rearOpen?: number) => void;
   setVisualDamage: (damage?: CarDamageState) => void;
@@ -303,6 +305,18 @@ function buildSharedCarAssets() {
     addWishboneGeo(innerX, 0.2, wz - 0.1, hubX, wy - 0.07, wz);
   }
   const wishbonesGeo = mergePlaced(wbParts);
+  // Far cars share these parts across the grid. Keep the real silhouette and
+  // livery, but bake the wheel assemblies and wings into a few rigid meshes.
+  const frontMainGeo = makeTaperedBox(1.58, 0.038, 1.7, 0.038, 0.32);
+  const distantDark = mergePlaced([
+    placeGeo(floorGeo, 0, 0.12, -0.05),
+    placeGeo(diffuserGeo, 0, 0.16, -1.72, -0.22),
+    placeGeo(rwCarbonGeo, 0, 0.72, -1.86),
+    ...wbWheelPositions.map(([x, y, z]) => placeGeo(wheelGeo, x, y, z)),
+  ]);
+  const distantPrimary = mergePlaced([placeGeo(chassisPrimaryGeo), placeGeo(rwEndplatesGeo, 0, 0.72, -1.86)]);
+  const distantSecondary = mergePlaced([placeGeo(chassisSecondaryGeo), placeGeo(rearMainGeo, 0, 0.92, -1.92)]);
+  const distantFront = mergePlaced([placeGeo(fwEndplatesGeo), placeGeo(frontMainGeo, 0, -0.04, 0.07)]);
 
   for (const tmp of [
     floorGeo, floorEdgeGeo, diffuserGeo, monocoqueGeo, noseGeo, noseStripeGeo,
@@ -316,6 +330,7 @@ function buildSharedCarAssets() {
   }
 
   return {
+    distantDark, distantPrimary, distantSecondary, distantFront,
     shadowGeo,
     shadowMat: new THREE.MeshBasicMaterial({
       map: makeShadowTexture(),
@@ -344,7 +359,7 @@ function buildSharedCarAssets() {
     steeringWheelGeo: new THREE.BoxGeometry(0.22, 0.11, 0.03),
     wheelDisplayGeo: new THREE.BoxGeometry(0.085, 0.042, 0.035),
     gloveGeo: new THREE.SphereGeometry(0.044, 8, 6),
-    frontMainGeo: makeTaperedBox(1.58, 0.038, 1.7, 0.038, 0.32),
+    frontMainGeo,
     frontFlapGeo: makeTaperedBox(1.56, 0.032, 1.62, 0.032, 0.19),
     fwEndplatesGeo,
     fwDiveplanesGeo,
@@ -375,10 +390,10 @@ function getShared() {
  * Sleek lightweight 2026-regulation F1 car with glossy livery zones, glowing brakes,
  * ground contact shadow, editable sponsor decals, and viral parody-style Chibi F1 Driver!
  */
-export function createF1Car2026(): F1Car2026Rig {
+export function createF1Car2026(mobile = false): F1Car2026Rig {
   const S = getShared();
   const carSlot = nextCarHelmetSlot++;
-  const root = new THREE.Group();
+  const root = new VisibleGroup();
 
   // Lightweight ground contact shadow quad (huge visual grounding with zero real shadow-map cost!)
   const contactShadow = new THREE.Mesh(S.shadowGeo, S.shadowMat);
@@ -602,8 +617,31 @@ export function createF1Car2026(): F1Car2026Rig {
   let lastSponsorKey = '';
   let lastLedHex = -1;
 
+  const pose = mobile ? new VisibleGroup() : root;
+  const distant = mobile ? new VisibleGroup() : null;
+  let distantWing: THREE.Mesh | undefined;
+  if (distant) {
+    distant.visible = false;
+    distantWing = new THREE.Mesh(S.distantFront, primaryMat);
+    distantWing.position.copy(frontWingGroup.position);
+    distant.add(
+      new THREE.Mesh(S.distantDark, S.tyreMat),
+      new THREE.Mesh(S.distantPrimary, primaryMat),
+      new THREE.Mesh(S.distantSecondary, secondaryMat),
+      new THREE.Mesh(S.chassisAccentGeo, accentMat),
+      distantWing,
+      ersLed.clone(),
+    );
+    pose.add(root, distant, contactShadow);
+  }
+
   return {
-    root,
+    root: pose,
+    setDistant(far) {
+      if (!distant) return;
+      distant.visible = far;
+      root.visible = !far;
+    },
     setTyreCompound(compound: TyreCompound) {
       if (compound === lastCompound) return;
       lastCompound = compound;
@@ -624,6 +662,7 @@ export function createF1Car2026(): F1Car2026Rig {
       const fwState = fw < 45 ? 0 : fw < 75 ? 1 : 2;
       if (fwState !== lastFwState) {
         lastFwState = fwState;
+        if (distantWing) distantWing.visible = fwState !== 0;
         if (fwState === 0) {
           frontWingGroup.visible = false;
         } else if (fwState === 1) {
