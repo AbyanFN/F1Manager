@@ -7,16 +7,26 @@ export function prepareMobileTrack(root: THREE.Group) {
   root.updateMatrixWorld(true);
   const local = root.matrixWorld.clone().invert();
   const batches = new Map<string, THREE.Mesh[]>();
-  const foliage: THREE.InstancedMesh[] = [];
+  const scenery: THREE.InstancedMesh[] = [];
   root.traverseVisible(obj => {
     if (!(obj instanceof THREE.Mesh) || Array.isArray(obj.material) || obj.material.transparent) return;
+    // The garage row has finished moving into championship order. Its
+    // instance bounds can now be used even when the camera leaves the pits.
+    if (!obj.frustumCulled && obj.name.includes('_garage_')) {
+      if (obj instanceof THREE.InstancedMesh) obj.computeBoundingSphere();
+      obj.frustumCulled = true;
+    }
     if (obj instanceof THREE.InstancedMesh) {
-      if (obj.count >= 200 && obj.geometry instanceof THREE.SphereGeometry) foliage.push(obj);
+      if (obj.count >= 200 && obj.frustumCulled && !obj.children.length) scenery.push(obj);
       return;
     }
     // Batch small, opaque scenery by material and neighbourhood. Leave track
     // surfaces, custom geometry, decals and depth-ordered objects alone.
     const geo = obj.geometry;
+    // The grass/terrain plane covers most of the TV shot. Let the road,
+    // garages and stands write depth first to avoid shading them twice.
+    if (geo instanceof THREE.PlaneGeometry && geo.parameters.width >= 1000 &&
+        geo.parameters.height >= 1000 && obj.renderOrder === 0) obj.renderOrder = 900;
     if (!(geo instanceof THREE.BoxGeometry || geo instanceof THREE.PlaneGeometry) ||
         obj.renderOrder || obj.children.length || obj.matrixWorld.determinant() <= 0) return;
     const m = obj.matrixWorld.elements;
@@ -36,24 +46,27 @@ export function prepareMobileTrack(root: THREE.Group) {
     for (const mesh of batch) mesh.removeFromParent();
   }
 
-  // A single bounding sphere for every tree on a 5 km circuit defeats
-  // frustum culling. Keep the original transforms and per-tree colours.
+  // Split large sets of trees, barriers and spectators into neighbourhoods
+  // so off-camera sections don't send the whole circuit to the GPU.
   const colour = new THREE.Color();
-  for (const source of foliage) {
+  for (const source of scenery) {
     const cells = new Map<string, number[]>();
+    const size = source.geometry instanceof THREE.SphereGeometry ? 320 : 480;
     for (let i = 0; i < source.count; i++) {
       source.getMatrixAt(i, matrix);
       const m = matrix.elements;
-      const key = Math.floor(m[12] / 320) + '/' + Math.floor(m[14] / 320);
+      const key = Math.floor(m[12] / size) + '/' + Math.floor(m[14] / size);
       const cell = cells.get(key);
       if (cell) cell.push(i);
       else cells.set(key, [i]);
     }
     if (cells.size < 2) continue;
-    const group = new THREE.Group();
-    group.applyMatrix4(source.matrix);
+    // Retain the transform the track animates (e.g. the cheering crowd).
+    // Disable only the original draw, leaving its children on the camera layer.
+    source.layers.disableAll();
     for (const cell of cells.values()) {
       const chunk = new THREE.InstancedMesh(source.geometry, source.material, cell.length);
+      chunk.renderOrder = source.renderOrder;
       cell.forEach((id, i) => {
         source.getMatrixAt(id, matrix);
         chunk.setMatrixAt(i, matrix);
@@ -62,10 +75,11 @@ export function prepareMobileTrack(root: THREE.Group) {
           chunk.setColorAt(i, colour);
         }
       });
-      group.add(chunk);
+      source.add(chunk);
     }
-    source.parent!.add(group);
-    source.removeFromParent();
-    source.dispose();
   }
+  root.updateMatrixWorld(true);
+  root.traverse(obj => {
+    if (!(obj instanceof THREE.InstancedMesh)) obj.matrixAutoUpdate = false;
+  });
 }

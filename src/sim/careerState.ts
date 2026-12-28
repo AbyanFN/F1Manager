@@ -2669,8 +2669,8 @@ export function getTrcSupplierTeam(state: CareerStateV2): TeamDbEntry | null {
 export function getTrcSuspensionCapRating(state: CareerStateV2): number | null {
   const supplier = getTrcSupplierTeam(state);
   if (!supplier) return null;
-  const supplierCap = clampNum(50 + (supplier.rating - 90), 25, 95);
-  const ownBaseline = clampNum(50 + (getPlayerTeam(state).rating - 90), 25, 95);
+  const supplierCap = clampNum(50 + (supplier.rating - 90), 20, 95);
+  const ownBaseline = clampNum(50 + (getPlayerTeam(state).rating - 90), 20, 95);
   return Math.max(supplierCap, ownBaseline);
 }
 
@@ -3706,7 +3706,7 @@ export function createCareerStateForTeam(
   state.atrState = buildAtrPeriodState(1, '2026-01-01', team.atrRank);
 
   // Mobil nyata: performa blueprint awal diskalakan dari rating tim (90 → perfRating 50).
-  const perfRating = clampNum(50 + (team.rating - 90), 25, 95);
+  const perfRating = clampNum(50 + (team.rating - 90), 20, 95);
   state.partBlueprints = state.partBlueprints.map((bp) => ({ ...bp, perfRating }));
 
   state.rivalTeamRatings = createRivalRatingsForPlayerTeam(team.short);
@@ -3960,7 +3960,7 @@ export function createCareerStateForCustomTeam(
   state.atrState = buildAtrPeriodState(1, '2026-01-01', entry.atrRank);
 
   // Mobil baru: performa awal dari rating preset Tim ke-12.
-  const perfRating = clampNum(50 + (entry.rating - 90), 25, 95);
+  const perfRating = clampNum(50 + (entry.rating - 90), 20, 95);
   state.partBlueprints = state.partBlueprints.map((bp) => ({ ...bp, perfRating }));
 
   state.rivalTeamRatings = createRivalRatingsForPlayerTeam(identity.short);
@@ -4697,7 +4697,7 @@ export function transferPlayerTeam(state: CareerStateV2, teamShort: string): boo
   }
   state.atrState = buildAtrPeriodState(state.atrState.periodIndex, state.atrState.periodStartIso, team.atrRank, state.capSanction);
   // Performa mobil mengikuti rating tim baru (formula sama dengan createCareerStateForTeam).
-  const perfRating = clampNum(50 + (team.rating - 90), 25, 95);
+  const perfRating = clampNum(50 + (team.rating - 90), 20, 95);
   state.partBlueprints = state.partBlueprints.map((bp) => ({ ...bp, perfRating }));
   state.rivalTeamRatings = createRivalRatingsForPlayerTeam(team.short);
   // TASK-22: tim lama pemain kembali ke kendali AI Team Principal, tim baru keluar dari daftar AI.

@@ -31,11 +31,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build web app & sync Capacitor Android
-        run: |
-          npm run build
-          npx cap sync android
-
       - name: Restore persistent signing keystore
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
@@ -50,39 +45,64 @@ jobs:
           echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
           keytool -list -keystore "$KEYSTORE_PATH" -storepass "$ANDROID_KEYSTORE_PASSWORD" | grep -E "Alias name|SHA-256|SHA256" || true
 
-      - name: Build Debug APK
-        working-directory: android
+      - name: Build Dev APK (com.abyanfn.f1manager.dev · debug)
         env:
+          APP_FLAVOR: dev
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
-
-      - name: Prepare APK filename
-        run: |
+          npm run build:dev
+          npx cap sync android
           VERSION=$(node -p "require('./package.json').version")
-          cp android/app/build/outputs/apk/debug/app-debug.apk "F1Manager-v${VERSION}-debug.apk"
-          ls -lh "F1Manager-v${VERSION}-debug.apk"
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDevDebug --no-daemon
+          cd ..
+          cp android/app/build/outputs/apk/dev/debug/app-dev-debug.apk "F1Manager-v${VERSION}-dev.apk"
+          ls -lh "F1Manager-v${VERSION}-dev.apk"
 
-      - name: Upload APK artifact
+      - name: Build Beta APK (com.abyanfn.f1manager · release)
+        env:
+          APP_FLAVOR: beta
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          npm run build:beta
+          if grep -rnE "dev-qa-panel|hq-crash-lab|hq-dev-sessions|hud-menu-dev|__f1AudioDebug|DEV QA|Spectator/Debug|Developer-Locked|hud-style-btn" dist/; then
+            echo "::error::Sisa alat developer terdeteksi di hasil build Beta!"
+            exit 1
+          fi
+          npx cap sync android
+          grep -q '"webContentsDebuggingEnabled": false' android/app/src/main/assets/capacitor.config.json || (echo "::error::webContentsDebuggingEnabled harus false di Beta!" && exit 1)
+          VERSION=$(node -p "require('./package.json').version")
+          cd android
+          ./gradlew assembleBetaRelease --no-daemon
+          cd ..
+          cp android/app/build/outputs/apk/beta/release/app-beta-release.apk "F1Manager-v${VERSION}-beta.apk"
+          ls -lh "F1Manager-v${VERSION}-beta.apk"
+
+      - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: f1-manager-apk
-          path: F1Manager-v*-debug.apk
+          name: f1-manager-apks
+          path: |
+            F1Manager-v*-dev.apk
+            F1Manager-v*-beta.apk
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish APK to GitHub Release
+      - name: Publish APKs to Private Release (for download & Beta relay)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           VERSION=$(node -p "require('./package.json').version")
-          TAG="apk-v${VERSION}"
-          APK="F1Manager-v${VERSION}-debug.apk"
+          TAG="dev-v${VERSION}"
+          DEV_APK="F1Manager-v${VERSION}-dev.apk"
+          BETA_APK="F1Manager-v${VERSION}-beta.apk"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK" --clobber
+            gh release upload "$TAG" "$DEV_APK" "$BETA_APK" --clobber
           else
-            gh release create "$TAG" "$APK" --title "F1 Manager Mobile 3D v${VERSION} (Android APK)" --notes "Build otomatis Capacitor Android Debug APK dari commit ${GITHUB_SHA}." --prerelease
+            gh release create "$TAG" "$DEV_APK" "$BETA_APK" --title "F1 Manager Dev v${VERSION} (Private)" --notes "Build otomatis Dev APK (debug) dan Beta APK (release) dari commit ${GITHUB_SHA}." --prerelease
           fi

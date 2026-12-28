@@ -66,3 +66,35 @@ npm run cap:sync
 ```
 
 `auto-pit` dan `regression` memakai port yang sama, jalankan bergantian. Untuk keseimbangan, bundel `scratch/check-weekend-balance.ts` dan `scratch/check-rd-balance.ts` dengan esbuild. Pertahankan `pace-before.log` sebagai pembanding.
+
+
+## 28 Desember 2026: kartu radio gaya siaran F1
+
+- Berlaku di HUD Baru saja (`.race-stage.hud-v2`, akhir `src/style.css`). HUD Lama tetap memakai banner radio lama.
+- Letak: kanan, tepat di atas card driver. Bergeser ke kiri bila ada peta besar, tombol FP GARAGE, panel driver kanan, atau layar pendek.
+- Engineer putih rata kiri, driver warna tim rata kanan. `radioTeamColor` di `src/main.ts` memakai warna aksen untuk tim berwarna netral (Mercedes, Haas) dan mencerahkan warna gelap.
+- Uji: `node scratch/motion-qa/radio.cjs RACE` dan `FP1` (perlu QA_OUT). Salinan file sebelum perubahan: `scratch/radio-restore-2026-12-28/`.
+- Sisa kecil: di FP pada layar 568x320, pesan race control bisa sedikit tertutup radio yang panjang. Belum diuji di HP fisik dan belum di-commit.
+
+## 28 Desember 2026: tampilan balapan 2D
+
+- Tombol 3D/2D di bar atas. Penggambar peta: `src/scene/raceMap2d.ts`; data mobil diisi `drawMap` di `src/scene/raceScene.ts` (`setMapView`); aturan pindah ada di `syncRaceView`, `onSpeedForRaceView`, `chooseRaceView` di `src/main.ts`.
+- 30x pindah ke 2D hanya jika pilihan pemain 3D, dan kembali ke 3D saat kecepatan turun. Jeda tetap 2D. Menekan 3D di 30x menang sampai kecepatan berubah. Pilihan tersimpan di `f1manager2026.raceView`, nama mobil di `f1manager2026.mapNames`.
+- Di 2D adegan 3D tidak digambar, kecuali replay kecelakaan (lubang transparan di canvas peta). Dengan 2D otomatis (30x) podium dan panel mobil tetap 3D.
+- Tujuan 2D (Leo): HP yang tidak kuat 3D tetap bisa balapan tanpa kehilangan rasa. Di 2D animasi model mobil dan kru pit dilewati (`animateModels`). `checkSlow3d` di `src/main.ts` menawarkan 2D sekali setelah 3D di bawah 25 fps sekitar 10 detik (`f1manager2026.lightViewAsked`).
+- 2D penuh (pilihan 2D pemain): `src/scene/lightLoad.ts` + `setLightMode`/`load3d`/`release3d` di `raceScene.ts`. Tekstur, model mobil, kru pit, podium 3D, dan WebGL tidak dibuat; mesh trek dihitung sebentar untuk datanya lalu dibuang. Replay (`drawReplay`) dan podium (`podium2d.ts`) memakai versi 2D. Pindah ke 3D di tengah balapan memuat model tanpa mengubah simulasi; model dibuang lagi di sesi berikutnya, atau langsung dari alert.
+- Menu kamera di 2D berupa satu baris tipis: Trek, Ikuti, Paddock (`data-map` di `index.html`, `syncCameraUi`). Kamera 3D disembunyikan, jadi pindah ke 3D hanya lewat tombol 3D.
+- Alert "3D terasa berat" dicatat saat tampil, jadi hanya sekali per HP. `src/ui/raceViewPref.ts` menandai pemuatan 3D; kalau halaman mati mendadak saat itu, buka berikutnya langsung 2D.
+- Tes: `node scratch/motion-qa/view2d.cjs light|slow|replay|flow|data`. Tekstur sirkuit baru wajib lewat `canvasTex` supaya ikut dilewati di 2D.
+- Jarak pit lane di peta sengaja diperbesar agar terbaca. Peta diputar otomatis supaya trek memenuhi layar.
+- Uji: `node scratch/motion-qa/view2d.cjs shots | fp | flow | replay | circuits <id,id>` (perlu QA_OUT). Salinan file sebelum perubahan: `scratch/view2d-restore-2026-12-28/`.
+- Belum diuji di HP fisik dan belum di-commit.
+
+## 28 Desember 2026: data hari pertama musim 2026 dan perapian sebelum beta
+
+- Leo menyetujui nomor 2 sampai 4 dari audit. Belum di-commit. Salinan sebelum diubah: `scratch/audit-restore-2026-12-28/`.
+- Rating tim ada di `teamsDatabase.ts`. Batas bawah `perfRating` turun dari 25 ke 20 di `careerState.ts`. Save lama tetap memakai rating mobil dan perkembangan pembalap yang sudah tersimpan.
+- Pembalap baru ditambahkan di akhir daftar supaya sifat pembalap lain tidak bergeser. Jumlah sekarang 113 pembalap dan 53 car engineer.
+- Jeda Setup: `syncSetupClockHold()` di `main.ts`. Kecepatan pilihan pemain tidak diubah. Waktu tetap berjalan bila mobil sedang dipanggil ke garasi.
+- Lulus: tsc, build, tes karier dan manajemen, full-race-audit Bahrain, Melbourne, Shanghai (4/4), dua balapan AUTO, serta tampilan 800x360 dan 568x320.
+- Belum ada: keandalan per tim (Aston Martin), slot cadangan kedua, tim F2/F3 yang benar.

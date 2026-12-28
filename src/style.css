@@ -4917,6 +4917,18 @@ body {
 .setup-card {
   max-width: 500px;
 }
+.setup-card .pr-title { font-size: 14px; letter-spacing: 0; }
+.setup-card #sm-clock { margin-left: 8px; font-size: 12px; font-weight: 700; color: #ffc76b; }
+.setup-card .pr-head-actions button { min-width: 40px; min-height: 36px; font-size: 12px; }
+.setup-card .pr-award-card { flex-direction: row; align-items: center; justify-content: space-between; background: rgba(255, 255, 255, 0.05); border-color: rgba(255, 255, 255, 0.14); }
+.setup-card .pr-award-card span { font-size: 11.5px; font-weight: 700; letter-spacing: 0; color: #cbd5e1; }
+.setup-card .pr-award-card strong { font-size: 14px; }
+.setup-card .sm-feedback { font-size: 12px; }
+.setup-card .sm-row-top { font-size: 12px; }
+.setup-card .sm-row-top i { font-size: 10.5px; font-weight: 700; padding: 2px 6px; }
+.setup-card .sm-row input[type='range'] { height: 26px; margin: 0; }
+.setup-card .rf-actions button { min-height: 40px; font-size: 12px; }
+.setup-card .rf-actions .hidden { display: none; }
 
 @media (orientation: landscape) and (max-height: 430px) {
   .setup-card {
@@ -4937,6 +4949,17 @@ body {
     padding: 4px 6px;
     gap: 2px;
   }
+  .setup-card .pr-head-actions button { white-space: nowrap; }
+  /* Tombol kirim selalu terlihat, walau daftar slider perlu digeser. */
+  .setup-card .rf-actions { position: sticky; bottom: -8px; z-index: 1; padding: 5px 0 8px; margin-bottom: -8px; background: #0f1622; }
+}
+
+@media (orientation: landscape) and (max-height: 430px) and (min-width: 700px) {
+  .setup-card .sm-sliders { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (orientation: landscape) and (max-width: 660px) {
+  .setup-card .sm-circuit { display: none; }
 }
 
 .sm-feedback,
@@ -6598,13 +6621,21 @@ body {
     --hud-gap: 4px;
     --hud-topbar-h: 28px;
     --hud-flag-h: 22px;
-    --hud-timed-h: 26px;
+    --hud-timed-h: 30px;
     --hud-card-h: 120px;
     --hud-below-bar: calc(var(--hud-safe-t) + var(--hud-edge) + var(--hud-topbar-h) + var(--hud-gap));
     --hud-row-top: var(--hud-below-bar);
     /* 07-minimap: expanded map drops below the flag row (and timed strip when present) so
        the top-bar band (GRIP chip/detail), flag row and timed strip are never covered. */
     --mm-exp-shift: calc(var(--hud-flag-h) + var(--hud-gap));
+    --mm-exp-h: clamp(
+      64px,
+      calc(
+        100vh - var(--hud-below-bar) - var(--mm-exp-shift) - var(--hud-safe-b) - var(--hud-edge) - var(--hud-card-h) -
+          var(--hud-gap) - 28px - var(--hud-gap)
+      ),
+      168px
+    );
   }
 
   /* Timed sessions (FP/Q) add a second top-centre strip below the flag banner;
@@ -6756,14 +6787,6 @@ body {
      starts below the flag/timed rows (margin-top = --mm-exp-shift) and its height stops above
      the bottom-centre controls/corner cards, so the top-bar band and flag row stay clear. */
   .race-stage #minimap-canvas.expanded {
-    --mm-exp-h: clamp(
-      64px,
-      calc(
-        100vh - var(--hud-below-bar) - var(--mm-exp-shift) - var(--hud-safe-b) - var(--hud-edge) - var(--hud-card-h) -
-          var(--hud-gap) - 28px - var(--hud-gap)
-      ),
-      168px
-    );
     width: calc(var(--mm-exp-h) * 1.5);
     height: var(--mm-exp-h);
     margin-top: var(--mm-exp-shift);
@@ -6847,14 +6870,14 @@ body {
   }
 
   .race-stage .timed-session-bar .tsb-clock {
-    font-size: 9.5px;
+    font-size: 11.5px;
     padding-right: 1px;
   }
 
   .race-stage .timed-session-bar .tsb-btn {
-    padding: 2px 5px;
-    font-size: 8px;
-    min-height: 20px;
+    padding: 2px 8px;
+    font-size: 10.5px;
+    min-height: 26px;
   }
 
   .race-stage .timed-session-bar .tsb-car-btn {
@@ -6864,11 +6887,11 @@ body {
 
   .race-stage .timed-session-bar .tsb-car-btn .tsb-st,
   .race-stage .timed-session-bar .tsb-car-btn .tsb-act {
-    font-size: 7px;
+    font-size: 9px;
   }
 
   .race-stage .timed-session-bar .tsb-car-btn .tsb-act {
-    padding: 1px 5px;
+    padding: 4px 9px;
   }
 
   /* Compact short phones (e.g. 568×320): keep every control visible with 0 clipping. */
@@ -6879,27 +6902,27 @@ body {
     }
     .race-stage .timed-session-bar .tsb-tag {
       padding: 1px 4px;
-      font-size: 7.5px;
+      font-size: 9px;
     }
     .race-stage .timed-session-bar .tsb-clock {
-      font-size: 8.5px;
+      font-size: 10.5px;
       padding-right: 0;
     }
     .race-stage .timed-session-bar .tsb-btn {
-      font-size: 7.5px;
-      padding: 2px 4px;
+      font-size: 9.5px;
+      padding: 2px 5px;
     }
     .race-stage .timed-session-bar .tsb-car-btn {
       padding: 1px 2px 1px 5px;
       gap: 2px;
     }
     .race-stage .timed-session-bar .tsb-car-btn .tsb-st {
-      font-size: 6.5px;
+      font-size: 8.5px;
       letter-spacing: 0;
     }
     .race-stage .timed-session-bar .tsb-car-btn .tsb-act {
-      padding: 1px 4px;
-      font-size: 6.5px;
+      padding: 4px 7px;
+      font-size: 8.5px;
     }
     .race-stage .timed-session-bar .tsb-lbl,
     .race-stage .timed-session-bar .tsb-sim-full {
@@ -7029,6 +7052,10 @@ body {
     min-height: 25px;
     padding: 2px 4px;
   }
+  .race-stage .hud-leaderboard :is(.lb-pos, .lb-code) { font-size: 11px; }
+  .race-stage .hud-leaderboard .lb-gap { font-size: 9px; letter-spacing: -0.02em; }
+  .race-stage .hud-leaderboard .lb-tyre { font-size: 9px; }
+  .race-stage .hud-leaderboard :is(.lb-pen, .lb-warn, .lb-fl) { font-size: 8.5px; }
 
   /* --- Corner cards: compact footprint so track view stays open --- */
   .race-stage .hud-drivers-bottom {
@@ -7288,6 +7315,9 @@ body {
   .race-stage .dial-spd-val { font-size: 23px; }
   .race-stage .dial-rpm-val { font-size: 13px; }
   .race-stage .dial-gear-val { font-size: 16px; }
+  .race-stage :is(.dial-sub, .dial-gear-lbl, .dial-drs text) { font-size: 7px; }
+  .race-stage .dial-tick { font-size: 6.6px; }
+  .race-stage .dial-arc-lbl { font-size: 6px; letter-spacing: 0; }
 
   .race-stage .tel-timing-col {
     gap: 4px;
@@ -12108,4 +12138,393 @@ button.cs-switch{cursor:pointer;touch-action:manipulation}
     min-height: 30px;
     padding: 0 10px;
   }
+}
+
+/* ============================================================================
+   Broadcast radio card (HUD v2): dark upright card on the right, above the driver card.
+   Driver line, number and rule follow the team colour; the engineer stays white.
+   HUD Lama keeps the older centred banner.
+   ============================================================================ */
+.f1r-emblem { display: none; }
+
+.race-stage.hud-v2 .f1-radio-box {
+  --radio-right: 8px;
+  top: auto;
+  right: var(--radio-right);
+  bottom: auto;
+  left: auto;
+  box-sizing: border-box;
+  width: 230px;
+  min-width: 0;
+  max-width: none;
+  margin: 0;
+  padding: 7px 9px 9px;
+  transform: none;
+  border: 0;
+  border-radius: 0;
+  background: rgba(12, 13, 20, 0.95);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  backdrop-filter: none;
+  animation: radioCardIn 0.2s ease-out;
+  font-size: 12px;
+  text-transform: uppercase;
+}
+@keyframes radioCardIn {
+  from { opacity: 0; transform: translateX(14px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Flatten the old wrappers so name, RADIO, number, wave and emblem share one grid. */
+.race-stage.hud-v2 .f1-radio-box :is(.f1r-id, .f1r-names, .f1r-name-row, .f1r-right) { display: contents; }
+.race-stage.hud-v2 .f1-radio-box :is(.f1r-team-bar, .f1r-team, .f1r-meta-pills, .f1r-brand span, #rt-eng-name) { display: none; }
+.race-stage.hud-v2 .f1r-top {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "name name name" "brand brand brand" "num . emblem";
+  align-items: center;
+  gap: 0 6px;
+}
+.race-stage.hud-v2 .f1r-surname {
+  grid-area: name;
+  overflow: hidden;
+  color: var(--radio-team);
+  font-size: 1.35em;
+  font-style: normal;
+  line-height: 1.1;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.race-stage.hud-v2 .f1r-brand {
+  grid-area: brand;
+  font-size: 1.35em;
+  font-style: normal;
+  letter-spacing: 0.02em;
+  line-height: 1.1;
+  text-align: right;
+}
+.race-stage.hud-v2 .f1r-brand b { color: #fff; }
+.race-stage.hud-v2 .f1r-num {
+  grid-area: num;
+  color: var(--radio-team);
+  font-size: 2em;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+.race-stage.hud-v2 .f1r-emblem {
+  grid-area: emblem;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 22px;
+  padding-bottom: 3px;
+  box-sizing: border-box;
+  background: var(--radio-team);
+  clip-path: polygon(0 0, 100% 0, 100% 62%, 50% 100%, 0 62%);
+  color: #0c0d14;
+  font-size: 9px;
+  font-weight: 900;
+  line-height: 1;
+}
+.race-stage.hud-v2 .f1r-wave {
+  height: 8px;
+  margin: 3px 0 6px;
+  padding: 0;
+  border-top: 0;
+  border-bottom: 2px solid var(--radio-team);
+}
+.race-stage.hud-v2 .f1r-wave i { height: 7px; background: var(--radio-team); }
+.race-stage.hud-v2 .f1r-wave.eng-speaking i { background: #fff; }
+.race-stage.hud-v2 .f1r-subs { gap: 5px; }
+.race-stage.hud-v2 :is(.f1r-eng, .f1r-eng em, .f1r-drv) {
+  font-size: 1em;
+  font-weight: 700;
+  line-height: 1.18;
+  overflow-wrap: anywhere;
+}
+.race-stage.hud-v2 .f1r-eng { display: block; text-align: left; }
+.race-stage.hud-v2 .f1r-eng em { color: #fff; }
+.race-stage.hud-v2 .f1r-drv { color: var(--radio-team); text-align: right; }
+.race-stage.hud-v2 .f1r-drv.pending { visibility: hidden; }
+
+/* Taller screens: below the weather card and minimap. */
+@media (min-height: 481px) {
+  .race-stage.hud-v2 .f1-radio-box { top: 206px; }
+  .race-stage.hud-v2:has(#live-fp-garage) .f1-radio-box { --radio-right: 110px; }
+}
+
+@media (orientation: landscape) and (max-height: 480px) {
+  .race-stage.hud-v2 #radio-toast {
+    --radio-edge: calc(var(--hud-safe-r) + var(--hud-edge));
+    --radio-right: var(--radio-edge);
+    top: auto;
+    right: var(--radio-right);
+    left: auto;
+    animation: radioCardIn 0.2s ease-out;
+    bottom: calc(var(--hud-safe-b) + var(--hud-edge) + var(--hud-card-h) + var(--hud-gap));
+    width: 196px;
+    padding: 5px 7px 6px;
+    font-size: 10px;
+  }
+  /* The card steps left of whatever already holds the right edge: minimap, FP garage, open map, open driver panel. */
+  .race-stage.hud-v2:has(.timed-session-bar:not(.hidden)) #radio-toast { --radio-right: calc(var(--radio-edge) + 90px); }
+  .race-stage.hud-v2:has(#live-fp-garage) #radio-toast { --radio-right: calc(var(--radio-edge) + 104px); }
+  .race-stage.hud-v2:has(#minimap-canvas.expanded) #radio-toast { --radio-right: calc(var(--radio-edge) + var(--mm-exp-h) * 1.5 + 4px); }
+  .race-stage.hud-v2:has(#live-fp-garage):has(#minimap-canvas.expanded) #radio-toast { --radio-right: calc(var(--radio-edge) + var(--mm-exp-h) * 1.5 + 108px); }
+  .race-stage.hud-v2:has(#drv-quick-1:not(.hidden)) #radio-toast {
+    --radio-right: calc(var(--radio-edge) + min(300px, 50vw - 54px - max(var(--hud-safe-l), var(--hud-safe-r))) + 6px);
+  }
+}
+@media (orientation: landscape) and (max-height: 359px) {
+  .race-stage.hud-v2:not(:has(.timed-session-bar:not(.hidden))):not(:has(#minimap-canvas.expanded)):not(:has(#drv-quick-1:not(.hidden))) #radio-toast {
+    --radio-right: calc(var(--radio-edge) + 90px);
+  }
+}
+@media (orientation: landscape) and (max-height: 359px) {
+  .race-stage.hud-v2:has(.transport-pill) #radio-toast { width: 210px; padding: 3px 7px 4px; font-size: 9px; }
+  .race-stage.hud-v2 .f1r-wave { height: 5px; margin: 1px 0 3px; }
+  .race-stage.hud-v2 .f1r-wave i { height: 5px; }
+  .race-stage.hud-v2 .f1r-subs { gap: 3px; }
+}
+@media (orientation: landscape) and (max-height: 480px) and (max-width: 700px) {
+  /* Undo the narrow-phone rules of the older banner while a driver panel is open. */
+  .race-stage.hud-v2:has(.drv-quick:not(.hidden)) #radio-toast { right: var(--radio-right); left: auto; width: 196px; min-width: 0; animation: radioCardIn 0.2s ease-out; }
+  .race-stage.hud-v2:is(:has(#minimap-canvas.expanded), :has(#drv-quick-1:not(.hidden))) #radio-toast { width: 158px; font-size: 9px; }
+}
+/* Shorter phones: the number and emblem move beside the name to save a row. */
+@media (orientation: landscape) and (max-height: 384px) {
+  .race-stage.hud-v2 .f1r-top { grid-template-areas: "num emblem name" "num emblem brand"; grid-template-columns: auto auto minmax(0, 1fr); }
+}
+/* ============================================================================
+   Tampilan balapan 2D: peta trek satu layar di atas canvas 3D, di bawah semua HUD.
+   ============================================================================ */
+#view2d-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.22s ease-out, visibility 0.22s;
+}
+.race-stage.view-2d #view2d-canvas { opacity: 1; visibility: visible; }
+/* Peta besar sudah menggantikan peta kecil. */
+.race-stage.view-2d #minimap-canvas { display: none; }
+
+.view-switch {
+  display: flex;
+  flex: 0 0 auto;
+  align-self: stretch;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--hud-bg);
+  pointer-events: auto;
+}
+.view-switch button {
+  min-width: 34px;
+  padding: 4px 7px;
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 10px;
+  font-weight: 900;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.view-switch button[aria-pressed='true'] { background: var(--cyan); color: #051018; }
+
+.view2d-tools {
+  position: absolute;
+  top: 116px;
+  right: 8px;
+  z-index: 9;
+  display: none;
+  flex-direction: column;
+  gap: 5px;
+}
+.race-stage.view-2d .view2d-tools { display: flex; }
+.view2d-tools button {
+  min-width: 52px;
+  min-height: 36px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(13, 17, 26, 0.9);
+  color: var(--text-main);
+  font-size: 10px;
+  font-weight: 800;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.view2d-tools button[aria-pressed='true'] { border-color: var(--cyan); color: var(--cyan); }
+:is(.view-switch, .view2d-tools) button:focus-visible { outline: 2px solid var(--cyan); outline-offset: -2px; }
+
+@media (orientation: landscape) and (max-height: 480px) {
+  .race-stage .view-switch button { min-width: 36px; padding: 0 6px; }
+  .race-stage .view2d-tools {
+    top: var(--hud-row-top);
+    right: calc(var(--hud-safe-r) + var(--hud-edge));
+  }
+  /* Latihan: tombol FP GARAGE memakai sisi kanan, jadi tombol peta berjajar di atasnya. */
+  .race-stage:has(#live-fp-garage) .view2d-tools { flex-direction: row; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #view2d-canvas { transition: none; }
+}
+
+.light-view-offer {
+  position: absolute;
+  top: 42%;
+  left: 50%;
+  z-index: 24;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 6px 8px;
+  width: max-content;
+  max-width: min(420px, calc(100% - 24px));
+  padding: 8px 10px;
+  transform: translate(-50%, -50%);
+  border: 1px solid var(--cyan);
+  border-radius: 10px;
+  background: #0c1623;
+  color: var(--text-main);
+  font-size: 11px;
+  font-weight: 700;
+}
+.light-view-offer.hidden { display: none; }
+.light-view-offer span { flex: 1 1 100%; text-align: center; }
+.light-view-offer button {
+  min-height: 38px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--hud-elevated, #181f2d);
+  color: var(--text-main);
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+#light-view-yes { border-color: var(--cyan); background: var(--cyan); color: #051018; }
+/* Tombol peta tidak berlaku saat podium. */
+.race-stage:has(.ceremony-overlay:not(.hidden)) .view2d-tools { display: none; }
+/* Menu kamera: pilihan peta hanya di 2D, kamera 3D hanya di 3D, Paddock di keduanya. */
+.race-stage:not(.view-2d) .cam-opt[data-map],
+.race-stage.view-2d .cam-opt[data-cam]:not([data-cam='paddock']) { display: none; }
+/* Di 2D menu kamera hanya satu baris tipis di bawah bar atas supaya peta tidak tertutup. */
+.race-stage.view-2d .cam-menu {
+  right: 0;
+  top: calc(100% + 4px);
+  flex-direction: row;
+  gap: 2px;
+  width: max-content;
+  max-height: none;
+  overflow: visible;
+  padding: 2px;
+  border-radius: 8px;
+}
+.race-stage.view-2d .cam-opt {
+  flex: 0 0 auto;
+  justify-content: center;
+  width: auto;
+  min-width: 48px;
+  min-height: 34px;
+  padding: 0 9px;
+  font-size: 10px;
+  border-radius: 6px;
+}
+.race-stage.view-2d .cam-opt.active::after { content: none; }
+.race-stage.view-2d:has(.cam-menu:not(.hidden)) .view2d-tools { visibility: hidden; }
+
+/* Build version badge & offline bug report modal (Dev & Beta) */
+.app-ver-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #cbd5e1;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  white-space: nowrap;
+}
+.bug-report-pill {
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fde68a;
+}
+.hud-menu-ver {
+  margin-left: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #94a3b8;
+  letter-spacing: 0.03em;
+}
+.bug-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: rgba(6, 9, 16, 0.82);
+}
+.bug-modal-backdrop.hidden {
+  display: none;
+}
+.bug-modal-card {
+  width: min(460px, 100%);
+  max-height: calc(100vh - 24px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #0f1623;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: #f8fafc;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55);
+}
+.bug-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+}
+.bug-modal-status {
+  font-size: 11px;
+  font-weight: 600;
+  color: #fbbf24;
+}
+.bug-modal-status.is-ok {
+  color: #4ade80;
+}
+.bug-modal-text {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 150px;
+  max-height: 44vh;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: #070b12;
+  color: #e2e8f0;
+  font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  resize: none;
+}
+.bug-modal-note {
+  font-size: 10px;
+  color: #94a3b8;
+}
+.bug-modal-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
 }

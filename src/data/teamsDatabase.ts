@@ -67,7 +67,7 @@ export interface TeamDbEntry {
   color: string;
   /** 3 warna livery mobil. */
   livery: TeamLiveryColors;
-  /** Rating mobil 2026 (basis rivalTeamRatings & perfRating blueprint awal). */
+  /** Rating mobil pada balapan pertama 2026 (Melbourne), bukan akhir musim (basis rivalTeamRatings & perfRating blueprint awal). */
   rating: number;
   /** Seed posisi konstruktor untuk alokasi ATR periode berjalan (1..11). */
   atrRank: number;
@@ -123,8 +123,8 @@ const TEAMS_RAW: TeamRaw[] = [
   [
     'MER', 'Mercedes-AMG Petronas F1 Team', 'MERCEDES', 'Merzedes-AMG', 'MERZEDES', 'Brackley, UK',
     'Mercedes M17', 'WORKS', '#00d2be', ['#8e99a8', '#0d1117', '#00e6a8'],
-    94, 2, 58_000_000, 94, 66, 'Juara Konstruktor (Posisi 1)',
-    ['george_russell', 'kimi_antonelli'], null, ['freddie_slater', 'kean_nakamura_berta', 'doriane_pin'],
+    97, 2, 58_000_000, 94, 66, 'Juara Konstruktor (Posisi 1)',
+    ['george_russell', 'kimi_antonelli'], 'frederik_vesti', ['kean_nakamura_berta', 'doriane_pin'],
     ['james_allison', 'simone_resta', 'john_owen'], ['marcus_dudley', 'peter_bonnington'],
     [5, 5, 5, 5, 5, 4, 5], [90, 88], 95,
   ],
@@ -132,8 +132,8 @@ const TEAMS_RAW: TeamRaw[] = [
   [
     'FER', 'Scuderia Ferrari HP', 'FERRARI', 'Scuderia Ferrini', 'FERRINI', 'Maranello, Italy',
     'Ferrari 067/26', 'WORKS', '#dc0000', ['#b80012', '#141414', '#ffd500'],
-    90, 4, 56_000_000, 93, 62, 'Juara Konstruktor (Posisi 1)',
-    ['charles_leclerc', 'lewis_hamilton'], 'leonardo_fornaroli', ['brando_badoer', 'gabriel_gomez'],
+    89, 4, 56_000_000, 93, 62, 'Juara Konstruktor (Posisi 1)',
+    ['charles_leclerc', 'lewis_hamilton'], 'antonio_giovinazzi', ['brando_badoer', 'gabriel_gomez'],
     ['loic_serra', 'diego_tondi', 'enrico_gualtieri'], ['bryan_bozzi', 'carlo_santi'],
     [5, 4, 5, 4, 4, 4, 5], [91, 88], 93,
   ],
@@ -141,7 +141,7 @@ const TEAMS_RAW: TeamRaw[] = [
   [
     'RBR', 'Oracle Red Bull Racing', 'RED BULL', 'Blue Bull Racing', 'BLUE BULL', 'Milton Keynes, UK',
     'RBPT-Ford 26', 'WORKS', '#2b45d4', ['#141e46', '#e10600', '#ffd500'],
-    89, 3, 52_000_000, 90, 60, 'Posisi 2 atau lebih tinggi',
+    88, 3, 52_000_000, 90, 60, 'Posisi 2 atau lebih tinggi',
     ['max_verstappen', 'isack_hadjar'], 'yuki_tsunoda', ['noel_leon', 'pepe_marti'],
     ['pierre_wache', 'enrico_balbo', 'paul_monaghan'], ['gianpiero_lambiase', 'richard_wood'],
     [5, 4, 5, 4, 5, 4, 5], [96, 84], 92,
@@ -150,7 +150,7 @@ const TEAMS_RAW: TeamRaw[] = [
   [
     'MCL', 'McLaren Mastercard F1 Team', 'MCLAREN', 'Macklaren F1 Team', 'MACKLAREN', 'Woking, UK',
     'Mercedes M17', 'CUSTOMER', '#ff8700', ['#ff7a00', '#141820', '#00b4ff'],
-    89, 1, 54_000_000, 92, 64, 'Juara Konstruktor (Posisi 1)',
+    88, 1, 54_000_000, 92, 64, 'Juara Konstruktor (Posisi 1)',
     ['lando_norris', 'oscar_piastri'], 'pato_oward', ['ugo_ugochukwu', 'martinius_stenshorne'],
     ['neil_houldey', 'peter_prodromou', 'rob_marshall'], ['will_joseph', 'tom_stallard'],
     [5, 5, 4, 4, 5, 4, 4], [92, 92], 93,
@@ -160,7 +160,7 @@ const TEAMS_RAW: TeamRaw[] = [
     'RBS', 'Visa Cash App Racing Bulls', 'RACING BULLS', 'Bulls Junior Racing', 'BULLS JR', 'Faenza, Italy',
     'RBPT-Ford 26', 'CUSTOMER', '#3b82f6', ['#1d4ed8', '#f8fafc', '#e10600'],
     82, 6, 34_000_000, 72, 56, 'Posisi 5 atau lebih tinggi',
-    ['liam_lawson', 'arvid_lindblad'], null, ['tim_tramnitz', 'noah_stromsted'],
+    ['liam_lawson', 'arvid_lindblad'], 'ayumu_iwasa', ['tim_tramnitz', 'noah_stromsted'],
     ['dan_fallows', 'guillaume_dezoteux', 'tim_goss'], ['alexandre_iliopoulos', 'pierre_hamelin'],
     [3, 3, 4, 3, 3, 4, 3], [84, 80], 90,
   ],
@@ -168,34 +168,34 @@ const TEAMS_RAW: TeamRaw[] = [
   [
     'ALP', 'BWT Alpine F1 Team', 'ALPINE', 'Alpina F1 Team', 'ALPINA', 'Enstone, UK',
     'Mercedes M17', 'CUSTOMER', '#ff4da6', ['#1d4ed8', '#111827', '#ff4da6'],
-    80, 10, 30_000_000, 70, 54, 'Posisi 6 atau lebih tinggi',
+    79, 10, 30_000_000, 70, 54, 'Posisi 6 atau lebih tinggi',
     ['pierre_gasly', 'franco_colapinto'], 'paul_aron', ['gabriele_mini', 'theophile_nael'],
     ['david_sanchez', 'jason_somerville', 'simon_virrill'], ['josh_peckett', 'stuart_barlow'],
     [3, 3, 3, 3, 3, 3, 2], [88, 82], 88,
   ],
-  // ===== HAA — Haas F1 Team =====
+  // ===== HAA — TGR Haas F1 Team =====
   [
-    'HAA', 'Haas F1 Team', 'HAAS', 'Haase F1 Team', 'HAASE', 'Kannapolis, USA',
+    'HAA', 'TGR Haas F1 Team', 'HAAS', 'Haase F1 Team', 'HAASE', 'Kannapolis, USA',
     'Ferrari 067/26', 'CUSTOMER', '#e2e8f0', ['#f1f5f9', '#111318', '#e10600'],
-    78, 8, 26_000_000, 64, 50, 'Posisi 7 atau lebih tinggi',
+    79, 8, 26_000_000, 64, 50, 'Posisi 7 atau lebih tinggi',
     ['esteban_ocon', 'oliver_bearman'], 'ryo_hirakawa', [],
     ['andrea_de_zordo', 'davide_paganelli', 'tom_coupland'], ['laura_muller', 'ronan_ohare'],
     [2, 3, 3, 3, 3, 2, 2], [86, 87], 86,
   ],
-  // ===== AUD — Revolut Audi F1 Team =====
+  // ===== AUD — Audi Revolut F1 Team =====
   [
-    'AUD', 'Revolut Audi F1 Team', 'AUDI', 'Auda F1 Factory', 'AUDA', 'Hinwil, Switzerland',
+    'AUD', 'Audi Revolut F1 Team', 'AUDI', 'Auda F1 Factory', 'AUDA', 'Hinwil, Switzerland',
     'Audi V6 Hybrid', 'WORKS', '#ef4444', ['#cbd5e1', '#18181b', '#ef4444'],
-    77, 9, 46_000_000, 70, 52, 'Posisi 8 atau lebih tinggi',
-    ['nico_hulkenberg', 'gabriel_bortoleto'], null, ['emma_felbermayr'],
+    78, 9, 46_000_000, 70, 52, 'Posisi 8 atau lebih tinggi',
+    ['nico_hulkenberg', 'gabriel_bortoleto'], null, ['freddie_slater', 'emma_felbermayr'],
     ['james_key', 'alessandro_cinelli', 'eric_gandelin'], ['steven_petrik', 'jose_manuel_lopez'],
     [3, 3, 3, 3, 3, 3, 3], [85, 82], 88,
   ],
-  // ===== WIL — Williams F1 Team =====
+  // ===== WIL — Atlassian Williams F1 Team =====
   [
-    'WIL', 'Williams F1 Team', 'WILLIAMS', 'Willows Racing', 'WILLOWS', 'Grove, UK',
+    'WIL', 'Atlassian Williams F1 Team', 'WILLIAMS', 'Willows Racing', 'WILLOWS', 'Grove, UK',
     'Mercedes M17', 'CUSTOMER', '#005aff', ['#0038a8', '#091224', '#00a3e0'],
-    76, 5, 30_000_000, 71, 50, 'Posisi 7 atau lebih tinggi',
+    72, 5, 30_000_000, 71, 50, 'Posisi 7 atau lebih tinggi',
     ['carlos_sainz', 'alexander_albon'], 'luke_browning', [],
     ['pat_fry', 'dave_wheater', 'matt_harman'], ['gaetan_jago', 'james_urwin'],
     [3, 3, 3, 3, 3, 3, 2], [85, 91], 88,
@@ -204,7 +204,7 @@ const TEAMS_RAW: TeamRaw[] = [
   [
     'AST', 'Aston Martin Aramco F1 Team', 'ASTON MARTIN', 'Ashton Martin', 'ASHTON MARTIN', 'Silverstone, UK',
     'Honda RA626', 'WORKS', '#006f62', ['#00594f', '#0d1a18', '#cedc00'],
-    75, 7, 58_000_000, 80, 52, 'Posisi 6 atau lebih tinggi',
+    63, 7, 58_000_000, 80, 52, 'Posisi 6 atau lebih tinggi',
     ['fernando_alonso', 'lance_stroll'], 'jak_crawford', [],
     ['enrico_cardile', 'jarrod_murphy', 'luca_furbatto'], ['andrew_vizard', 'gary_gannon'],
     [4, 4, 4, 4, 3, 3, 5], [88, 82], 88,
@@ -213,9 +213,9 @@ const TEAMS_RAW: TeamRaw[] = [
   [
     'CAD', 'Cadillac F1 Team', 'CADILLAC', 'Cadallac F1 Team', 'CADALLAC', 'Charlotte, USA',
     'Ferrari 067/26', 'CUSTOMER', '#facc15', ['#18181b', '#0f172a', '#facc15'],
-    73, 11, 36_000_000, 58, 48, 'Posisi 10 atau lebih tinggi',
+    60, 11, 36_000_000, 58, 48, 'Posisi 10 atau lebih tinggi',
     ['sergio_perez', 'valtteri_bottas'], 'zhou_guanyu', [],
-    ['nick_chester', 'eric_blandin', 'craig_skinner'], ['carlo_pasetti', 'john_howard'],
+    ['nick_chester', 'jon_tomlinson', 'john_mcquilliam'], ['carlo_pasetti', 'john_howard'],
     [2, 2, 2, 2, 2, 2, 2], [83, 82], 84,
   ],
 ];

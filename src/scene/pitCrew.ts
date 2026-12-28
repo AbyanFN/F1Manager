@@ -29,7 +29,7 @@ export interface ActivePitStopInfo {
 }
 
 export interface PitCrewSystem {
-  setCameraRange: (position: THREE.Vector3, zoom: number) => void;
+  setCameraRange: (position: THREE.Vector3, zoom: number, inPits: boolean) => void;
   update: (dt: number, activeByTeam: Map<string, ActivePitStopInfo>) => Map<string, number>;
   /** Removes all pit-crew meshes from the scene (used when the active 3D circuit is swapped). */
   dispose: () => void;
@@ -354,10 +354,11 @@ export function createPitCrewSystem(parent: THREE.Object3D, track: BahrainTrack)
 
   const jackLift = new Map<string, number>();
   return {
-    setCameraRange(position, zoom) {
+    setCameraRange(position, zoom, inPits) {
       for (const rig of rigs.values()) {
-        // Keep working crews visible from the pit wall and long broadcast lenses.
-        const range = (rig.deploy > 0.001 ? 120 : 32) * zoom;
+        // Don't draw hundreds of moving limbs inside garages each time a
+        // car passes the pit wall. Keep the entire service and return visible.
+        const range = (rig.deploy > 0.0001 ? 120 : inPits ? 32 : 0) * zoom;
         rig.group.visible = rig.group.position.distanceToSquared(position) < range * range;
       }
     },

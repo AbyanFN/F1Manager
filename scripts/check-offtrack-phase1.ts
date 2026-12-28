@@ -57,7 +57,7 @@ check(new Set(DRIVERS_DATABASE.map((d) => d.code)).size === DRIVERS_DATABASE.len
 const tierCounts: Record<string, number> = {};
 for (const d of DRIVERS_DATABASE) tierCounts[d.tier] = (tierCounts[d.tier] ?? 0) + 1;
 check(tierCounts.F1 === 22, `F1 active grid = 22 (got ${tierCounts.F1})`);
-check(tierCounts.F1_RESERVE === 10, `F1_RESERVE = 10 (got ${tierCounts.F1_RESERVE})`);
+check(tierCounts.F1_RESERVE === 14, `F1_RESERVE = 14 (got ${tierCounts.F1_RESERVE})`);
 check(tierCounts.F2 === 24, `F2 = 24 (got ${tierCounts.F2})`);
 check(tierCounts.F3 === 22, `F3 = 22 (got ${tierCounts.F3})`);
 check(tierCounts.F4 === 25, `F4 = 25 (got ${tierCounts.F4})`);

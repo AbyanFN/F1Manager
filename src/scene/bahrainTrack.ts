@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isLightLoad } from './lightLoad';
 import {
   GARAGE_BAY_SPAN_M,
   buildDatePalmCanopyGeometry,
@@ -33,6 +34,12 @@ export interface PitLaneInfo {
   /** Lateral (along-pit) distance between Car #1 and Car #2 stall centres inside the garage bay (m). */
   garageBaySpanM?: number;
   speedLimitKmh?: number;
+  /** Optional entry-chicane target at the start of the pit wall, before the FIA limiter. */
+  approachSpeedKmh?: number;
+  /** Optional tight bends after the limiter: brake to exitBendSpeedKmh by exitBendT and hold it until exitBendEndT (default exitT). */
+  exitBendT?: number;
+  exitBendEndT?: number;
+  exitBendSpeedKmh?: number;
   /** FIA speed-limit lines (lap fraction). Independent from the physical road laneStartT / laneEndT. */
   speedLimitStartT?: number;
   speedLimitEndT?: number;
@@ -102,9 +109,9 @@ const inPitLaneZone = (t: number) => t >= PIT_LANE_START_T || t <= PIT_LANE_END_
 // ---------------------------------------------------------------- Procedural Crisp Mobile Textures
 function canvasTex(w: number, h: number, draw: (ctx: CanvasRenderingContext2D) => void) {
   const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
-  draw(c.getContext('2d')!);
+  c.width = isLightLoad() ? 1 : w;
+  c.height = isLightLoad() ? 1 : h;
+  if (!isLightLoad()) draw(c.getContext('2d')!);
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;

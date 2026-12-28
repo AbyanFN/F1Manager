@@ -1,3 +1,4 @@
+import { buildInterlagosTrackProfile, INTERLAGOS_REF_LAP_SEC, INTERLAGOS_TRACK_LENGTH_M } from '../src/sim/interlagosGeometry';
 import { buildBahrainTrackProfile } from '../src/sim/bahrainGeometry';
 import { buildAustriaTrackProfile } from '../src/sim/austriaGeometry';
 import { buildMelbourneTrackProfile } from '../src/sim/melbourneGeometry';
@@ -14,6 +15,10 @@ import { buildHungaroringTrackProfile } from '../src/sim/hungaroringGeometry';
 import { buildZandvoortTrackProfile } from '../src/sim/zandvoortGeometry';
 import { buildMonzaTrackProfile } from '../src/sim/monzaGeometry';
 import { buildMadridTrackProfile } from '../src/sim/madridGeometry';
+import { buildBakuTrackProfile, BAKU_REF_LAP_SEC, BAKU_TRACK_LENGTH_M } from '../src/sim/bakuGeometry';
+import { buildSingaporeTrackProfile, SINGAPORE_REF_LAP_SEC, SINGAPORE_TRACK_LENGTH_M } from '../src/sim/singaporeGeometry';
+import { buildAustinTrackProfile, AUSTIN_REF_LAP_SEC, AUSTIN_TRACK_LENGTH_M } from '../src/sim/austinGeometry';
+import { buildMexicoTrackProfile, MEXICO_REF_LAP_SEC, MEXICO_TRACK_LENGTH_M } from '../src/sim/mexicoGeometry';
 import { createRaceAI, type AICarFrame, type AIDecision } from '../src/sim/driverAI';
 import { createF1Physics } from '../src/sim/f1Physics';
 import { createWeatherSystem, getCircuitSurface } from '../src/sim/weather';
@@ -208,6 +213,57 @@ const AUDIT_CIRCUITS: Record<string, AuditCircuitConfig> = {
     dryFl: [90, 104],
     wetFl: [112, 142],
     build: buildMadridTrackProfile,
+  },
+  baku: {
+    lengthM: BAKU_TRACK_LENGTH_M,
+    refLapSec: BAKU_REF_LAP_SEC,
+    climateKey: 'baku',
+    title: 'AZERBAIJAN / BAKU CITY CIRCUIT',
+    dryStops: [0.95, 1.6],
+    dryFl: [102, 109],
+    wetFl: [123, 148],
+    build: buildBakuTrackProfile,
+  },
+  singapore: {
+    lengthM: SINGAPORE_TRACK_LENGTH_M,
+    refLapSec: SINGAPORE_REF_LAP_SEC,
+    climateKey: 'singapore',
+    title: 'SINGAPORE / MARINA BAY STREET CIRCUIT',
+    dryStops: [0.95, 1.65],
+    dryFl: [93, 100],
+    wetFl: [112, 137],
+    build: buildSingaporeTrackProfile,
+  },
+  interlagos: {
+    lengthM: INTERLAGOS_TRACK_LENGTH_M,
+    refLapSec: INTERLAGOS_REF_LAP_SEC,
+    climateKey: 'interlagos',
+    title: 'SAO PAULO / INTERLAGOS',
+    // Dry 2025 race: 36 stops by 18 cars = 2.0 (F1.com), +-25%. The 2026 stop counts do not apply: rain forced most of them.
+    dryStops: [1.5, 2.5],
+    dryFl: [70.5, 75.5],
+    wetFl: [80, 102],
+    build: buildInterlagosTrackProfile,
+  },
+  austin: {
+    lengthM: AUSTIN_TRACK_LENGTH_M,
+    refLapSec: AUSTIN_REF_LAP_SEC,
+    climateKey: 'austin',
+    title: 'UNITED STATES / CIRCUIT OF THE AMERICAS',
+    dryStops: [0.95, 2.1],
+    dryFl: [95.5, 100.5],
+    wetFl: [110, 135],
+    build: buildAustinTrackProfile,
+  },
+  mexico: {
+    lengthM: MEXICO_TRACK_LENGTH_M,
+    refLapSec: MEXICO_REF_LAP_SEC,
+    climateKey: 'mexico',
+    title: 'MEXICO CITY / HERMANOS RODRIGUEZ',
+    dryStops: [1.0, 2.2],
+    dryFl: [77.0, 82.0],
+    wetFl: [86, 106],
+    build: buildMexicoTrackProfile,
   },
 };
 const circuitFlag = process.argv.find((a) => a.startsWith('--circuit='))?.slice('--circuit='.length);

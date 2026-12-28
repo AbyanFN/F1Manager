@@ -330,7 +330,7 @@ export const CALENDAR_2026: readonly CalendarRound2026[] = [
     trackLengthM: 6003,
     timeOfDay: 'DAY',
     climateKey: 'baku',
-    is3dReady: false,
+    is3dReady: true,
   },
   {
     round: 18,
@@ -343,10 +343,10 @@ export const CALENDAR_2026: readonly CalendarRound2026[] = [
     isSprint: true,
     isSaturdayRace: false,
     laps: 62,
-    trackLengthM: 4940,
+    trackLengthM: 4927,
     timeOfDay: 'NIGHT',
     climateKey: 'singapore',
-    is3dReady: false,
+    is3dReady: true,
   },
   {
     round: 19,
@@ -362,7 +362,7 @@ export const CALENDAR_2026: readonly CalendarRound2026[] = [
     trackLengthM: 5513,
     timeOfDay: 'DAY',
     climateKey: 'austin',
-    is3dReady: false,
+    is3dReady: true,
   },
   {
     round: 20,
@@ -378,12 +378,12 @@ export const CALENDAR_2026: readonly CalendarRound2026[] = [
     trackLengthM: 4304,
     timeOfDay: 'DAY',
     climateKey: 'mexico',
-    is3dReady: false,
+    is3dReady: true,
   },
   {
     round: 21,
     gp: 'SÃO PAULO GRAND PRIX',
-    circuit: 'Interlagos Circuit',
+    circuit: 'Autódromo José Carlos Pace (Interlagos)',
     location: 'São Paulo',
     country: 'Brazil',
     dates: '6–8 Nov',
@@ -394,7 +394,7 @@ export const CALENDAR_2026: readonly CalendarRound2026[] = [
     trackLengthM: 4309,
     timeOfDay: 'DAY',
     climateKey: 'interlagos',
-    is3dReady: false,
+    is3dReady: true,
   },
   {
     round: 22,
@@ -482,7 +482,7 @@ const LOCAL_TIMES: Record<RaceTimeOfDay, Record<string, string>> = {
 };
 
 /** Sprint weekend local times (Sprint Qualifying on Day 1, Sprint + GP Quali on Day 2). */
-const SPRINT_TIMES = {
+const DEFAULT_SPRINT_TIMES = {
   FP1: '12:30',
   SQ1: '16:30',
   SQ2: '16:46',
@@ -516,6 +516,11 @@ export function getWeekendDays(round: CalendarRound2026): [SessionDay, SessionDa
 export function buildWeekendSchedule(round: CalendarRound2026): WeekendSessionSlot[] {
   const [d1, d2, d3] = getWeekendDays(round);
   const times = LOCAL_TIMES[round.timeOfDay];
+  // Singapore's published local session starts, with the same intra-qualifying breaks.
+  const SPRINT_TIMES = round.climateKey === 'singapore'
+    ? { FP1: '16:30', SQ1: '20:30', SQ2: '20:46', SQ3: '21:00', SPRINT: '17:00',
+        Q1: '21:30', Q2: '21:52', Q3: '22:11', RACE: '20:00' }
+    : DEFAULT_SPRINT_TIMES;
   const raceTime = round.isSprint ? SPRINT_TIMES.RACE : times.RACE;
 
   if (round.isSprint) {

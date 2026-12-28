@@ -82,6 +82,12 @@ const SMALL_TEXT: Record<string, string> = {
   'Season Constructor Target': 'Target konstruktor',
   'Long-Term Objective': 'Target jangka panjang',
   'Team Reputation': 'Reputasi tim',
+  'Sponsor Trust': 'Kepercayaan sponsor',
+  'Cost Cap Compliance': 'Batas biaya',
+  'Rookie FP1 Mandatory': 'Wajib rookie di FP1',
+  'Active FIA Ruleset': 'Aturan FIA',
+  'Race Distance / Pit Limit': 'Jarak balapan / batas pit',
+  'Dry Compound Rule': 'Aturan ban kering',
 };
 const SMALL_SELECTOR =
   '.hm-ot-clock-cell > small, .hm-ev-gtitle, .hm-ev-txt > strong, .hm-kv-list span, .hm-kv-list > div > span';

@@ -1,3 +1,4 @@
+import { isLightLoad } from './lightLoad';
 import { createBahrainTrack, type BahrainTrack } from './bahrainTrack';
 import { getRound, type RaceTimeOfDay } from '../config/calendar2026';
 import { addPitRoadMarkings, type PitMarkingParts } from './pitMarkings';
@@ -19,7 +20,12 @@ export type CircuitId =
   | 'hungaroring'
   | 'zandvoort'
   | 'monza'
-  | 'madrid';
+  | 'madrid'
+  | 'baku'
+  | 'singapore'
+  | 'interlagos'
+  | 'mexico'
+  | 'austin';
 
 export interface CircuitDefinition {
   id: CircuitId;
@@ -219,6 +225,61 @@ export const CIRCUITS: Record<CircuitId, CircuitDefinition> = {
     climateKey: 'madrid',
     timeOfDay: 'DAY',
   },
+  baku: {
+    id: 'baku',
+    round: 17,
+    name: 'BAKU CITY CIRCUIT',
+    shortLabel: 'AZERBAIJAN GP',
+    lengthM: 6003,
+    refLapSec: 110.95,
+    pitLossSec: 21,
+    climateKey: 'baku',
+    timeOfDay: 'DAY',
+  },
+  singapore: {
+    id: 'singapore',
+    round: 18,
+    name: 'MARINA BAY STREET CIRCUIT',
+    shortLabel: 'SINGAPORE GP',
+    lengthM: 4927,
+    refLapSec: 100.55,
+    pitLossSec: 22.5,
+    climateKey: 'singapore',
+    timeOfDay: 'NIGHT',
+  },
+  interlagos: {
+    id: 'interlagos',
+    round: 21,
+    name: 'AUTÓDROMO JOSÉ CARLOS PACE — INTERLAGOS',
+    shortLabel: 'SÃO PAULO GP',
+    lengthM: 4309,
+    refLapSec: 76.1,
+    pitLossSec: 21.83,
+    climateKey: 'interlagos',
+    timeOfDay: 'DAY',
+  },
+  austin: {
+    id: 'austin',
+    round: 19,
+    name: 'CIRCUIT OF THE AMERICAS',
+    shortLabel: 'UNITED STATES GP',
+    lengthM: 5513,
+    refLapSec: 102.6,
+    pitLossSec: 20,
+    climateKey: 'austin',
+    timeOfDay: 'DAY',
+  },
+  mexico: {
+    id: 'mexico',
+    round: 20,
+    name: 'AUTÓDROMO HERMANOS RODRÍGUEZ',
+    shortLabel: 'MEXICO CITY GP',
+    lengthM: 4304,
+    refLapSec: 83.0,
+    pitLossSec: 21.78,
+    climateKey: 'mexico',
+    timeOfDay: 'DAY',
+  },
 };
 
 /** Ordered list of all 3D-ready circuits (sorted by 2026 calendar round) for dynamic UI rendering. */
@@ -249,15 +310,16 @@ export const CIRCUIT_BY_ROUND: Record<number, CircuitId> = {
   14: 'zandvoort',
   15: 'monza',
   16: 'madrid',
+  17: 'baku',
+  18: 'singapore',
+  19: 'austin',
+  20: 'mexico',
+  21: 'interlagos',
 };
 
-/** Targets for rounds without a 3D venue yet (TRACK_PIT_STANDARDS.md section 1; R21 is the midpoint of its range). */
+/** Targets for rounds without a 3D venue yet (TRACK_PIT_STANDARDS.md section 1). */
 const PIT_LOSS_SEC_BY_ROUND: Record<number, number> = {
-  17: 21.0, // Baku
-  18: 27.5, // Singapore
-  19: 22.0, // Austin
-  20: 22.5, // Mexico City
-  21: 22.25, // Interlagos
+  20: 21.78, // Mexico City
   22: 22.0, // Las Vegas
   23: 26.0, // Qatar
   24: 22.0, // Abu Dhabi
@@ -280,7 +342,7 @@ export function getCircuitForRound(round: number): CircuitDefinition {
   const slot = getRound(round);
   if (slot.is3dReady || !slot.isSprint) return model;
   // Keep the available 3D geometry and its lap-time reference. The weekend
-  // still belongs to the calendar venue (Singapore is 4,940 m, not 5,412 m).
+  // still belongs to the calendar venue.
   return { ...model, round, name: slot.circuit, shortLabel: slot.gp,
     lengthM: slot.trackLengthM, climateKey: slot.climateKey, pitLossSec: getPitLossSec(round, model) };
 }
@@ -290,6 +352,7 @@ export function createCircuitTrack(id: CircuitId): BahrainTrack {
   // are loaded on demand via loadCircuitTrack() to cut initial JS parse/compile time on Android.
   void id;
   const track = createBahrainTrack();
+  track.group.userData.light = isLightLoad();
   addPitRoadMarkings(track, PIT_PAINT.bahrain);
   return track;
 }
@@ -312,10 +375,16 @@ const PIT_PAINT: Record<CircuitId, PitMarkingParts> = {
   zandvoort: { divider: true, boxes: true },
   monza: { boxes: true },
   madrid: { boxes: true, y: 0.11 },
+  baku: { divider: true, boxes: true, edges: true, y: 0.075 },
+  singapore: { divider: true, boxes: true, edges: true, y: 0.075 },
+  interlagos: { divider: true, boxes: true, edges: true, y: 0.035 },
+  mexico: { divider: true, boxes: true, edges: true, y: 0.03 },
+  austin: { divider: true, boxes: true, edges: true, y: 0.03 },
 };
 
 export async function loadCircuitTrack(id: CircuitId): Promise<BahrainTrack> {
   const track = await importCircuitTrack(id);
+  track.group.userData.light = isLightLoad();
   addPitRoadMarkings(track, PIT_PAINT[id]);
   return track;
 }
@@ -380,6 +449,26 @@ async function importCircuitTrack(id: CircuitId): Promise<BahrainTrack> {
   if (id === 'madrid') {
     const { createMadridTrack } = await import('./madridTrack');
     return createMadridTrack();
+  }
+  if (id === 'baku') {
+    const { createBakuTrack } = await import('./bakuTrack');
+    return createBakuTrack();
+  }
+  if (id === 'singapore') {
+    const { createSingaporeTrack } = await import('./singaporeTrack');
+    return createSingaporeTrack();
+  }
+  if (id === 'interlagos') {
+    const { createInterlagosTrack } = await import('./interlagosTrack');
+    return createInterlagosTrack();
+  }
+  if (id === 'mexico') {
+    const { createMexicoTrack } = await import('./mexicoTrack');
+    return createMexicoTrack();
+  }
+  if (id === 'austin') {
+    const { createAustinTrack } = await import('./austinTrack');
+    return createAustinTrack();
   }
   return createBahrainTrack();
 }

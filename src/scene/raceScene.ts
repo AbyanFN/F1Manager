@@ -63,10 +63,15 @@ import {
 } from './trackShared';
 import { assignPitBoxes } from './garageOrder';
 import { prepareMobileTrack } from './mobileTrack';
+import { followGain } from './raceMotion';
+import { MAP_CAR, type MapFrame, type MapReplay, type RaceMap2d } from './raceMap2d';
 import type { RaceTimeOfDay } from '../config/calendar2026';
-import { createF1Car2026, type F1Car2026Rig } from './f1Car2026';
+import { createF1Car2026, DistantCarBatch, type F1Car2026Rig } from './f1Car2026';
 import { createPitCrewSystem, type ActivePitStopInfo } from './pitCrew';
 import { disposeObjectTree } from './disposeUtils';
+import { createLightCar, lightPitCrew, setLightLoad } from './lightLoad';
+import { PODIUM_2D_PARC_SEC, PODIUM_2D_TOTAL_SEC } from './podium2d';
+import { guard3dLoad } from '../ui/raceViewPref';
 import type {
   CeremonyPhase,
   PodiumCeremonySystem,
@@ -153,6 +158,16 @@ export interface RaceSceneController {
   setSpeedMultiplier: (mult: SpeedMultiplier) => void;
   consumeSimSeconds: () => number;
   setRenderPaused: (paused: boolean) => void;
+  /** Tampilan 2D: peta menggantikan gambar 3D, simulasi tidak berubah. null = kembali ke 3D. */
+  setMapView: (map: RaceMap2d | null) => void;
+  /**
+   * Mode 2D penuh (pilihan 2D pemain): model 3D tidak dibuat, replay dan podium memakai versi 2D.
+   * `release` membuang model yang sudah ada sekarang juga; tanpa itu model tetap siap untuk kembali ke 3D.
+   */
+  setLightMode: (on: boolean, release?: boolean) => void;
+  /** false = model 3D belum ada, jadi peta harus tetap tampil. */
+  has3d: () => boolean;
+  isFlatCeremonyActive: () => boolean;
   setRaceFlag: (flag: RaceFlag) => void;
   setLeaderCar: (index: number) => void;
   setStandingsOrder: (orderedCarIds: number[]) => void;
@@ -231,9 +246,9 @@ const QUALITY_DPR: Record<QualityPreset, number> = {
 // Limit fill rate on tablets as well as phones. The floor is relative to the
 // device's actual target, so a slow frame can never increase the buffer size.
 const MOBILE_QUALITY = {
-  ECO:  { dpr: 1,    floor: 0.7, pixels: 500_000 },
-  MED:  { dpr: 1.45, floor: 1.0, pixels: 900_000 },
-  HIGH: { dpr: 2.25, floor: 1.2, pixels: 1_800_000 },
+  ECO:  { dpr: 1.2, floor: 1,    pixels: 750_000 },
+  MED:  { dpr: 1.9, floor: 1.55, pixels: 1_600_000 },
+  HIGH: { dpr: 2.6, floor: 2,    pixels: 2_800_000 },
 };
 
 function savedQuality(): QualityPreset {
@@ -254,9 +269,12 @@ const DEFAULT_PERSONALITY: DriverPersonality = {
   apexStyle: 0,
 };
 
-/** Deterministic lights-out reaction (s): sharper & more consistent drivers react sooner and scatter less. */
-const launchReactionSec = (car: number, skill: number, consistency: number) =>
-  0.17 + (1 - skill) * 0.12 + (((car * 37) % 7) / 6) * (0.04 + (1 - consistency) * 0.2);
+/** Lights-out reaction (s), different every start: sharper & more consistent drivers react sooner and scatter less. */
+const launchReactionSec = (skill: number, consistency: number) =>
+  0.18 + (1 - skill) * 0.12 + Math.random() * (0.05 + (1 - consistency) * 0.28);
+/** After lights out: seconds on the gantry shot, then seconds on the shot that travels with the front of the field. */
+const START_GRID_SHOT_SEC = 2.6;
+const START_PACK_SHOT_SEC = 4.6;
 /** FIA 2026 active aero: X-Mode <-> Z-Mode flap travel completes within 400 ms. */
 const AERO_TRAVEL_SEC = 0.38;
 const smoothstep01 = (v: number) => {
@@ -479,6 +497,7 @@ export function createRaceScene(
   initialGarageOrder: readonly string[] = [],
   /** Name and colour of the player's own 12th team; the 11 regular teams are known. */
   extraGarageTeam?: TeamGarageSpec,
+  startLight = false,
 ): RaceSceneController {
   const isMobileCoarse =
     typeof window !== 'undefined' &&
@@ -491,22 +510,41 @@ export function createRaceScene(
   let lowFpsStreak = 0;
   let highFpsStreak = 0;
 
-  const renderer = new THREE.WebGLRenderer({
-    canvas,
-    antialias: !isMobileCoarse,
-    powerPreference: 'low-power',
-    alpha: false,
-  });
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.1;
-  renderer.setClearColor(SKY_HORIZON, 1);
+  // light = pemain memilih 2D; ready3d = model 3D ada. WebGL baru dibuat saat 3D pertama dibutuhkan.
+  let light = startLight;
+  let ready3d = !startLight;
+  let loading3d = false;
+  let guarded3d = false;
+  setLightLoad(light);
+  let renderer: THREE.WebGLRenderer | null = null;
+  const ensureRenderer = () => {
+    if (renderer) return;
+    renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      powerPreference: isMobileCoarse ? 'high-performance' : 'low-power',
+      alpha: false,
+    });
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.1;
+    renderer.setClearColor(SKY_HORIZON, 1);
+  };
+  if (ready3d) {
+    guard3dLoad();
+    ensureRenderer();
+  }
 
   const scene = new THREE.Scene();
+  // The scene itself never moves. Don't force world-matrix updates through
+  // the entire static track when only the cars and people have moved.
+  if (isMobileCoarse) scene.matrixAutoUpdate = false;
   scene.fog = new THREE.Fog(SKY_HORIZON.clone().multiplyScalar(0.92), 380, 2200);
 
   const camera = new THREE.PerspectiveCamera(48, 1, 0.3, 3000);
 
   const sky = createSkyDome();
+  // Draw behind opaque geometry using its depth, before transparent effects.
+  if (isMobileCoarse) sky.renderOrder = 1000;
   scene.add(sky);
 
   const hemiLight = new THREE.HemisphereLight(0xc2d4fa, 0x8f6b47, 1.12);
@@ -530,9 +568,21 @@ export function createRaceScene(
   let curveLut: CurveLUT = buildCurveLUT(track);
   let garageOrder = initialGarageOrder;
   assignPitBoxes(track, garageOrder, extraGarageTeam);
-  if (isMobileCoarse) prepareMobileTrack(track.group);
-  scene.add(track.group);
-  let pitCrew = createPitCrewSystem(scene, track);
+  /** Pasang mesh trek, atau buang bila hanya datanya yang dipakai. */
+  const mountTrack = () => {
+    if (!ready3d) {
+      disposeObjectTree(track.group);
+      track.group.clear();
+      return;
+    }
+    if (isMobileCoarse) prepareMobileTrack(track.group);
+    scene.add(track.group);
+  };
+  mountTrack();
+  let pitCrew = ready3d ? createPitCrewSystem(scene, track) : lightPitCrew;
+  let flatPodium: PodiumEntry[] | null = null;
+  let flatElapsed = 0;
+  let shownStartLights = 0;
   let victoryCeremony: PodiumCeremonySystem | null = null;
   let ceremonyReqSeq = 0;
   let ceremonyPending = false;
@@ -640,8 +690,10 @@ export function createRaceScene(
     skyMidTmp.setHex(preset.mid);
     skyHorTmp.setHex(preset.horizon);
     updateSkyDomeColors(sky, skyTopTmp, skyMidTmp, skyHorTmp);
-    renderer.setClearColor(skyHorTmp, 1);
-    renderer.toneMappingExposure = preset.exposure;
+    if (renderer) {
+      renderer.setClearColor(skyHorTmp, 1);
+      renderer.toneMappingExposure = preset.exposure;
+    }
     rainColDry.copy(skyHorTmp);
     rainColWet.setHex(preset.fogWet);
     if (scene.fog instanceof THREE.Fog) {
@@ -773,6 +825,10 @@ export function createRaceScene(
   // ---- Cars & Smooth Critically-Damped Physics State
   const carCount = initialCars.length;
   const cars: F1Car2026Rig[] = [];
+  const distantCars = isMobileCoarse ? new DistantCarBatch(carCount) : undefined;
+  if (distantCars) scene.add(distantCars);
+  const distantLive = new Uint8Array(carCount);
+  const distantReplay = new Uint8Array(carCount);
   const carT: number[] = [];
   const carLane: number[] = [];
   const carLaneVel: number[] = [];
@@ -849,12 +905,21 @@ export function createRaceScene(
 
   let currentFlag: RaceFlag = 'GREEN';
 
-  for (let i = 0; i < carCount; i++) {
+  // Penampilan terakhir tiap mobil, untuk mendandani model yang baru dibuat saat kembali ke 3D.
+  const carLivery: LiveryConfig[] = initialCars.map((c) => c.livery);
+  const carTyre: TyreCompound[] = initialCars.map((c) => c.tyre);
+  let playerSponsors: SponsorConfig | null = null;
+  const buildCar = (i: number): F1Car2026Rig => {
+    if (!ready3d) return createLightCar();
     const rig = createF1Car2026(isMobileCoarse);
-    rig.setLivery(initialCars[i].livery);
-    rig.setTyreCompound(initialCars[i].tyre);
+    rig.setLivery(carLivery[i]);
+    rig.setTyreCompound(carTyre[i]);
+    if (i < 2 && playerSponsors) rig.setSponsors(playerSponsors);
     scene.add(rig.root);
-    cars.push(rig);
+    return rig;
+  };
+  for (let i = 0; i < carCount; i++) {
+    cars.push(buildCar(i));
 
     const startLane = i % 2 === 0 ? -2.4 : 2.4;
     // Car center sits 2.65m behind the front white grid box line so nose & front tyres stay cleanly BEHIND the white line
@@ -884,7 +949,7 @@ export function createRaceScene(
     carVisLaneVel.push(0);
 
     const sk = initialCars[i].personality?.skill ?? 0.7;
-    launchDelay.push(launchReactionSec(i, sk, initialCars[i].personality?.consistency ?? 0.8));
+    launchDelay.push(launchReactionSec(sk, initialCars[i].personality?.consistency ?? 0.8));
     carCrossedLaunchSf.push(false);
 
     pitRequested.push(false);
@@ -1105,7 +1170,7 @@ export function createRaceScene(
       minDpr = Math.min(target, mobile.floor);
       lowFpsStreak = highFpsStreak = 0;
     }
-    renderer.setDrawingBufferSize(w, h, activeDpr);
+    renderer?.setDrawingBufferSize(ready3d ? w : 1, ready3d ? h : 1, ready3d ? activeDpr : 1);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
   };
@@ -1303,6 +1368,101 @@ export function createRaceScene(
     }
   };
 
+  // ---- Tampilan balapan 2D (raceMap2d.ts): scene hanya mengisi data, larik dipakai ulang tiap frame.
+  let mapView: RaceMap2d | null = null;
+  const mapFrame: MapFrame = {
+    x: new Float32Array(carCount),
+    z: new Float32Array(carCount),
+    t: new Float32Array(carCount),
+    speedKmh: new Float32Array(carCount),
+    state: new Uint8Array(carCount),
+    focus: 0,
+    flag: 'GREEN',
+    wet: false,
+    speedMultiplier: 1,
+    scOnTrack: false,
+    scGreen: false,
+    scX: 0,
+    scZ: 0,
+    dt: 0,
+  };
+  const syncMapTrack = () => {
+    if (!mapView) return;
+    const info = track.pitLaneInfo;
+    const step = 8;
+    const n = CURVE_LUT_SAMPLES / step;
+    const x = new Float32Array(n);
+    const z = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      x[i] = curveLut.px[i * step];
+      z[i] = curveLut.pz[i * step];
+    }
+    const m = 97;
+    const pitX = new Float32Array(m);
+    const pitZ = new Float32Array(m);
+    const arc = (info.exitT - info.entryT + 1) % 1;
+    const p = new THREE.Vector3();
+    const d = new THREE.Vector3();
+    for (let i = 0; i < m; i++) {
+      const t = (info.entryT + (arc * i) / (m - 1)) % 1;
+      if (info.samplePitFrame) info.samplePitFrame(t, p, d);
+      else {
+        sampleCurvePointTangent(curveLut, t, p, d);
+        const len = Math.hypot(d.x, d.z) || 1;
+        p.x -= (d.z / len) * info.fastLaneOffset;
+        p.z += (d.x / len) * info.fastLaneOffset;
+      }
+      pitX[i] = p.x;
+      pitZ[i] = p.z;
+    }
+    // Rute pit khusus bisa memakai offset 0, jadi sisinya diukur dari titik tengah rute.
+    const midT = (info.entryT + arc / 2) % 1;
+    sampleCurvePointTangent(curveLut, midT, p, d);
+    const side = (pitX[m >> 1] - p.x) * -d.z + (pitZ[m >> 1] - p.z) * d.x;
+    mapView.setTrack({ halfWidth: track.halfWidth, x, z, pitX, pitZ, pitEntryT: info.entryT, pitExitT: info.exitT, pitSide: side < 0 ? -1 : 1 });
+  };
+  const mapReplay: MapReplay = {
+    x: new Float32Array(carCount),
+    z: new Float32Array(carCount),
+    dirX: new Float32Array(carCount),
+    dirZ: new Float32Array(carCount),
+    visible: new Uint8Array(carCount),
+    focus: 0,
+    sinceImpactSec: 0,
+    left: 0,
+    top: 0,
+    width: 0,
+    height: 0,
+  };
+  const drawMap = (dt: number) => {
+    if (!mapView) return;
+    if (flatPodium) {
+      mapView.drawPodium(flatPodium, flatElapsed);
+      return;
+    }
+    for (let i = 0; i < carCount; i++) {
+      const pos = cars[i].root.position;
+      mapFrame.x[i] = pos.x;
+      mapFrame.z[i] = pos.z;
+      mapFrame.t[i] = carVisT[i];
+      mapFrame.speedKmh[i] = speedMultiplier === 0 ? 0 : carSpeed[i];
+      mapFrame.state[i] = carDnf[i]
+        ? dnfRecovered[i] ? MAP_CAR.HIDDEN : MAP_CAR.CRASHED
+        : inGarage[i] ? MAP_CAR.GARAGE
+          : pitPhase[i] !== 'NONE' || redInPit[i] ? MAP_CAR.PIT : MAP_CAR.RUN;
+    }
+    mapFrame.focus = carDnf[activeCarIndex] && dnfRecovered[activeCarIndex] ? leaderCarIdx : activeCarIndex;
+    mapFrame.flag = currentFlag;
+    mapFrame.wet = curWaterDepthMm > 0.35;
+    mapFrame.speedMultiplier = speedMultiplier;
+    mapFrame.scOnTrack = scStage !== 'PARKED';
+    mapFrame.scGreen = scLightsGreen;
+    mapFrame.scX = scGroup.position.x;
+    mapFrame.scZ = scGroup.position.z;
+    mapFrame.dt = dt;
+    mapView.draw(mapFrame);
+  };
+
   // ---- Simulation step (AI + critically-damped dynamics + real team pit boxes + collisions)
   let { entryT, wallStartT, wallEndT, exitT, fastLaneOffset, boxLaneOffset, teamBoxes } =
     track.pitLaneInfo;
@@ -1478,6 +1638,11 @@ export function createRaceScene(
       f.recovered = dnfRecovered[i];
     }
     ai.step(h, frames, decisions, currentFlag, launchTimer, curWaterDepthMm, sessionKind !== 'RACE');
+    if (sessionKind === 'RACE' && launchTimer < 2.4 && Math.floor(launchTimer * 7) !== Math.floor((launchTimer - h) * 7)) {
+      for (let i = 0; i < carCount; i++) {
+        if (decisions[i].wheelspin && carSpeed[i] > 2 && !carDnf[i]) spawnSmoke(cars[i].root.position, 2, 0xe2e8f0, 0.9, 0.9);
+      }
+    }
 
     // Precompute single-file active race queue order + team garage box occupancy for double-stacking
     queueAhead.fill(-1);
@@ -2376,6 +2541,7 @@ export function createRaceScene(
   let prevCamCarIdx = -1;
   let prevCamPreset: CameraPreset = preset;
   let prevPreStartCam = false;
+  let prevStartPackCam = false;
   let broadcastCamNeedReset = true;
   let lastCamCarIdx = 0;
   let lastCamGroundY = 0;
@@ -2458,21 +2624,22 @@ export function createRaceScene(
       onFpsUpdate(fps);
       fpsFrames = 0;
       fpsTime = now;
-      // Adaptive DPR scaler for sustained mobile GPU pressure (keeps controls/sim crisp)
-      if (!renderPaused && !document.hidden && isMobileCoarse) {
-        if (fps < 28) {
+      // Ignore short stalls (loading, camera cuts, shader compilation). Resize
+      // only after sustained pressure, then recover even on a 30 Hz display.
+      if (!renderPaused && !mapView && !document.hidden && isMobileCoarse) {
+        if (fps < 26) {
           lowFpsStreak++;
           highFpsStreak = 0;
-          if ((fps < 20 || lowFpsStreak >= 2) && activeDpr > minDpr) {
-            activeDpr = Math.max(minDpr, activeDpr * (fps < 20 ? 0.76 : 0.88));
+          if (lowFpsStreak >= 4 && activeDpr > minDpr) {
+            activeDpr = Math.max(minDpr, activeDpr - 0.2);
             resize();
             lowFpsStreak = 0;
           }
-        } else if (fps >= 48) {
+        } else if (fps >= 30) {
           highFpsStreak++;
           lowFpsStreak = 0;
-          if (highFpsStreak >= 8 && activeDpr < maxTargetDpr) {
-            activeDpr = Math.min(maxTargetDpr, activeDpr + 0.1);
+          if (highFpsStreak >= (fps >= 45 ? 6 : 16) && activeDpr < maxTargetDpr) {
+            activeDpr = Math.min(maxTargetDpr, activeDpr + 0.2);
             resize();
             highFpsStreak = 0;
           }
@@ -2486,14 +2653,28 @@ export function createRaceScene(
 
   // Apply detail per view so a replay cut can bring a distant car into focus.
   const drawScene = (view: THREE.PerspectiveCamera, focus: number) => {
-    if (isMobileCoarse) {
+    if (!renderer || !ready3d) return;
+    if (!guarded3d) {
+      // Gambar pertama mengirim semua model ke GPU; di sinilah HP lemah paling mungkin mati.
+      guarded3d = true;
+      guard3dLoad();
+    }
+    if (distantCars) {
+      distantCars.begin(view);
+      const distant = view === camera ? distantLive : distantReplay;
       const zoom = 0.445 / Math.tan(THREE.MathUtils.degToRad(view.fov * 0.5));
       const range = (currentQuality === 'HIGH' ? 52 : currentQuality === 'MED' ? 34 : 24) * zoom;
       for (let i = 0; i < carCount; i++) {
         const car = cars[i];
-        car.setDistant(i !== focus && car.root.position.distanceToSquared(view.position) > range * range);
+        // A car hovering near the cutoff should not flicker between models.
+        const cutoff = distant[i] ? range * 0.88 : range;
+        const far = i !== focus && car.root.position.distanceToSquared(view.position) > cutoff * cutoff;
+        distant[i] = far ? 1 : 0;
+        car.setDistant(far, distantCars);
       }
-      pitCrew.setCameraRange(view.position, zoom);
+      distantCars.finish();
+      pitCrew.setCameraRange(view.position, zoom, focus >= 0 &&
+        (inGarage[focus] || pitPhase[focus] !== 'NONE' || redInPit[focus]));
     }
     renderer.render(scene, view);
   };
@@ -2514,7 +2695,20 @@ export function createRaceScene(
     }
 
     if (currentFlag !== 'PRE_START' && currentFlag !== 'RED' && currentFlag !== 'RED_RETURN' && startCamTimer > 0) {
-      startCamTimer = Math.max(0, startCamTimer - dt);
+      startCamTimer = Math.max(0, startCamTimer - dt * speedMultiplier);
+    }
+
+    if (flatPodium) {
+      const before = flatElapsed;
+      flatElapsed += dt;
+      if (before < PODIUM_2D_PARC_SEC && flatElapsed >= PODIUM_2D_PARC_SEC) ceremonyOnPhase?.('PODIUM');
+      if (!renderPaused) mapView?.drawPodium(flatPodium, flatElapsed);
+      if (flatElapsed >= PODIUM_2D_TOTAL_SEC) {
+        flatPodium = null;
+        ceremonyOnPhase?.('IDLE');
+        ceremonyOnComplete?.();
+      }
+      return;
     }
 
     // ---- Post-Race 2-Phase Cinematic Victory Ceremony (Parc Fermé V-Formation -> Cut -> Chibi Podium Trophy Lift!)
@@ -2637,17 +2831,18 @@ export function createRaceScene(
       const info = activeStops.get(team);
       if (info && queued) info.queuedSecondCar = true;
     }
-    const jackLiftByTeam = pitCrew.update(
-      dt * Math.max(1, Math.min(speedMultiplier, 4)),
-      activeStops,
-    );
+    // HP lemah memakai 2D: lewati animasi model yang tidak terlihat. Replay 3D tetap membutuhkannya.
+    const animateModels = ready3d && (!mapView || (replayActive && !light));
+    const jackLiftByTeam = animateModels
+      ? pitCrew.update(dt * Math.max(1, Math.min(speedMultiplier, 4)), activeStops)
+      : null;
 
     // ---- Visual update: arc-following interpolation along the real curve + critically-damped yaw
     // spring + kerb suspension micro-rumble + damped impact bounce. Adaptive rates keep 15x/30x
     // fast-forward smooth (previously rotRate/posRate snapped to 1 and cut straight across hairpins).
     const multBoost = Math.max(0, speedMultiplier - 4);
-    const rotRate = 1 - Math.exp(-dt * (12.5 + multBoost * 4.5));
-    const posRate = 1 - Math.exp(-dt * (26 + multBoost * 4.5));
+    const rotRate = followGain(dt, 15 + multBoost * 6);
+    const posRate = followGain(dt, 36 + multBoost * 8);
     const bodyRate = 1 - Math.exp(-dt * 7.8);
     const steerRate = 1 - Math.exp(-dt * 7.2);
     const bankRate = 1 - Math.exp(-dt * 8.5);
@@ -2658,7 +2853,8 @@ export function createRaceScene(
     const aeroStep = (dt * Math.min(4, Math.max(1, speedMultiplier))) / AERO_TRAVEL_SEC;
     kerbClock += dt * Math.min(4, Math.max(1, speedMultiplier));
     particleEmitTimer += dt;
-    const emitNow = particleEmitTimer >= 0.055 && !renderPaused;
+    const draw3d = !renderPaused && !mapView;
+    const emitNow = particleEmitTimer >= 0.055 && draw3d;
     if (emitNow) particleEmitTimer = 0;
 
     for (let i = 0; i < carCount; i++) {
@@ -2745,7 +2941,7 @@ export function createRaceScene(
       const bankRad = carBankRad[i];
       const bankLat = visLane * Math.cos(bankRad);
       const bankY = visLane * Math.sin(bankRad);
-      const lift = pitPhase[i] === 'BOX' ? (jackLiftByTeam.get(carInputs[i].teamShort) ?? 0) : 0;
+      const lift = pitPhase[i] === 'BOX' ? (jackLiftByTeam?.get(carInputs[i].teamShort) ?? 0) : 0;
       tmp.set(
         pt.x + side.x * bankLat,
         pt.y + bankY + 0.15 + lift + crashBounceY[i] + kerbBumpY,
@@ -2838,8 +3034,10 @@ export function createRaceScene(
       aeroOpen[i] += THREE.MathUtils.clamp(carInputs[i].aeroOpenTarget - aeroOpen[i], -aeroStep, aeroStep);
       const rearTarget = carInputs[i].aeroRearTarget ?? carInputs[i].aeroOpenTarget;
       aeroRearOpen[i] += THREE.MathUtils.clamp(rearTarget - aeroRearOpen[i], -aeroStep, aeroStep);
-      cars[i].setAeroOpen(smoothstep01(aeroOpen[i]), smoothstep01(aeroRearOpen[i]));
-      cars[i].setVisualDamage(carInputs[i].damage);
+      if (animateModels) {
+        cars[i].setAeroOpen(smoothstep01(aeroOpen[i]), smoothstep01(aeroRearOpen[i]));
+        cars[i].setVisualDamage(carInputs[i].damage);
+      }
 
       const wheelSpeed =
         speedMultiplier === 0 || currentFlag === 'PRE_START' || currentFlag === 'RED' || pitPhase[i] === 'BOX'
@@ -2849,7 +3047,7 @@ export function createRaceScene(
       // Lift-and-coast: off the throttle at speed, but not yet on the brakes
       const coasting = onTrackRunning && carSpeed[i] > 190 && acc < -1.5 && acc > -12;
       const wetTyres = carInputs[i].tyre === 'INTER' || carInputs[i].tyre === 'WET';
-      cars[i].updateMotion(
+      if (animateModels) cars[i].updateMotion(
         wheelSpeed,
         dt,
         onTrackRunning && (carInputs[i].harvesting || coasting),
@@ -2901,7 +3099,7 @@ export function createRaceScene(
     }
 
     // Animate subtle Sakhir Tower twilight glow & lively grandstand crowd wave
-    if (!renderPaused) {
+    if (draw3d) {
       track.updateVisuals?.(dt);
     }
 
@@ -2979,7 +3177,7 @@ export function createRaceScene(
       }
     }
 
-    if (curRainIntensity > 0.04 && !renderPaused) {
+    if (curRainIntensity > 0.04 && draw3d) {
       rainLines.visible = true;
       rainMat.opacity = 0.16 + curRainIntensity * 0.46;
       const dropSpeed = 24 + curRainIntensity * 16;
@@ -3040,9 +3238,9 @@ export function createRaceScene(
     const presetChanged = preset !== prevCamPreset;
     prevCamPreset = preset;
     // Blend manual cuts without flying the camera through the track or dimming the HUD.
-    if ((presetChanged || camCarChanged) && camInitialised && !renderPaused &&
+    if ((presetChanged || camCarChanged) && camInitialised && draw3d &&
         !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      canvas.animate([{ opacity: 0.55 }, { opacity: 1 }], { duration: 165, easing: 'ease-out' });
+      canvas.animate([{ opacity: 0.88 }, { opacity: 1 }], { duration: 165, easing: 'ease-out' });
     }
 
     const targetPull = speedMultiplier >= 15 ? 1.7 : speedMultiplier >= 4 ? 1.2 : 1.0;
@@ -3079,11 +3277,15 @@ export function createRaceScene(
     const facadeRel = garageFacadeLane - frameOriginLane;
     const garageSafeRel = facadeRel - garagePitSide * 2.2;
 
-    const isPreStartCam = !garageCamActive && (currentFlag === 'PRE_START' || startCamTimer > 0);
-    if (!isPreStartCam && prevPreStartCam) {
+    // The TV feed stays with the front of the field to T1; the other views go back to their own car sooner.
+    const startShotLeft = preset === 'tv' ? startCamTimer : startCamTimer - START_PACK_SHOT_SEC;
+    const isPreStartCam = !garageCamActive && (currentFlag === 'PRE_START' || startShotLeft > 0);
+    const isStartPackCam = isPreStartCam && currentFlag !== 'PRE_START' && startCamTimer <= START_PACK_SHOT_SEC;
+    if ((!isPreStartCam && prevPreStartCam) || isStartPackCam !== prevStartPackCam) {
       snapCam = true;
     }
     prevPreStartCam = isPreStartCam;
+    prevStartPackCam = isStartPackCam;
 
     if (garageCamActive) {
       const gBoxT = teamBoxes[carInputs[camCarIdx]?.teamShort] ?? teamBoxes[DEFAULT_PLAYER_TEAM_SHORT] ?? Object.values(teamBoxes)[0];
@@ -3141,6 +3343,22 @@ export function createRaceScene(
       camFollowInit = false;
       broadcastCamNeedReset = true;
       if (garageCamJustEntered || presetChanged || camCarChanged) snapCam = true;
+    } else if (isStartPackCam) {
+      // Aerial shot running ahead of the leaders and looking back at the fight for T1
+      const leadT = carVisT[leaderCarIdx];
+      sampleCurvePointTangent(curveLut, (leadT + 30 / track.length) % 1, pt, tan);
+      desiredPos.copy(pt);
+      desiredPos.y = Math.max(
+        pt.y + 9.5,
+        estimateGroundY(desiredPos.x, desiredPos.z, leadT, pt.y, false) + MIN_CAM_GROUND_CLEARANCE_M,
+      );
+      sampleCurvePointTangent(curveLut, (leadT + 1 - 14 / track.length) % 1, pt, tan);
+      desiredLook.copy(pt);
+      desiredLook.y = pt.y + 0.5;
+      desiredFov = 46;
+      tcamDirInit = false;
+      camFollowInit = false;
+      broadcastCamNeedReset = true;
     } else if (isPreStartCam) {
       // Dramatic low front-3/4 broadcast camera showing grid & 3D Start Gantry lights
       sampleCurvePointTangent(curveLut, 0.06, pt, tan);
@@ -3219,7 +3437,7 @@ export function createRaceScene(
         topDirInit = true;
       } else {
         const topRate = speedMultiplier >= 15 ? 10 : speedMultiplier >= 4 ? 6 : 3.2;
-        carTopDir.lerp(tan, 1 - Math.exp(-dt * topRate)).normalize();
+        carTopDir.lerp(tan, followGain(dt, topRate)).normalize();
       }
       const s = zoomScale * pull;
       const az = Math.atan2(-carTopDir.x, -carTopDir.z) + 0.98 + topYawOffset;
@@ -3260,7 +3478,7 @@ export function createRaceScene(
         tcamLookDir.copy(tmp);
         tcamDirInit = true;
       } else {
-        tcamLookDir.lerp(tmp, 1 - Math.exp(-dt * 18)).normalize();
+        tcamLookDir.lerp(tmp, followGain(dt, 22)).normalize();
       }
       desiredLook.copy(desiredPos).addScaledVector(tcamLookDir, 8.0);
       desiredFov = THREE.MathUtils.clamp(54 / lensZoom, 46, 62);
@@ -3344,8 +3562,8 @@ export function createRaceScene(
       } else {
         const followPosRate = speedMultiplier >= 15 ? 18 : speedMultiplier >= 4 ? 13 : 9.5;
         const followLookRate = speedMultiplier >= 15 ? 24 : speedMultiplier >= 4 ? 18 : 14;
-        camFollowOffset.lerp(camDesiredOffset, 1 - Math.exp(-dt * followPosRate));
-        camLookOffset.lerp(camDesiredLookOffset, 1 - Math.exp(-dt * followLookRate));
+        camFollowOffset.lerp(camDesiredOffset, followGain(dt, followPosRate));
+        camLookOffset.lerp(camDesiredLookOffset, followGain(dt, followLookRate));
       }
       currentCamPos.copy(targetCar.position).add(camFollowOffset);
       currentLookAt.copy(targetCar.position).add(camLookOffset);
@@ -3361,9 +3579,12 @@ export function createRaceScene(
         currentLookAt.copy(desiredLook);
         camInitialised = true;
       } else {
-        const camLerp = 1 - Math.exp(-dt * 9.5);
+        const camLerp = 1 - Math.exp(-dt * (isStartPackCam ? 14 * Math.max(1, speedMultiplier) : 9.5));
         currentCamPos.lerp(desiredPos, camLerp);
-        currentLookAt.lerp(desiredLook, 1 - Math.exp(-dt * 14));
+        // Track the passing car tightly on the broadcast lens, including at 2x/4x.
+        const panRate = preset === 'tv' && !isPreStartCam && !garageCamActive
+          ? 36 * Math.max(1, speedMultiplier) : 16;
+        currentLookAt.lerp(desiredLook, followGain(dt, panRate));
       }
       if (garageCamActive) {
         // Hard clamp after smoothing: camera can never drift behind the garage facade / back wall.
@@ -3392,7 +3613,8 @@ export function createRaceScene(
     sky.position.copy(camera.position);
     if (!renderPaused) {
       updateFrameRate(now);
-      drawScene(camera, camCarIdx);
+      if (mapView) drawMap(dt);
+      else drawScene(camera, camCarIdx);
 
       // Picture-in-Picture 3D Instant Crash Replay rendered directly behind #rp-viewport (after 2.2s broadcast delay)
       if (replayActive && replayDelayTimer > 0) {
@@ -3433,6 +3655,25 @@ export function createRaceScene(
               cars[i].root.visible = replayClip[o0 + 7] > 0.5 || replayClip[o1 + 7] > 0.5;
             }
 
+            if (light || !ready3d || !renderer) {
+              for (let i = 0; i < carCount; i++) {
+                const root = cars[i].root;
+                repFwd.set(0, 0, 1).applyQuaternion(root.quaternion);
+                mapReplay.x[i] = root.position.x;
+                mapReplay.z[i] = root.position.z;
+                mapReplay.dirX[i] = repFwd.x;
+                mapReplay.dirZ[i] = repFwd.z;
+                mapReplay.visible[i] = root.visible ? 1 : 0;
+              }
+              mapReplay.focus = replayFocusCar;
+              mapReplay.sinceImpactSec = (replayCursor - replayImpactFrameIdx) / 15;
+              mapReplay.left = vx;
+              mapReplay.top = vRect.top - cRect.top;
+              mapReplay.width = vw;
+              mapReplay.height = vh;
+              mapView?.drawReplay(mapReplay);
+            } else {
+
             const focusRoot = cars[replayFocusCar]?.root ?? targetCar;
             repFwd.set(0, 0, 1).applyQuaternion(focusRoot.quaternion).normalize();
             repSide.crossVectors(repFwd, up).normalize();
@@ -3453,9 +3694,11 @@ export function createRaceScene(
             renderer.setScissor(vx, vy, vw, vh);
             renderer.clearDepth();
             drawScene(replayCamera, replayFocusCar);
+            mapView?.cutHole(vRect.left - cRect.left, vRect.top - cRect.top, vw, vh);
             renderer.setScissorTest(false);
             renderer.setViewport(0, 0, cRect.width, cRect.height);
             sky.position.copy(camera.position);
+            }
 
             restoreSavedFrame(savedLive);
           } else if (replayCursor > 0) {
@@ -3479,6 +3722,73 @@ export function createRaceScene(
 
   rafId = requestAnimationFrame(animate);
 
+  const swapCars = () => {
+    for (let i = 0; i < carCount; i++) {
+      const old = cars[i].root;
+      const rig = buildCar(i);
+      rig.root.position.copy(old.position);
+      rig.root.quaternion.copy(old.quaternion);
+      rig.root.visible = old.visible;
+      scene.remove(old);
+      disposeObjectTree(old);
+      cars[i] = rig;
+      distantLive[i] = distantReplay[i] = 0;
+    }
+  };
+  /** Buang semua model; trek, mobil, dan simulasi tetap berjalan dari datanya. */
+  const release3d = () => {
+    if (!ready3d) return;
+    ready3d = guarded3d = false;
+    stopIncidentReplay();
+    ceremonyReqSeq++;
+    victoryCeremony?.stop();
+    victoryCeremony?.dispose();
+    victoryCeremony = null;
+    ceremonyPending = false;
+    pitCrew.dispose();
+    pitCrew = lightPitCrew;
+    scene.remove(track.group);
+    mountTrack();
+    swapCars();
+    resize(true);
+  };
+  /** Mesh dari trek baru dipasang ke trek yang sedang dipakai, jadi simulasi tidak terganggu. */
+  const load3d = () => {
+    if (light || ready3d || loading3d || disposed) return;
+    const id = currentCircuitId;
+    const current = track;
+    loading3d = true;
+    guard3dLoad();
+    void (id === 'bahrain' ? Promise.resolve().then(() => createCircuitTrack(id)) : loadCircuitTrack(id))
+      .then((full) => {
+        loading3d = false;
+        if (disposed || light || ready3d || current !== track || full.group.userData.light) {
+          disposeObjectTree(full.group);
+          load3d();
+          return;
+        }
+        assignPitBoxes(full, garageOrder, extraGarageTeam);
+        ensureRenderer();
+        ready3d = true;
+        track.group = full.group;
+        track.setStartLights = full.setStartLights;
+        track.setTrackWetness = full.setTrackWetness;
+        track.updateVisuals = full.updateVisuals;
+        mountTrack();
+        track.setStartLights(shownStartLights);
+        track.setTrackWetness(Math.min(1, curWaterDepthMm / 2.6));
+        pitCrew = createPitCrewSystem(scene, track);
+        swapCars();
+        applyLightingPreset(CIRCUITS[currentCircuitId]?.timeOfDay ?? 'TWILIGHT');
+        camInitialised = false;
+        resize(true);
+      })
+      .catch((error) => {
+        loading3d = false;
+        console.error('3D load failed', id, error);
+      });
+  };
+
   const applyLoadedTrack = (
     circuitId: CircuitId,
     nextTrack: BahrainTrack,
@@ -3492,15 +3802,26 @@ export function createRaceScene(
     victoryCeremony?.dispose();
     victoryCeremony = null;
     ceremonyPending = false;
+    flatPodium = null;
     pitCrew.dispose();
     scene.remove(track.group);
     disposeObjectTree(track.group);
     track = nextTrack;
+    const want3d = !light && !nextTrack.group.userData.light;
+    const swap = want3d !== ready3d;
+    if (want3d) ensureRenderer();
+    ready3d = want3d;
+    guarded3d = false;
     curveLut = buildCurveLUT(track);
     assignPitBoxes(track, garageOrder, extraGarageTeam);
-    if (isMobileCoarse) prepareMobileTrack(track.group);
-    scene.add(track.group);
-    pitCrew = createPitCrewSystem(scene, track);
+    mountTrack();
+    pitCrew = ready3d ? createPitCrewSystem(scene, track) : lightPitCrew;
+    if (swap) {
+      swapCars();
+      resize(true);
+    }
+    // Pemain kembali ke 3D ketika trek ringan sedang dimuat.
+    if (!ready3d) load3d();
     ({ entryT, wallStartT, wallEndT, exitT, fastLaneOffset, boxLaneOffset, teamBoxes } = track.pitLaneInfo);
     pitLimit = track.pitLaneInfo.speedLimitKmh ?? ACTIVE_REGULATIONS.pitLane.speedLimitKmh;
     refreshGarageMetrics();
@@ -3537,6 +3858,7 @@ export function createRaceScene(
 
     recomputeMinimapBounds();
     drawMinimap();
+    syncMapTrack();
     applyLightingPreset(CIRCUITS[circuitId]?.timeOfDay ?? 'TWILIGHT');
     scStage = 'PARKED';
     scTrackT = pitScParkT(track.pitLaneInfo);
@@ -3675,10 +3997,33 @@ export function createRaceScene(
       renderPaused = paused;
       if (paused) stopIncidentReplay();
     },
+    setLightMode(on: boolean, release = false) {
+      light = on;
+      setLightLoad(on);
+      if (!on) load3d();
+      else if (release) release3d();
+    },
+    has3d: () => ready3d,
+    isFlatCeremonyActive: () => flatPodium !== null,
+    setMapView(map: RaceMap2d | null) {
+      if (map === mapView) return;
+      mapView = map;
+      // Beban frame 2D dan 3D berbeda, jadi ukur ulang fps untuk resolusi adaptif.
+      fpsFrames = 0;
+      fpsTime = performance.now();
+      lowFpsStreak = highFpsStreak = 0;
+      if (map) {
+        syncMapTrack();
+        drawMap(0);
+      } else if (!renderPaused && camInitialised) {
+        // Setelah balapan selesai animate() berhenti menggambar, jadi isi canvas 3D sekarang.
+        drawScene(camera, lastCamCarIdx);
+      }
+    },
     setRaceFlag(flag: RaceFlag) {
       if (currentFlag === 'PRE_START' && flag === 'GREEN') {
         launchTimer = 0;
-        startCamTimer = 2.4;
+        startCamTimer = START_GRID_SHOT_SEC + START_PACK_SHOT_SEC;
       }
       if (flag === 'SC' && currentFlag !== 'SC' && currentFlag !== 'SC_IN') {
         scStage = 'EXITING_PIT';
@@ -3833,7 +4178,7 @@ export function createRaceScene(
         crashYawVel[id] = 0;
         crashSlideLane[id] = startLane;
         const sk = carInputs[id]?.personality?.skill ?? 0.7;
-        launchDelay[id] = launchReactionSec(id, sk, carInputs[id]?.personality?.consistency ?? 0.8);
+        launchDelay[id] = launchReactionSec(sk, carInputs[id]?.personality?.consistency ?? 0.8);
         carCrossedLaunchSf[id] = false;
         slot++;
       }
@@ -3846,7 +4191,7 @@ export function createRaceScene(
       scLightsGreen = false;
       scEnteredPitOnIn = false;
       launchTimer = 0;
-      startCamTimer = 2.4;
+      startCamTimer = START_GRID_SHOT_SEC + START_PACK_SHOT_SEC;
       topDirInit = false;
       camInitialised = false;
       if (carDnf[activeCarIndex]) {
@@ -3855,6 +4200,7 @@ export function createRaceScene(
       }
     },
     setStartLights(n: number) {
+      shownStartLights = n;
       track.setStartLights(n);
     },
     setWeatherVisual(rainIntensity: number, cloudCover: number, waterDepthMm = 0) {
@@ -3864,7 +4210,7 @@ export function createRaceScene(
       const gloom = Math.max(cloudCover * 0.55, rainIntensity);
       fogColTmp.copy(rainColDry).lerp(rainColWet, gloom);
       if (scene.fog instanceof THREE.Fog) scene.fog.color.copy(fogColTmp);
-      renderer.setClearColor(fogColTmp, 1);
+      renderer?.setClearColor(fogColTmp, 1);
       sun.intensity = activeLightingPreset.sunInt - gloom * (activeLightingPreset.sunInt * 0.52);
     },
     triggerTestPitStop(index: number, compound: TyreCompound, repairWing = false) {
@@ -4049,7 +4395,7 @@ export function createRaceScene(
         redInPit[i] = false;
         redPitSlot[i] = -1;
         const sk = carInputs[i]?.personality?.skill ?? 0.7;
-        launchDelay[i] = launchReactionSec(i, sk, carInputs[i]?.personality?.consistency ?? 0.8);
+        launchDelay[i] = launchReactionSec(sk, carInputs[i]?.personality?.consistency ?? 0.8);
         carLapsRun[i] = 0;
         lockupSmokeTimer[i] = 0;
         carCrossedLaunchSf[i] = false;
@@ -4063,7 +4409,7 @@ export function createRaceScene(
       scLightsGreen = false;
       scEnteredPitOnIn = false;
       launchTimer = 0;
-      startCamTimer = 2.4;
+      startCamTimer = START_GRID_SHOT_SEC + START_PACK_SHOT_SEC;
       topDirInit = false;
       tcamDirInit = false;
       camFollowInit = false;
@@ -4114,6 +4460,7 @@ export function createRaceScene(
       refreshGarageSlots();
       inGarage[index] = false;
       cars[index].root.visible = true;
+      carTyre[index] = compound;
       cars[index].setTyreCompound(compound);
       pitCompound[index] = compound;
       pitRequested[index] = false;
@@ -4169,9 +4516,13 @@ export function createRaceScene(
     },
     isCarDnf: (index: number) => Boolean(carDnf[index]),
     setPlayerLivery(livery: LiveryConfig) {
-      for (let i = 0; i < Math.min(2, carCount); i++) cars[i].setLivery(livery);
+      for (let i = 0; i < Math.min(2, carCount); i++) {
+        carLivery[i] = livery;
+        cars[i].setLivery(livery);
+      }
     },
     setSponsors(sponsors: SponsorConfig) {
+      playerSponsors = sponsors;
       for (let i = 0; i < Math.min(2, carCount); i++) cars[i].setSponsors(sponsors);
     },
     setPlayerPitCrewBaseSec(sec: number, teamShort?: string) {
@@ -4189,6 +4540,7 @@ export function createRaceScene(
     setCarStates(states: CarSimInput[]) {
       for (let i = 0; i < Math.min(carCount, states.length); i++) {
         carInputs[i] = states[i];
+        carTyre[i] = states[i].tyre;
         cars[i].setTyreCompound(states[i].tyre);
       }
       refreshGarageSlots();
@@ -4256,6 +4608,12 @@ export function createRaceScene(
       ceremonyOnPhase = onPhaseChange;
       ceremonyOnComplete = onComplete;
       const reqSeq = ++ceremonyReqSeq;
+      if (light || !ready3d) {
+        flatPodium = top3;
+        flatElapsed = 0;
+        onPhaseChange?.('PARC_FERME');
+        return;
+      }
       if (victoryCeremony) {
         victoryCeremony.start(top3);
         onPhaseChange?.('PARC_FERME');
@@ -4282,8 +4640,9 @@ export function createRaceScene(
     },
     stopVictoryCeremony() {
       ceremonyReqSeq++;
-      const wasPending = ceremonyPending;
+      const wasPending = ceremonyPending || flatPodium !== null;
       ceremonyPending = false;
+      flatPodium = null;
       if (!victoryCeremony?.isActive()) {
         if (wasPending) ceremonyOnPhase?.('IDLE');
         return;
@@ -4294,7 +4653,7 @@ export function createRaceScene(
       }
       ceremonyOnPhase?.('IDLE');
     },
-    isVictoryCeremonyActive: () => ceremonyPending || (victoryCeremony?.isActive() ?? false),
+    isVictoryCeremonyActive: () => flatPodium !== null || ceremonyPending || (victoryCeremony?.isActive() ?? false),
     getReplayStatus() {
       const total = Math.max(1, replayClipCount + replayTailNeeded - 1);
       const relSec = (replayCursor - replayImpactFrameIdx) / 15;
@@ -4329,7 +4688,7 @@ export function createRaceScene(
       pitCrew.dispose();
       // Dispose the 22/24 car rigs too, de-duplicating their shared assets.
       disposeObjectTree(scene);
-      renderer.dispose();
+      renderer?.dispose();
     },
   };
 }

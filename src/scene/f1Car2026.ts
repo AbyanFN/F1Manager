@@ -23,7 +23,7 @@ const TYRE_COLORS: Record<TyreCompound, number> = {
 
 export interface F1Car2026Rig {
   root: THREE.Group;
-  setDistant: (distant: boolean) => void;
+  setDistant: (distant: boolean, batch?: DistantCarBatch) => void;
   setTyreCompound: (compound: TyreCompound) => void;
   setAeroOpen: (frontOpen: number, rearOpen?: number) => void;
   setVisualDamage: (damage?: CarDamageState) => void;
@@ -39,6 +39,61 @@ export interface F1Car2026Rig {
     bodyPitch?: number,
     rainLight?: boolean,
   ) => void;
+}
+
+type CarPart = THREE.Mesh<THREE.BufferGeometry,
+  THREE.MeshBasicMaterial | THREE.MeshLambertMaterial | THREE.MeshPhongMaterial>;
+
+/** One draw per part across the distant field. The source rigs keep their
+ * own colours, damage and lights, including when a replay changes the view. */
+export class DistantCarBatch extends THREE.Group {
+  private readonly batches: THREE.InstancedMesh[] = [];
+  private readonly frustum = new THREE.Frustum();
+  private readonly scratch = new THREE.Matrix4();
+  private readonly bounds = new THREE.Sphere(new THREE.Vector3(), 3.2);
+
+  constructor(private readonly capacity: number) {
+    super();
+  }
+
+  begin(camera: THREE.PerspectiveCamera) {
+    camera.updateMatrixWorld();
+    this.frustum.setFromProjectionMatrix(this.scratch.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    for (const mesh of this.batches) mesh.count = 0;
+  }
+
+  submit(pose: THREE.Group, parts: CarPart[]) {
+    this.bounds.center.copy(pose.position);
+    if (!this.frustum.intersectsSphere(this.bounds)) return;
+    pose.updateMatrix();
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      let mesh = this.batches[i];
+      if (!mesh) {
+        const mat = part.material.clone();
+        mat.color.setHex(0xffffff);
+        mesh = new THREE.InstancedMesh(part.geometry, mat, this.capacity);
+        mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        mesh.frustumCulled = false; // Culled per car above.
+        mesh.count = 0;
+        this.batches[i] = mesh;
+        this.add(mesh);
+      }
+      if (!part.visible) continue;
+      mesh.setMatrixAt(mesh.count, this.scratch.multiplyMatrices(pose.matrix, part.matrix));
+      mesh.setColorAt(mesh.count, part.material.color);
+      mesh.count++;
+    }
+  }
+
+  finish() {
+    for (const mesh of this.batches) {
+      mesh.visible = mesh.count > 0;
+      if (!mesh.visible) continue;
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.instanceColor!.needsUpdate = true;
+    }
+  }
 }
 
 function makeTaperedBox(
@@ -530,8 +585,6 @@ export function createF1Car2026(mobile = false): F1Car2026Rig {
   chassisPivot.add(ersLed);
 
   // 8. 4x 18-Inch Wheels + Glowing Carbon Brake Discs + Batched Suspension Wishbones (16 -> 1 draw call!)
-  const wheelSteerPivots: THREE.Group[] = [];
-  const wheels: THREE.Group[] = [];
   const ringMat = new THREE.MeshBasicMaterial({ color: TYRE_COLORS.SOFT });
   const brakeDiscMat = new THREE.MeshBasicMaterial({ color: 0x262932 });
 
@@ -542,33 +595,51 @@ export function createF1Car2026(mobile = false): F1Car2026Rig {
     [0.87, 0.335, -1.44],
   ];
 
-  for (let wi = 0; wi < wheelPositions.length; wi++) {
-    const [x, y, z] = wheelPositions[wi];
-    const steerPivot = new THREE.Group();
-    steerPivot.position.set(x, y, z);
-
-    const wGroup = new THREE.Group();
-    wGroup.add(
-      new THREE.Mesh(S.wheelGeo, S.tyreMat),
-      new THREE.Mesh(S.rimGeo, S.carbonMat),
-      new THREE.Mesh(S.nutGeo, S.nutMat),
-      new THREE.Mesh(S.crossSpokeGeo, S.spokeMat),
-    );
-
-    // Inner glowing carbon brake disc (lights up warm orange-red during heavy Bahrain braking!)
-    const disc = new THREE.Mesh(S.brakeDiscGeo, brakeDiscMat);
-    disc.position.x = x > 0 ? -0.11 : 0.11;
-    steerPivot.add(disc);
-
-    const ring = new THREE.Mesh(S.ringGeo, ringMat);
-    ring.position.x = x > 0 ? 0.145 : -0.145;
-    wGroup.add(ring);
-
-    steerPivot.add(wGroup);
-    root.add(steerPivot);
-    if (wi < 2) wheelSteerPivots.push(steerPivot);
-    wheels.push(wGroup);
+  // Four identical wheel assemblies, six draws. Only the spokes need spin:
+  // rotating a faceted tyre or ring makes the silhouette shimmer at speed.
+  function wheelPart(geometry: THREE.BufferGeometry, material: THREE.Material) {
+    const mesh = new THREE.InstancedMesh(geometry, material, wheelPositions.length);
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.335, 0), 2.3);
+    root.add(mesh);
+    return mesh;
   }
+  const tyres = wheelPart(S.wheelGeo, S.tyreMat);
+  const rims = wheelPart(S.rimGeo, S.carbonMat);
+  const nuts = wheelPart(S.nutGeo, S.nutMat);
+  const discs = wheelPart(S.brakeDiscGeo, brakeDiscMat);
+  const rings = wheelPart(S.ringGeo, ringMat);
+  const spokes = wheelPart(S.crossSpokeGeo, S.spokeMat);
+  const steeringParts = [tyres, rims, nuts, discs, rings];
+  const axle = new THREE.Matrix4();
+  const local = new THREE.Matrix4();
+  let turn = 0;
+  let spin = 0;
+  let lastTurn = NaN;
+  let lastSpin = NaN;
+  function syncWheels() {
+    const steer = turn !== lastTurn;
+    if (!steer && spin === lastSpin) return;
+    for (let i = 0; i < wheelPositions.length; i++) {
+      const [x, y, z] = wheelPositions[i];
+      axle.makeRotationY(i < 2 ? turn : 0).setPosition(x, y, z);
+      if (steer) {
+        tyres.setMatrixAt(i, axle);
+        rims.setMatrixAt(i, axle);
+        nuts.setMatrixAt(i, axle);
+        discs.setMatrixAt(i, local.makeTranslation(x > 0 ? -0.11 : 0.11, 0, 0).premultiply(axle));
+        rings.setMatrixAt(i, local.makeTranslation(x > 0 ? 0.145 : -0.145, 0, 0).premultiply(axle));
+      }
+      spokes.setMatrixAt(i, local.makeRotationX(spin).premultiply(axle));
+    }
+    if (steer) {
+      for (const mesh of steeringParts) mesh.instanceMatrix.needsUpdate = true;
+      lastTurn = turn;
+    }
+    spokes.instanceMatrix.needsUpdate = true;
+    lastSpin = spin;
+  }
+  syncWheels();
   root.add(new THREE.Mesh(S.wishbonesGeo, S.carbonMat));
 
   // 9. Editable Sponsor Decal Slots (Sidepods L/R, Rear Wing, Nose)
@@ -619,28 +690,34 @@ export function createF1Car2026(mobile = false): F1Car2026Rig {
 
   const pose = mobile ? new VisibleGroup() : root;
   const distant = mobile ? new VisibleGroup() : null;
-  let distantWing: THREE.Mesh | undefined;
+  const parts: CarPart[] = [];
+  let distantWing: CarPart | undefined;
   if (distant) {
     distant.visible = false;
     distantWing = new THREE.Mesh(S.distantFront, primaryMat);
     distantWing.position.copy(frontWingGroup.position);
-    distant.add(
+    parts.push(
       new THREE.Mesh(S.distantDark, S.tyreMat),
       new THREE.Mesh(S.distantPrimary, primaryMat),
       new THREE.Mesh(S.distantSecondary, secondaryMat),
       new THREE.Mesh(S.chassisAccentGeo, accentMat),
       distantWing,
       ersLed.clone(),
+      contactShadow.clone(),
     );
-    pose.add(root, distant, contactShadow);
+    for (const part of parts) part.updateMatrix();
+    distant.add(...parts);
+    pose.add(root, distant);
   }
 
   return {
     root: pose,
-    setDistant(far) {
+    setDistant(far, batch) {
       if (!distant) return;
-      distant.visible = far;
+      distant.visible = far && !batch;
       root.visible = !far;
+      if (!far && pose.visible) syncWheels();
+      if (far && batch && pose.visible) batch.submit(pose, parts);
     },
     setTyreCompound(compound: TyreCompound) {
       if (compound === lastCompound) return;
@@ -710,15 +787,9 @@ export function createF1Car2026(mobile = false): F1Car2026Rig {
       bodyPitch = 0,
       rainLight = false,
     ) {
-      const angularVel = (speedKmh / 3.6 / 0.335) * dt;
-      for (const w of wheels) {
-        w.rotation.x += angularVel;
-      }
-      // Silky steering actuation: front wheels & steering wheel ease in/out (no notchy steps)
-      const wheelSteerRate = 1 - Math.exp(-dt * 8.0);
-      for (const p of wheelSteerPivots) {
-        p.rotation.y = THREE.MathUtils.lerp(p.rotation.y, steerAngle, wheelSteerRate);
-      }
+      spin = (spin + (speedKmh / 3.6 / 0.335) * dt) % (2 * Math.PI);
+      turn = THREE.MathUtils.lerp(turn, steerAngle, 1 - Math.exp(-dt * 8));
+      if (root.visible) syncWheels();
       // Steering wheel visibly turns with driver inputs!
       const rimRate = 1 - Math.exp(-dt * 9.0);
       wheelPivot.rotation.z = THREE.MathUtils.lerp(wheelPivot.rotation.z, -steerAngle * 2.2, rimRate);

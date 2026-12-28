@@ -1,9 +1,18 @@
 import { portrait } from './ui/landscape';
+import { APP_TITLE, APP_VERSION_BADGE } from './config/buildInfo';
+import {
+  buildBugReportText,
+  copyTextToClipboard,
+  initErrorLogger,
+  openBugReportModal,
+} from './ui/bugReport';
 import { wearReferenceScale } from './sim/f1Physics';
 import { initStartGate } from './ui/startGate';
 import './style.css';
 import { installPressFeedback, resizeMap, reveal } from './ui/motion';
 import { createRaceScene, type CarSimInput } from './scene/raceScene';
+import { crashedLoading3d, readPref, readRaceView, saveRaceView, writePref } from './ui/raceViewPref';
+import { createRaceMap2d } from './scene/raceMap2d';
 import {
   CIRCUITS,
   CIRCUIT_LIST,
@@ -159,7 +168,7 @@ import { getRaceEngineerById } from './data/engineersDatabase';
 import { DEFAULT_PLAYER_TEAM_SHORT, getTeamById, type TeamDbEntry } from './data/teamsDatabase';
 import { getDriverEngineerAffinity, getRaceEngineerInfoForDriver, raceEngineerEffects } from './sim/staffMarket';
 import { processFp1RookieSession } from './sim/recruitment';
-import { formatSessionDay, getRound } from './config/calendar2026';
+import { CALENDAR_ROUND_COUNT, formatSessionDay, getRound } from './config/calendar2026';
 import {
   adjustDriverEmotion,
   createTeamRadioSystem,
@@ -938,13 +947,39 @@ function tickRadio() {
   }
 }
 
+/**
+ * Team colour for text on the near-black radio card. Grey, white and black liveries (Mercedes, Haas, Audi)
+ * use their accent so the driver never looks like the white engineer; dark colours are brightened.
+ */
+function radioTeamColor(teamColor: string, accent?: string): string {
+  const parse = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+  const isHex = (hex?: string): hex is string => !!hex && /^#[0-9a-f]{6}$/i.test(hex);
+  const isNeutral = (c: number[]) => Math.max(...c) - Math.min(...c) < 45;
+  let rgb = isHex(teamColor) ? parse(teamColor) : [0, 210, 255];
+  if (isNeutral(rgb) && isHex(accent) && !isNeutral(parse(accent))) rgb = parse(accent);
+  const lum = () => rgb.reduce((sum, v, i) => {
+    const c = v / 255;
+    return sum + (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4) * [0.2126, 0.7152, 0.0722][i];
+  }, 0);
+  // Brighten within the same hue first, then mix in white if the colour is already at full strength.
+  for (let i = 0; i < 24 && lum() < 0.2 && Math.max(...rgb) < 255; i++) {
+    const gain = Math.min(1.1, 255 / Math.max(1, ...rgb));
+    rgb = rgb.map(v => Math.min(255, Math.ceil(v * gain)));
+  }
+  for (let i = 0; i < 8 && lum() < 0.2; i++) rgb = rgb.map(v => Math.round(v + (255 - v) * 0.12));
+  return `rgb(${rgb.join(', ')})`;
+}
 function showRadio(ex: RadioExchange) {
   const el = radioEl;
+  const broadcast = document.getElementById('race-stage')!.classList.contains('hud-v2');
+  const speaker = drivers[ex.driverId];
+  el.style.setProperty('--radio-team', radioTeamColor(ex.driverColor, speaker?.livery.accent));
+  document.getElementById('rt-emblem')!.textContent = speaker?.teamShort ?? '';
   const accent = ex.urgent ? '#f59e0b' : ex.driverColor;
   el.style.setProperty('--radio-accent', accent);
   document.getElementById('rt-team-bar')!.style.background = ex.driverColor;
   document.getElementById('rt-drv-code')!.textContent = ex.driverSurname;
-  document.getElementById('rt-drv-num')!.textContent = `#${ex.driverNumber}`;
+  document.getElementById('rt-drv-num')!.textContent = broadcast ? String(ex.driverNumber) : `#${ex.driverNumber}`;
   document.getElementById('rt-team-name')!.textContent = ex.teamName;
   document.getElementById('rt-drv-mood')!.textContent = ex.driverMood;
   document.getElementById('rt-tag')!.textContent = ex.tag;
@@ -963,7 +998,8 @@ function showRadio(ex: RadioExchange) {
     document.getElementById('rt-eng-name')!.textContent = `${ex.engineerName}:`;
     document.getElementById('rt-eng-line')!.textContent = `“${ex.engineerLine}”`;
     // Reveal the driver only when the engineer has finished.
-    drvLineEl.textContent = `… ${ex.driverCode} responding`;
+    // The broadcast card keeps the line hidden but laid out, so it does not resize mid-call.
+    drvLineEl.textContent = broadcast ? `“${ex.driverLine}”` : `… ${ex.driverCode} responding`;
     drvLineEl.classList.add('pending');
     waveEl.classList.add('eng-speaking');
   } else {
@@ -1121,30 +1157,36 @@ const sessionInfoEl = document.getElementById('session-info') as HTMLElement;
 const fpsEl = document.getElementById('fps-counter') as HTMLElement;
 const qualityLabelEl = document.getElementById('quality-label') as HTMLElement;
 // HUD restore point: every restyled rule is scoped to `.hud-v2`, so dropping the class brings the old HUD back at once.
-const HUD_STYLE_KEY = 'f1manager2026.hudStyle';
-const hudStyleBtn = document.getElementById('hud-style-btn') as HTMLButtonElement;
-function applyHudStyle(classic: boolean) {
-  document.getElementById('race-stage')!.classList.toggle('hud-v2', !classic);
-  hudStyleBtn.textContent = classic ? 'HUD: Lama' : 'HUD: Baru';
-  hudStyleBtn.setAttribute('aria-pressed', String(!classic));
+if (__IS_DEV_BUILD__) {
+  const HUD_STYLE_KEY = 'f1manager2026.hudStyle';
+  const hudStyleBtn = document.getElementById('hud-style-btn') as HTMLButtonElement | null;
+  const applyHudStyle = (classic: boolean) => {
+    document.getElementById('race-stage')!.classList.toggle('hud-v2', !classic);
+    if (hudStyleBtn) {
+      hudStyleBtn.textContent = classic ? 'HUD: Lama' : 'HUD: Baru';
+      hudStyleBtn.setAttribute('aria-pressed', String(!classic));
+    }
+  };
+  const readHudStyle = (): string | null => {
+    try {
+      return localStorage.getItem(HUD_STYLE_KEY);
+    } catch {
+      return null;
+    }
+  };
+  applyHudStyle(readHudStyle() === 'classic');
+  hudStyleBtn?.addEventListener('click', () => {
+    const classic = document.getElementById('race-stage')!.classList.contains('hud-v2');
+    applyHudStyle(classic);
+    try {
+      localStorage.setItem(HUD_STYLE_KEY, classic ? 'classic' : 'new');
+    } catch {
+      // Storage blocked: the choice still holds until reload.
+    }
+  });
+} else {
+  document.getElementById('race-stage')?.classList.add('hud-v2');
 }
-function readHudStyle(): string | null {
-  try {
-    return localStorage.getItem(HUD_STYLE_KEY);
-  } catch {
-    return null;
-  }
-}
-applyHudStyle(readHudStyle() === 'classic');
-hudStyleBtn.addEventListener('click', () => {
-  const classic = document.getElementById('race-stage')!.classList.contains('hud-v2');
-  applyHudStyle(classic);
-  try {
-    localStorage.setItem(HUD_STYLE_KEY, classic ? 'classic' : 'new');
-  } catch {
-    // Storage blocked: the choice still holds until reload.
-  }
-});
 
 const qualityBtn = document.getElementById('quality-btn') as HTMLButtonElement;
 const lbListEl = document.getElementById('lb-list') as HTMLElement;
@@ -1180,8 +1222,10 @@ let incidentTimeout: number | undefined;
 const physics = createF1Physics(drivers.length);
 const weather = createWeatherSystem('bahrain');
 const f1Audio = createF1Audio();
-(window as unknown as { __f1AudioDebug?: () => ReturnType<typeof f1Audio.getDebugState> }).__f1AudioDebug =
-  () => f1Audio.getDebugState();
+if (__IS_DEV_BUILD__) {
+  (window as unknown as { __f1AudioDebug?: () => ReturnType<typeof f1Audio.getDebugState> }).__f1AudioDebug =
+    () => f1Audio.getDebugState();
+}
 let prevStartLightsCount = 0;
 const prevPlayerPitPhase: [string, string] = ['NONE', 'NONE'];
 let latestWaterDepthMm = 0;
@@ -1316,7 +1360,7 @@ function applyCircuitRuntime(circuit: CircuitDefinition) {
   circuitReady = sceneCtrl.setCircuit(circuit.id, getCareerState().pitGarageOrder, () => {
     syncMinimapChrome();
     syncMinimapSize();
-    refreshCircuitDebugUi();
+    if (__IS_DEV_BUILD__) refreshCircuitDebugUi();
   });
   if (changingTrack && loadingSequence) showLoading(`Memuat ${circuit.shortLabel}…`);
   const distEl = document.getElementById('hq-distance');
@@ -1325,27 +1369,28 @@ function applyCircuitRuntime(circuit: CircuitDefinition) {
   if (padTitle) padTitle.textContent = `PITWALL BAY // ${circuit.shortLabel}`;
   const wxCircuitEl = document.getElementById('rv-circuit');
   if (wxCircuitEl) wxCircuitEl.textContent = circuit.climateKey.toUpperCase();
-  document.title = `F1 Manager Mobile 3D — ${circuit.shortLabel}`;
+  document.title = `${APP_TITLE} — ${circuit.shortLabel}`;
   document.querySelectorAll('[data-circuit-label]').forEach((el) => {
     el.textContent = circuit.shortLabel;
   });
   // 07-minimap: follow the new circuit (title + real geometry bounds/backing store) even while paused.
   syncMinimapChrome();
   syncMinimapSize();
-  refreshCircuitDebugUi();
+  if (__IS_DEV_BUILD__) refreshCircuitDebugUi();
 }
 
 /** Follows the career round's 1:1 3D circuit unless a developer QA circuit override is active. */
 function syncCircuitRuntime() {
   const circuit =
-    debugCircuitOverride === 'auto'
-      ? getCircuitForRound(activeRoundNumber)
-      : CIRCUITS[debugCircuitOverride];
+    __IS_DEV_BUILD__ && debugCircuitOverride !== 'auto'
+      ? CIRCUITS[debugCircuitOverride]
+      : getCircuitForRound(activeRoundNumber);
   applyCircuitRuntime(circuit);
 }
 
 /** Refreshes the Team HQ + QA Test Panel circuit switcher status and active buttons. */
 function refreshCircuitDebugUi() {
+  if (!__IS_DEV_BUILD__) return;
   const c = activeCircuit;
   const overrideOn = debugCircuitOverride !== 'auto';
   const status =
@@ -1366,6 +1411,7 @@ function refreshCircuitDebugUi() {
 
 /** Developer QA: switches the live 3D circuit to any registered CircuitId or returns to 'auto' (follow round). */
 function setDebugCircuit(val: string) {
+  if (!__IS_DEV_BUILD__) return;
   if (val !== 'auto' && !isCircuitId(val)) return;
   debugCircuitOverride = val;
   syncCircuitRuntime();
@@ -3042,6 +3088,7 @@ const raceDirector = createRaceDirector(drivers.length, {
 });
 
 let lastFpsShown = -1;
+let raceViewPref = readRaceView();
 const sceneCtrl = createRaceScene(
   canvas,
   minimapCanvas,
@@ -3051,6 +3098,7 @@ const sceneCtrl = createRaceScene(
       lastFpsShown = fps;
       fpsEl.textContent = String(fps);
     }
+    checkSlow3d(fps);
   },
   (carIdx, pendingSec) => {
     // Beberapa garasi ada sebelum garis: lewat garis sesaat setelah keluar bukan akhir out lap.
@@ -3427,6 +3475,7 @@ const sceneCtrl = createRaceScene(
   getCircuitIdForRound(activeRoundNumber),
   getCareerState().pitGarageOrder,
   customGarageTeam(),
+  raceViewPref === '2d',
 );
 
 function getTyreClass(t: TyreCompound): string {
@@ -3609,7 +3658,7 @@ function renderLeaderboard(force = false) {
         if (eliminated) {
           timingText = 'OUT';
         } else if (!Number.isFinite(bestLap) || bestLap <= 0) {
-          timingText = inGar ? 'GAR' : 'OUTLAP';
+          timingText = inGar ? 'GAR' : 'OUT';
         } else if (mode === 'LAP TIME' || rankIdx === 0) {
           timingText = formatLapTime(bestLap);
         } else {
@@ -3872,6 +3921,8 @@ function syncUI() {
   setText(gripDetailAirEl, `${Math.round(wx.airTempC)}°`);
   setText(gripDetailTrkEl, `${Math.round(wx.trackTempC)}°`);
   setText(gripDetailWindEl, `${Math.round(wx.windKmh)} km/h`);
+
+  tickRaceView();
 
   const sortedAll = [...drivers].sort((a, b) => a.position - b.position);
   document.getElementById('pit-center')!.classList.toggle('open', isPitPanelOpen());
@@ -4273,11 +4324,13 @@ function syncUI() {
   const wkMeta = weekend.getMeta();
   const roundInfo = getRound(activeRoundNumber);
   const dayTag = formatSessionDay(roundInfo, wkMeta.id);
-  const devSel = document.getElementById('dev-session-select') as HTMLSelectElement | null;
-  if (devSel && devSel.value !== wkMeta.id) devSel.value = wkMeta.id;
-  document.querySelectorAll<HTMLButtonElement>('#hq-dev-sessions [data-devsess]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.devsess === wkMeta.id);
-  });
+  if (__IS_DEV_BUILD__) {
+    const devSel = document.getElementById('dev-session-select') as HTMLSelectElement | null;
+    if (devSel && devSel.value !== wkMeta.id) devSel.value = wkMeta.id;
+    document.querySelectorAll<HTMLButtonElement>('#hq-dev-sessions [data-devsess]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.devsess === wkMeta.id);
+    });
+  }
   sessionInfoEl.textContent =
     wkMeta.kind === 'RACE'
       ? `${dayTag} · LAP ${Math.min(carLaps[viewedCarIdx], ACTIVE_SESSION_LAPS)}/${ACTIVE_SESSION_LAPS} · ${drivers[viewedCarIdx].code}`
@@ -5162,7 +5215,29 @@ function handleTyrePanelAction(
 
 const SETUP_KEYS: (keyof CarSetupConfig)[] = ['frontWing', 'rearWing', 'antiRoll', 'camber', 'toe'];
 
+/**
+ * The session waits while the player works on the setup. A car that was called in still has to
+ * reach the garage, so time runs until it is there. The chosen speed itself never changes, so a
+ * pause set by the player is still a pause after the tuner closes.
+ */
+let setupHoldsClock = false;
+const setupCarCalledIn = [false, false];
+
+function syncSetupClockHold() {
+  let hold = setupModalOpen && weekend.isSetupUnlocked();
+  if (!hold) {
+    setupCarCalledIn[0] = setupCarCalledIn[1] = false;
+  } else if (weekend.getMeta().kind !== 'RACE' && !weekend.isParcFermeReopened()) {
+    if (sceneCtrl.isCarInGarage(setupDriverId)) setupCarCalledIn[setupDriverId] = false;
+    else if (setupCarCalledIn[setupDriverId]) hold = false;
+  }
+  if (hold === setupHoldsClock) return;
+  setupHoldsClock = hold;
+  sceneCtrl.setSpeedMultiplier(hold ? 0 : speedMultiplier);
+}
+
 function renderSetupModal() {
+  syncSetupClockHold();
   const modal = document.getElementById('setup-modal');
   if (!modal) return;
   if (!setupModalOpen || !weekend.isSetupUnlocked()) {
@@ -5190,7 +5265,14 @@ function renderSetupModal() {
     ? `${practice.progress}${practice.feedbackLevel ? ` · "${practice.feedback}"` : ''}${practice.lastChange ? ` · Diubah AUTO: ${practice.lastChange}` : ''}`
     : '');
   const applyBtn = document.getElementById('sm-apply-btn') as HTMLButtonElement;
-  applyBtn.disabled = !inGar || !practice?.notes.length;
+  applyBtn.disabled = !inGar;
+  applyBtn.classList.toggle('hidden', !practice?.notes.length);
+  setText(
+    document.getElementById('sm-clock')!,
+    parcFermeWindow ? 'Setup boleh diubah sampai Q1'
+      : setupHoldsClock ? `Waktu sesi berhenti · ${formatClockSec(weekend.getClockSec())}`
+        : `${drivers[setupDriverId].code} menuju garasi · ${formatClockSec(weekend.getClockSec())}`,
+  );
 
   SETUP_KEYS.forEach((key, idx) => {
     const slider = document.getElementById(`sm-r-${key}`) as HTMLInputElement | null;
@@ -5203,7 +5285,7 @@ function renderSetupModal() {
     const fbEl = document.getElementById(`sm-fb-${idx}`);
     if (fbEl) {
       const a = advice?.[idx];
-      fbEl.textContent = `${practice?.isManual(key) ? 'MANUAL · ' : ''}${a?.hint ?? ''}`;
+      fbEl.textContent = `${practice?.isManual(key) ? 'Diubah sendiri · ' : ''}${a?.hint ?? ''}`;
       fbEl.className = a?.ok ? 'opt' : a?.known ? 'warn' : '';
     }
   });
@@ -5212,17 +5294,19 @@ function renderSetupModal() {
   const sendBtn = document.getElementById('sm-send-btn') as HTMLButtonElement | null;
   if (garBtn) {
     garBtn.textContent = parcFermeWindow
-      ? 'PARC FERMÉ OPENED AFTER SPRINT · TUNE BEFORE GP QUALIFYING'
+      ? 'Parc fermé dibuka setelah Sprint'
       : inGar
-        ? `${drivers[setupDriverId].code} IN GARAGE · ADJUST SLIDERS`
-        : `CALL ${drivers[setupDriverId].code} TO GARAGE TO TUNE`;
-    garBtn.disabled = inGar;
+        ? `${drivers[setupDriverId].code} di garasi · geser untuk mengubah`
+        : setupCarCalledIn[setupDriverId]
+          ? `${drivers[setupDriverId].code} sedang menuju garasi`
+          : `Panggil ${drivers[setupDriverId].code} ke garasi`;
+    garBtn.disabled = inGar || setupCarCalledIn[setupDriverId];
   }
   if (sendBtn) {
     sendBtn.disabled = !inGar;
     sendBtn.textContent = parcFermeWindow
-      ? 'SETUP SAVED · LANJUT KE Q1 →'
-      : `SEND ${drivers[setupDriverId].code} OUT (${practice?.runLaps ?? 2} LAPS) →`;
+      ? 'Simpan dan lanjut ke Q1 →'
+      : `Kirim ${drivers[setupDriverId].code} keluar (${practice?.runLaps ?? 2} lap) →`;
   }
 }
 
@@ -6614,6 +6698,7 @@ document.getElementById('lb-mode-next')?.addEventListener('click', () => {
 // Speed-Up controls (synced between Track HUD and Pitwall Monitor Bar)
 const SPD_SHORT_MQ = window.matchMedia('(orientation: landscape) and (max-height: 480px), (min-width: 700px) and (max-width: 1099px)');
 let spdCompactLast: SpeedMultiplier = 1;
+let lastViewSpeed: SpeedMultiplier = 1;
 const spdCompactEl = document.getElementById('spd-compact');
 const spdCurBtn = document.getElementById('spd-cur-btn') as HTMLButtonElement | null;
 const spdMenuEl = document.getElementById('spd-menu');
@@ -6639,11 +6724,12 @@ function syncSpdCompactUi() {
 function applySpeedMultiplier(mult: SpeedMultiplier) {
   speedMultiplier = mult;
   if (mult > 0) spdCompactLast = mult;
-  sceneCtrl.setSpeedMultiplier(mult);
+  sceneCtrl.setSpeedMultiplier(setupHoldsClock ? 0 : mult);
   document.querySelectorAll<HTMLButtonElement>('.spd-btn, .pw-spd-btn').forEach((b) => {
     b.classList.toggle('active', Number(b.dataset.spd) === mult);
   });
   syncSpdCompactUi();
+  onSpeedForRaceView(mult);
 }
 
 document.querySelectorAll<HTMLButtonElement>('.spd-btn, .pw-spd-btn').forEach((btn) => {
@@ -6797,6 +6883,182 @@ window.addEventListener('resize', scheduleMinimapSizeSync);
 window.addEventListener('orientationchange', scheduleMinimapSizeSync);
 syncMinimapChrome();
 syncMinimapSize();
+
+// ---- Tampilan balapan 3D / 2D. Pilihan pemain disimpan; 30x memakai 2D sementara, lalu kembali
+// ke 3D saat kecepatan turun. Jeda di 30x tetap 2D. Tombol 3D/2D selalu menang atas mode otomatis.
+const MAP_NAMES_KEY = 'f1manager2026.mapNames';
+const raceStageEl = document.getElementById('race-stage')!;
+const view2dCanvas = document.getElementById('view2d-canvas') as HTMLCanvasElement;
+const view2dTools = document.getElementById('view2d-tools')!;
+const view2dFollowBtn = document.getElementById('view2d-follow') as HTMLButtonElement;
+const view2dNamesBtn = document.getElementById('view2d-names') as HTMLButtonElement;
+let autoMapView = false;
+let mapViewOn = false;
+let cameraUiReady = false;
+const lightViewEl = document.getElementById('light-view-offer')!;
+let autoMapHintShown = false;
+const raceMap = createRaceMap2d(view2dCanvas, drivers, {
+  onPick: (car) => {
+    if (car !== viewedCarIdx) selectViewedDriver(car);
+  },
+  onViewChange: () => {
+    const zoomed = raceMap?.isZoomed() ?? false;
+    view2dFollowBtn.textContent = zoomed ? 'Semua' : 'Ikuti';
+    view2dFollowBtn.setAttribute('aria-pressed', String(zoomed));
+    view2dFollowBtn.title = zoomed ? 'Lihat seluruh trek' : 'Ikuti mobil pilihan dari dekat';
+    if (cameraUiReady) syncCameraUi();
+  },
+});
+
+const mapFloorEls = ['drv-box-0', 'pit-center'].map((id) => document.getElementById(id)!)
+  .concat(document.querySelector<HTMLElement>('.transport-pill')!);
+
+/** Ruang peta = bagian layar di antara klasemen, bar atas, tombol peta, dan kartu pembalap. */
+function syncMapArea() {
+  if (!mapViewOn) return;
+  const stage = raceStageEl.getBoundingClientRect();
+  const bottomOf = (id: string) => {
+    const r = document.getElementById(id)!.getBoundingClientRect();
+    return r.height ? r.bottom - stage.top : 0;
+  };
+  const lb = lbPanelEl.getBoundingClientRect();
+  const tools = view2dTools.getBoundingClientRect();
+  // Di HUD Lama tombol PIT dan kecepatan berada di atas kartu, jadi ambil yang paling tinggi.
+  let bottom = stage.height;
+  for (const el of mapFloorEls) {
+    const r = el.getBoundingClientRect();
+    if (r.height) bottom = Math.min(bottom, r.top - stage.top);
+  }
+  const garage = document.getElementById('live-fp-garage')?.getBoundingClientRect();
+  const right = Math.min(tools.left, garage?.width ? garage.left : Infinity) - stage.left;
+  raceMap.setSafeArea(
+    lb.width ? lb.right - stage.left : 0,
+    Math.max(bottomOf('flag-banner'), bottomOf('timed-session-bar')),
+    right > 0 ? right : stage.width,
+    bottom,
+  );
+}
+const mapAreaObserver = new ResizeObserver(syncMapArea);
+for (const el of [raceStageEl, lbPanelEl, view2dTools, document.getElementById('drv-box-0')!,
+  document.getElementById('flag-banner')!, document.getElementById('timed-session-bar')!]) mapAreaObserver.observe(el);
+
+function syncRaceView() {
+  // Pilihan 2D = 2D penuh, termasuk podium. Mode otomatis 30x kembali ke 3D untuk podium dan panel mobil.
+  // Peta juga tampil selama model 3D belum siap.
+  const on = !sceneCtrl.has3d() || sceneCtrl.isFlatCeremonyActive() ||
+    (!sceneCtrl.isVictoryCeremonyActive() && (raceViewPref === '2d' ||
+      (autoMapView && document.getElementById('drawer-car')!.classList.contains('hidden'))));
+  if (on === mapViewOn) return;
+  mapViewOn = on;
+  if (on) lightViewEl.classList.add('hidden');
+  raceStageEl.classList.toggle('view-2d', on);
+  document.querySelectorAll<HTMLButtonElement>('#view-switch button').forEach((b) => {
+    b.setAttribute('aria-pressed', String((b.dataset.view === '2d') === on));
+  });
+  if (on) {
+    setMinimapExpanded(false);
+    syncMapArea();
+  }
+  sceneCtrl.setMapView(on ? raceMap : null);
+  if (cameraUiReady) {
+    setCameraMenuOpen(false);
+    syncCameraUi();
+  }
+}
+
+function onSpeedForRaceView(mult: SpeedMultiplier) {
+  if (mult === 0) return;
+  const auto = mult === 30 && raceViewPref === '3d';
+  // Memilih 30x lagi setelah pemain menekan 3D tidak memaksa peta kembali.
+  if (auto && lastViewSpeed !== 30) {
+    autoMapView = true;
+    if (!autoMapHintShown && !gameMenu?.isVisible()) {
+      autoMapHintShown = true;
+      showToast('30× memakai peta 2D · ketuk 3D untuk kembali', 'info', 2600);
+    }
+  } else if (!auto) {
+    autoMapView = false;
+  }
+  lastViewSpeed = mult;
+  syncRaceView();
+}
+
+function chooseRaceView(view: '3d' | '2d', release = false) {
+  raceViewPref = view;
+  autoMapView = false;
+  saveRaceView(view);
+  // Model 3D tetap disimpan sampai sesi berikutnya supaya pemain bisa bolak-balik tanpa menunggu.
+  sceneCtrl.setLightMode(view === '2d', release);
+  if (view === '3d' && !sceneCtrl.has3d()) showToast('Menyiapkan 3D…', 'info', 1800);
+  syncRaceView();
+}
+
+document.querySelectorAll<HTMLButtonElement>('#view-switch button').forEach((b) => {
+  b.addEventListener('click', () => chooseRaceView(b.dataset.view === '2d' ? '2d' : '3d'));
+});
+view2dFollowBtn.addEventListener('click', () => raceMap.setFollow(!raceMap.isZoomed()));
+function setMapNames(all: boolean) {
+  raceMap.setAllNames(all);
+  view2dNamesBtn.setAttribute('aria-pressed', String(all));
+  view2dNamesBtn.title = all ? 'Tampilkan nama penting saja' : 'Tampilkan semua nama';
+}
+setMapNames(readPref(MAP_NAMES_KEY) !== 'key');
+view2dNamesBtn.addEventListener('click', () => {
+  const all = view2dNamesBtn.getAttribute('aria-pressed') !== 'true';
+  setMapNames(all);
+  writePref(MAP_NAMES_KEY, all ? 'all' : 'key');
+});
+syncRaceView();
+if (crashedLoading3d) {
+  // Percobaan 3D terakhir mati mendadak, jadi balapan dibuka dalam 2D. Diberitahukan sekali saat balapan tampil.
+  const tell = window.setInterval(() => {
+    if (gameMenu?.isVisible() || document.hidden) return;
+    clearInterval(tell);
+    showToast('3D gagal dimuat di HP ini, jadi balapan memakai 2D. Ketuk 3D untuk mencoba lagi.', 'info', 5000);
+  }, 1000);
+}
+
+// HP yang tidak kuat 3D: setelah sekitar 10 detik tersendat (resolusi sudah diturunkan otomatis),
+// tawarkan 2D. Hanya muncul satu kali di HP ini: dicatat saat tampil, jadi menutup, mendiamkan,
+// ganti sesi, atau memuat ulang halaman tidak memunculkannya lagi.
+const LIGHT_VIEW_KEY = 'f1manager2026.lightViewAsked';
+let slow3dSamples = 0;
+let lightViewAsked = readPref(LIGHT_VIEW_KEY) === '1';
+let lightViewTimer = 0;
+function closeLightViewOffer(use2d = false) {
+  clearTimeout(lightViewTimer);
+  lightViewEl.classList.add('hidden');
+  if (use2d) chooseRaceView('2d', true);
+}
+function checkSlow3d(fps: number) {
+  if (lightViewAsked) return;
+  if (mapViewOn || gameMenu?.isVisible() || sceneCtrl.isVictoryCeremonyActive()) {
+    slow3dSamples = 0;
+    return;
+  }
+  slow3dSamples = fps < 25 ? slow3dSamples + 1 : Math.max(0, slow3dSamples - 2);
+  if (slow3dSamples < 20) return;
+  lightViewAsked = true;
+  writePref(LIGHT_VIEW_KEY, '1');
+  lightViewEl.classList.remove('hidden');
+  lightViewTimer = window.setTimeout(() => closeLightViewOffer(), 15000);
+}
+document.getElementById('light-view-yes')!.addEventListener('click', () => closeLightViewOffer(true));
+document.getElementById('light-view-no')!.addEventListener('click', () => closeLightViewOffer());
+
+/** Dipanggil tiap syncUI: podium/panel mobil, serta perkiraan posisi kembali setelah pit. */
+function tickRaceView() {
+  syncRaceView();
+  if (!mapViewOn) return;
+  syncMapArea();
+  const d = drivers[viewedCarIdx];
+  if (weekend.getMeta().kind !== 'RACE' || !d?.isPlayer || d.dnf || rules.getFlag() !== 'GREEN' || Math.max(...carLaps) < 2) {
+    raceMap.setRejoin(-1, 0, 0);
+    return;
+  }
+  const loss = getLivePitLossSec(d);
+  raceMap.setRejoin(d.id, loss / activeCircuit.refLapSec, estimateRejoin(drivers, d.id, loss, rejoinBuf).position);
+}
 
 // Pitwall Strategy Quick Commands & Explicit Compound Picker (MON-06)
 document.getElementById('pad-cmd-pace')?.addEventListener('click', () => {
@@ -7146,12 +7408,17 @@ let activeRaceCam: CameraPreset = 'tv';
 
 // Keeps trigger text, menu highlight/check and ARIA in sync with the real active camera preset.
 function syncCameraUi() {
-  const label = CAMERA_LABELS[activeRaceCam] ?? String(activeRaceCam).toUpperCase();
+  // Di 2D menu berisi pilihan peta dan Paddock; kamera 3D terakhir tetap diingat untuk nanti.
+  const onMap = mapViewOn && activeRaceCam !== 'paddock';
+  const mapMode = raceMap.isFollowing() ? 'follow' : raceMap.isZoomed() ? 'zoom' : 'whole';
+  const label = onMap
+    ? mapMode === 'follow' ? 'Ikuti' : mapMode === 'zoom' ? 'Zoom' : 'Trek'
+    : CAMERA_LABELS[activeRaceCam] ?? String(activeRaceCam).toUpperCase();
   if (camCurLabel) camCurLabel.textContent = label;
   camCurBtn?.setAttribute('title', `Kamera · ${label}`);
   camCurBtn?.setAttribute('aria-label', `Pilih kamera · ${label}`);
   camMenuEl?.querySelectorAll<HTMLButtonElement>('.cam-opt').forEach((opt) => {
-    const on = opt.dataset.cam === activeRaceCam;
+    const on = onMap ? opt.dataset.map === mapMode : opt.dataset.cam === activeRaceCam;
     opt.classList.toggle('active', on);
     opt.setAttribute('aria-checked', String(on));
   });
@@ -7185,6 +7452,7 @@ function chooseRaceCamera(cam: CameraPreset) {
   syncUI();
 }
 
+cameraUiReady = true;
 setCameraMenuOpen(false);
 syncCameraUi();
 
@@ -7202,6 +7470,12 @@ camCurBtn?.addEventListener('click', () => {
 
 camMenuEl?.querySelectorAll<HTMLButtonElement>('.cam-opt').forEach((opt) => {
   opt.addEventListener('click', () => {
+    if (opt.dataset.map) {
+      raceMap.setFollow(opt.dataset.map === 'follow');
+      setCameraMenuOpen(false);
+      camCurBtn?.focus({ preventScroll: true });
+      return;
+    }
     chooseRaceCamera(opt.dataset.cam as CameraPreset);
   });
 });
@@ -7303,6 +7577,7 @@ function launchPostRaceCeremony(sortedDrivers: DriverState[]) {
     },
     showPostRaceResults,
   );
+  syncRaceView();
 }
 
 function showPostRaceResults() {
@@ -7320,6 +7595,7 @@ document.getElementById('ceremony-skip-btn')?.addEventListener('click', () => {
 
 /** Finish the remaining laps properly. The standalone QA podium is still a preview. */
 function triggerDevFinishPodium() {
+  if (!__IS_DEV_BUILD__) return;
   if (weekend.getMeta().kind !== 'RACE') {
     showToast('Pilih Sprint atau Race untuk menyelesaikan balapan.', 'info', 2500);
     return;
@@ -7327,7 +7603,9 @@ function triggerDevFinishPodium() {
   runFastRace(true);
 }
 
-document.getElementById('dev-finish-anim-btn')?.addEventListener('click', triggerDevFinishPodium);
+if (__IS_DEV_BUILD__) {
+  document.getElementById('dev-finish-anim-btn')?.addEventListener('click', triggerDevFinishPodium);
+}
 
 function triggerDevRaceStart() {
   syncActiveSessionLaps();
@@ -7465,7 +7743,7 @@ function openPracticeGuide() {
     <ol>
       <li>Ketuk <b>${drivers[0].code}</b> atau <b>${drivers[1].code}</b> di bar atas untuk mengirim mobil keluar garasi.</li>
       <li>Setelah 6 lap bersih, pembalap memberi masukan. Saat mobil di garasi, buka <b>Setup</b> lalu ketuk <b>Terapkan saran</b>.</li>
-      <li>Waktu sesi tetap berjalan saat Setup terbuka. Ketuk <b>Ⅱ</b> untuk jeda, atau <b>Sim</b> untuk menyelesaikan sesi langsung.</li>
+      <li>Waktu sesi berhenti selama Setup terbuka. Ketuk <b>Ⅱ</b> untuk jeda kapan saja, atau <b>Sim</b> untuk menyelesaikan sesi langsung.</li>
     </ol>
     <button class="rf-resume-btn" type="button">Mulai latihan</button>`;
   dialog.querySelector('button')!.onclick = () => dialog.close();
@@ -7489,6 +7767,7 @@ function startWeekendSession(
     const idx = weekend.getSchedule().findIndex((s) => s.id === targetId);
     if (idx >= 0) weekend.initSessionStage(idx);
   }
+  sceneCtrl.setLightMode(raceViewPref === '2d', true);
   syncActiveSessionLaps();
   const meta = weekend.getMeta();
   if (raceSessionStarted && !gameMenu?.isVisible() && opts?.openStrategyPlanner !== false) {
@@ -7686,7 +7965,7 @@ function sendOrRecallTimedCar(carIdx: 0 | 1) {
 
 function devJumpToSession(sessionId: WeekendSessionId) {
   raceSessionStarted = true;
-  closeQaPanel();
+  if (__IS_DEV_BUILD__) closeQaPanel();
   gameMenu?.hide();
   sceneCtrl.setRenderPaused(false);
   document.getElementById('drawer-team')?.classList.add('hidden');
@@ -7696,22 +7975,24 @@ function devJumpToSession(sessionId: WeekendSessionId) {
   });
   hudPanels.close();
   startWeekendSession(sessionId);
-  showToast(`DEV JUMP · ${sessionId}`, 'info', 1800);
+  showToast(__IS_DEV_BUILD__ ? `DEV JUMP · ${sessionId}` : `SESI · ${sessionId}`, 'info', 1800);
 }
 
-document.getElementById('dev-session-select')?.addEventListener('change', (e) => {
-  const sid = (e.target as HTMLSelectElement).value as WeekendSessionId;
-  if (sid) devJumpToSession(sid);
-});
-
-document.querySelectorAll<HTMLButtonElement>('#hq-dev-sessions [data-devsess]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const sid = btn.dataset.devsess as WeekendSessionId | undefined;
+if (__IS_DEV_BUILD__) {
+  document.getElementById('dev-session-select')?.addEventListener('change', (e) => {
+    const sid = (e.target as HTMLSelectElement).value as WeekendSessionId;
     if (sid) devJumpToSession(sid);
   });
-});
 
-document.getElementById('dev-reset-start-btn')?.addEventListener('click', () => startWeekendSession());
+  document.querySelectorAll<HTMLButtonElement>('#hq-dev-sessions [data-devsess]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const sid = btn.dataset.devsess as WeekendSessionId | undefined;
+      if (sid) devJumpToSession(sid);
+    });
+  });
+
+  document.getElementById('dev-reset-start-btn')?.addEventListener('click', () => startWeekendSession());
+}
 
 // MON-06 Sub-tab (Engineer Log / FIA Stewards / Pit Times) & Post-Race & Replay PiP Listeners
 window.addEventListener('pagehide', sceneCtrl.stopIncidentReplay);
@@ -7808,7 +8089,9 @@ document.getElementById('sm-apply-btn')?.addEventListener('click', () => {
 });
 document.getElementById('sm-garage-note')?.addEventListener('click', () => {
   if (!sceneCtrl.isCarInGarage(setupDriverId)) {
+    setupCarCalledIn[setupDriverId] = true;
     sendOrRecallTimedCar(setupDriverId);
+    renderSetupModal();
   }
 });
 document.getElementById('sm-send-btn')?.addEventListener('click', () => {
@@ -7896,12 +8179,14 @@ function toggleAutoManage() {
     topAutoBtn.textContent = autoManagePlayer ? '🤖 AUTO ON' : '🤖 AUTO';
     topAutoBtn.setAttribute('aria-pressed', String(autoManagePlayer));
   }
-  const hqAutoBtn = document.getElementById('hq-auto-btn');
-  hqAutoBtn?.classList.toggle('active', autoManagePlayer);
-  if (hqAutoBtn) {
-    hqAutoBtn.textContent = autoManagePlayer
-      ? 'AUTO MGR (PLAYER TEAM AI): ON'
-      : 'AUTO MGR (PLAYER TEAM AI): OFF';
+  if (__IS_DEV_BUILD__) {
+    const hqAutoBtn = document.getElementById('hq-auto-btn');
+    hqAutoBtn?.classList.toggle('active', autoManagePlayer);
+    if (hqAutoBtn) {
+      hqAutoBtn.textContent = autoManagePlayer
+        ? 'AUTO MGR (PLAYER TEAM AI): ON'
+        : 'AUTO MGR (PLAYER TEAM AI): OFF';
+    }
   }
   showToast(
     autoManagePlayer
@@ -7916,10 +8201,12 @@ function toggleAutoManage() {
 }
 
 document.getElementById('auto-mgr-btn')?.addEventListener('click', toggleAutoManage);
-document.getElementById('hq-auto-btn')?.addEventListener('click', toggleAutoManage);
+if (__IS_DEV_BUILD__) {
+  document.getElementById('hq-auto-btn')?.addEventListener('click', toggleAutoManage);
+}
 
 /**
- * DEV QA: requests a team order swap between two cars (shared by driver-card button & QA panel;
+ * Requests a team order swap between two cars (shared by driver-card button & QA panel;
  * driver psychology may accept or refuse depending on ego / emotion / gap).
  */
 function requestTeamSwap(i: number, mateIdx: number) {
@@ -7969,323 +8256,325 @@ function requestTeamSwap(i: number, mateIdx: number) {
 }
 
 /** DEV QA: FIA race control / flags / grip test actions (shared by HQ drawer + QA Test Panel). */
-function qaRaceControl(action: string, btn?: HTMLButtonElement | null) {
-  if (action === 'start') {
-    triggerDevRaceStart();
-  } else if (action === 'green') {
-    rules.triggerFlag('GREEN');
-  } else if (action === 'vsc') {
-    rules.triggerFlag(rules.getFlag() === 'VSC' || rules.getFlag() === 'VSC_ENDING' ? 'GREEN' : 'VSC');
-  } else if (action === 'sc') {
-    rules.triggerFlag(rules.getFlag() === 'SC' || rules.getFlag() === 'SC_IN' ? 'GREEN' : 'SC');
-  } else if (action === 'red') {
-    rules.triggerFlag('RED');
-  } else if (action === 'chequered') {
-    rules.triggerFlag('CHEQUERED');
-  } else if (action === 'rain-sc') {
-    rainScCooldownSec = 0;
-    rules.triggerFlag('SC');
-    showToast('QA RACE CONTROL · RAIN SAFETY CAR TRIGGERED', 'warn', 2200);
-  } else if (action === 'grip') {
-    rules.setGrip(rules.getGrip() === 'NORMAL' ? 'LOW_GRIP' : 'NORMAL');
-    if (btn) btn.classList.toggle('active', rules.getGrip() === 'LOW_GRIP');
-  }
-  if (action !== 'grip') closeHqDrawer();
-  syncUI();
-}
-
-// Race Director 2026 Rules Test Controls (in HQ Drawer)
-document.querySelectorAll<HTMLButtonElement>('#rd-controls .seg-btn').forEach((btn) => {
-  btn.addEventListener('click', () => qaRaceControl(btn.dataset.rd ?? '', btn));
-});
-
-/** DEV QA: automated pit stop test for the currently viewed car (optional front-wing repair). */
-function qaRunPitTest(repairWing: boolean) {
-  const leaderLap = Math.max(...carLaps);
-  const targetIdx = viewedCarIdx;
-  const d = drivers[targetIdx];
-  d.dnf = false;
-  if (repairWing) d.damage.frontWing = 38;
-  const wx = weather.getSnapshot(leaderLap);
-  const nextCmpd: TyreCompound =
-    wx.recommendedTyre === 'WET'
-      ? 'WET'
-      : wx.recommendedTyre === 'INTER'
-        ? 'INTER'
-        : d.tyre === 'SOFT'
-          ? 'MEDIUM'
-          : 'SOFT';
-  d.pendingPitCompound = nextCmpd;
-  d.pitRequested = true;
-  d.repairRequested = repairWing;
-  carLapCleanFull[targetIdx] = false;
-  sceneCtrl.triggerTestPitStop(targetIdx, nextCmpd, repairWing);
-  ensureTrackCamera();
-  closeHqDrawer();
-  showToast(`QA TEST PIT · ${d.code} -> ${nextCmpd}${repairWing ? ' + WING REPAIR' : ''}`, 'info', 2600);
-}
-
-/** DEV QA: same-team double-stack pit stop test for player cars 0 & 1. */
-function qaRunDoubleStack() {
-  const leaderLap = Math.max(...carLaps);
-  const wx = weather.getSnapshot(leaderLap);
-  const cmpdA: TyreCompound =
-    wx.recommendedTyre === 'WET'
-      ? 'WET'
-      : wx.recommendedTyre === 'INTER'
-        ? 'INTER'
-        : drivers[0].tyre === 'SOFT'
-          ? 'MEDIUM'
-          : 'SOFT';
-  const cmpdB: TyreCompound =
-    wx.recommendedTyre === 'WET'
-      ? 'WET'
-      : wx.recommendedTyre === 'INTER'
-        ? 'INTER'
-        : drivers[1].tyre === 'HARD'
-          ? 'MEDIUM'
-          : 'HARD';
-  drivers[0].dnf = false;
-  drivers[1].dnf = false;
-  drivers[0].pendingPitCompound = cmpdA;
-  drivers[1].pendingPitCompound = cmpdB;
-  drivers[0].pitRequested = true;
-  drivers[1].pitRequested = true;
-  carLapCleanFull[0] = false;
-  carLapCleanFull[1] = false;
-  sceneCtrl.triggerDoubleStackTest(0, 1, cmpdA, cmpdB);
-  viewedCarIdx = 0;
-  ensureTrackCamera();
-  closeHqDrawer();
-  showToast(`QA DOUBLE STACK · ${getCareerState().playerTeamId} (${drivers[0].code} & ${drivers[1].code})`, 'info', 2600);
-}
-
-/** DEV QA: opens the post-race classification modal for layout testing. */
-function qaShowResults() {
-  postRaceOpen = true;
-  closeHqDrawer();
-  renderPostRaceModal();
-}
-
-/** DEV QA: previews the 2-phase Parc Fermé + podium ceremony with the current standings. */
-function qaShowPodium() {
-  const sortedNow = [...drivers].sort((a, b) => a.position - b.position);
-  launchPostRaceCeremony(sortedNow);
-}
-
-/** DEV QA: forces a weather condition for the next 18 laps from the current leader lap. */
-function qaForceWeather(wxKind: WeatherCondition) {
-  const leaderLap = Math.max(...carLaps);
-  weather.setForcedCondition(wxKind, leaderLap);
-  const nextWx = weather.getSnapshot(leaderLap);
-  sceneCtrl.setWeatherVisual(nextWx.rainIntensity, nextWx.cloudCover, nextWx.waterDepthMm);
-  ensureTrackCamera();
-  closeHqDrawer();
-  showToast(`WEATHER LAB · ${WX_SHORT[wxKind]} (${nextWx.waterDepthMm.toFixed(1)}mm)`, 'info', 2600);
-}
-
-// HQ QA Lab: Automated Pit Stop + Weather Conditions
-document.querySelectorAll<HTMLButtonElement>('#hq-pit-weather .seg-btn').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const testKind = btn.dataset.test;
-    const wxKind = btn.dataset.wx as WeatherCondition | undefined;
-    if (testKind === 'pit') qaRunPitTest(false);
-    else if (testKind === 'pit-wing') qaRunPitTest(true);
-    else if (testKind === 'double-stack') qaRunDoubleStack();
-    else if (testKind === 'results') qaShowResults();
-    else if (testKind === 'podium') qaShowPodium();
-    else if (wxKind) qaForceWeather(wxKind);
-    syncUI();
-  });
-});
-
-/** DEV QA: triggers a crash / incident animation + replay PiP on the currently viewed car. */
-function qaCrashTest(kind: TestIncidentKind) {
-  const targetIdx = viewedCarIdx;
-  const d = drivers[targetIdx];
-  if (kind === 'WING_BREAK') {
-    d.dnf = false;
-    d.damage.frontWing = 34;
-    showToast(`QA ANIM · ${d.code} FRONT WING BREAK`, 'warn', 2600);
-  } else if (kind === 'WHEEL_CONTACT') {
-    d.dnf = false;
-    d.damage.frontWing = 68;
-    d.damage.suspension = 78;
-    showToast(`QA ANIM · ${d.code} WHEEL CONTACT SPIN`, 'warn', 2600);
-  } else if (kind === 'WALL_CRASH') {
-    d.damage.frontWing = 15;
-    d.damage.suspension = 18;
-    d.dnf = true;
-    rules.triggerFlag('SC');
-    showToast(`QA ANIM · ${d.code} WALL CRASH (DNF) · SC`, 'penalty', 2800);
-  } else if (kind === 'LOCKUP_WIDE') {
-    d.dnf = false;
-    d.tyreLife = Math.max(5, d.tyreLife - 4);
-    if (d.id === viewedCarIdx) viewedLockupIntensity = 1.0;
-    showToast(`QA ANIM · ${d.code} LOCKUP & RUN WIDE`, 'warn', 2400);
-  } else if (kind === 'SPIN_360') {
-    d.dnf = false;
-    if (d.id === viewedCarIdx) viewedLockupIntensity = 1.0;
-    showToast(`QA ANIM · ${d.code} 360° SPIN RECOVERY`, 'warn', 2400);
-  } else if (kind === 'PU_FAILURE') {
-    d.damage.powerUnit = 10;
-    d.dnf = true;
-    rules.triggerFlag('VSC');
-    showToast(`QA ANIM · ${d.code} PU SMOKE FAILURE (DNF) · VSC`, 'penalty', 2800);
-  }
-  sceneCtrl.triggerTestIncident(targetIdx, kind);
-  sceneCtrl.triggerIncidentReplay(
-    targetIdx,
-    `REPLAY · ${kind.replace('_', ' ')}`,
-    `L${carLaps[targetIdx]} · ${d.code} QA INCIDENT CHECK`,
-  );
-  ensureTrackCamera();
-  closeHqDrawer();
-  syncUI();
-}
-
-// HQ QA Lab: All 6 Crash & Incident Animations
-document.querySelectorAll<HTMLButtonElement>('#hq-crash-lab .seg-btn').forEach((btn) => {
-  btn.addEventListener('click', () => qaCrashTest(btn.dataset.crash as TestIncidentKind));
-});
-
-// ============================================================================
-// DEVELOPER QA TEST PANEL (DEBUG · track switcher + all gameplay feature tests)
-// ============================================================================
 function closeQaPanel() {
+  if (!__IS_DEV_BUILD__) return;
   document.getElementById('dev-qa-panel')?.classList.add('hidden');
 }
 
-function openQaPanel() {
-  closeHqDrawer();
-  refreshCircuitDebugUi();
-  document.getElementById('dev-qa-panel')?.classList.remove('hidden');
-}
+if (__IS_DEV_BUILD__) {
+  const qaRaceControl = (action: string, btn?: HTMLButtonElement | null) => {
+    if (action === 'start') {
+      triggerDevRaceStart();
+    } else if (action === 'green') {
+      rules.triggerFlag('GREEN');
+    } else if (action === 'vsc') {
+      rules.triggerFlag(rules.getFlag() === 'VSC' || rules.getFlag() === 'VSC_ENDING' ? 'GREEN' : 'VSC');
+    } else if (action === 'sc') {
+      rules.triggerFlag(rules.getFlag() === 'SC' || rules.getFlag() === 'SC_IN' ? 'GREEN' : 'SC');
+    } else if (action === 'red') {
+      rules.triggerFlag('RED');
+    } else if (action === 'chequered') {
+      rules.triggerFlag('CHEQUERED');
+    } else if (action === 'rain-sc') {
+      rainScCooldownSec = 0;
+      rules.triggerFlag('SC');
+      showToast('QA RACE CONTROL · RAIN SAFETY CAR TRIGGERED', 'warn', 2200);
+    } else if (action === 'grip') {
+      rules.setGrip(rules.getGrip() === 'NORMAL' ? 'LOW_GRIP' : 'NORMAL');
+      if (btn) btn.classList.toggle('active', rules.getGrip() === 'LOW_GRIP');
+    }
+    if (action !== 'grip') closeHqDrawer();
+    syncUI();
+  };
 
-document.getElementById('hq-open-qa-panel-btn')?.addEventListener('click', openQaPanel);
-document.getElementById('dev-qa-close-btn')?.addEventListener('click', closeQaPanel);
-document.getElementById('dev-qa-panel')?.addEventListener('click', (e) => {
-  if (e.target === e.currentTarget) closeQaPanel();
-});
+  // Race Director 2026 Rules Test Controls (in HQ Drawer)
+  document.querySelectorAll<HTMLButtonElement>('#rd-controls .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => qaRaceControl(btn.dataset.rd ?? '', btn));
+  });
 
-// 0) Shared circuit switcher (Team HQ inline buttons + QA panel buttons)
-// Populate DEV/QA circuit switcher buttons dynamically from the live circuit registry.
-function renderCircuitSwitcherButtons() {
-  const hqWrap = document.getElementById('hq-circuit-switch');
-  if (hqWrap) {
-    hqWrap.innerHTML =
-      CIRCUIT_LIST.map(
-        (c) =>
-          `<button class="seg-btn qa-cyan" data-circuit="${c.id}" type="button">R${c.round} ${c.id.toUpperCase()} 1:1</button>`,
-      ).join('') +
-      '<button class="seg-btn qa-warn" data-circuit="auto" type="button">FOLLOW ROUND</button>';
-  }
-  const qaWrap = document.getElementById('dev-qa-circuits');
-  if (qaWrap) {
-    qaWrap.innerHTML =
-      CIRCUIT_LIST.map((c) => {
-        const laps = computeRaceLaps(c.lengthM, ACTIVE_REGULATIONS);
-        return `<button class="seg-btn qa-cyan" data-qa-circuit="${c.id}" type="button">R${c.round} · ${c.shortLabel} · ${(c.lengthM / 1000).toFixed(3)} km · ${laps}L</button>`;
-      }).join('') +
-      '<button class="seg-btn qa-warn" data-qa-circuit="auto" type="button">FOLLOW CAREER ROUND</button>';
-  }
-}
-renderCircuitSwitcherButtons();
-document.getElementById('hq-circuit-switch')?.addEventListener('click', (e) => {
-  const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-circuit]');
-  if (btn?.dataset.circuit) setDebugCircuit(btn.dataset.circuit);
-});
-document.getElementById('dev-qa-circuits')?.addEventListener('click', (e) => {
-  const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-qa-circuit]');
-  if (btn?.dataset.qaCircuit) setDebugCircuit(btn.dataset.qaCircuit);
-});
+  /** DEV QA: automated pit stop test for the currently viewed car (optional front-wing repair). */
+  const qaRunPitTest = (repairWing: boolean) => {
+    const leaderLap = Math.max(...carLaps);
+    const targetIdx = viewedCarIdx;
+    const d = drivers[targetIdx];
+    d.dnf = false;
+    if (repairWing) d.damage.frontWing = 38;
+    const wx = weather.getSnapshot(leaderLap);
+    const nextCmpd: TyreCompound =
+      wx.recommendedTyre === 'WET'
+        ? 'WET'
+        : wx.recommendedTyre === 'INTER'
+          ? 'INTER'
+          : d.tyre === 'SOFT'
+            ? 'MEDIUM'
+            : 'SOFT';
+    d.pendingPitCompound = nextCmpd;
+    d.pitRequested = true;
+    d.repairRequested = repairWing;
+    carLapCleanFull[targetIdx] = false;
+    sceneCtrl.triggerTestPitStop(targetIdx, nextCmpd, repairWing);
+    ensureTrackCamera();
+    closeHqDrawer();
+    showToast(`QA TEST PIT · ${d.code} -> ${nextCmpd}${repairWing ? ' + WING REPAIR' : ''}`, 'info', 2600);
+  };
 
-// 1) Panel: weekend session jump (closes panel so the 3D session is visible)
-document
-  .querySelectorAll<HTMLButtonElement>('#dev-qa-sessions [data-qa-sess], #dev-qa-sessions2 [data-qa-sess]')
-  .forEach((btn) => {
+  /** DEV QA: same-team double-stack pit stop test for player cars 0 & 1. */
+  const qaRunDoubleStack = () => {
+    const leaderLap = Math.max(...carLaps);
+    const wx = weather.getSnapshot(leaderLap);
+    const cmpdA: TyreCompound =
+      wx.recommendedTyre === 'WET'
+        ? 'WET'
+        : wx.recommendedTyre === 'INTER'
+          ? 'INTER'
+          : drivers[0].tyre === 'SOFT'
+            ? 'MEDIUM'
+            : 'SOFT';
+    const cmpdB: TyreCompound =
+      wx.recommendedTyre === 'WET'
+        ? 'WET'
+        : wx.recommendedTyre === 'INTER'
+          ? 'INTER'
+          : drivers[1].tyre === 'HARD'
+            ? 'MEDIUM'
+            : 'HARD';
+    drivers[0].dnf = false;
+    drivers[1].dnf = false;
+    drivers[0].pendingPitCompound = cmpdA;
+    drivers[1].pendingPitCompound = cmpdB;
+    drivers[0].pitRequested = true;
+    drivers[1].pitRequested = true;
+    carLapCleanFull[0] = false;
+    carLapCleanFull[1] = false;
+    sceneCtrl.triggerDoubleStackTest(0, 1, cmpdA, cmpdB);
+    viewedCarIdx = 0;
+    ensureTrackCamera();
+    closeHqDrawer();
+    showToast(`QA DOUBLE STACK · ${getCareerState().playerTeamId} (${drivers[0].code} & ${drivers[1].code})`, 'info', 2600);
+  };
+
+  /** DEV QA: opens the post-race classification modal for layout testing. */
+  const qaShowResults = () => {
+    postRaceOpen = true;
+    closeHqDrawer();
+    renderPostRaceModal();
+  };
+
+  /** DEV QA: previews the 2-phase Parc Fermé + podium ceremony with the current standings. */
+  const qaShowPodium = () => {
+    const sortedNow = [...drivers].sort((a, b) => a.position - b.position);
+    launchPostRaceCeremony(sortedNow);
+  };
+
+  /** DEV QA: forces a weather condition for the next 18 laps from the current leader lap. */
+  const qaForceWeather = (wxKind: WeatherCondition) => {
+    const leaderLap = Math.max(...carLaps);
+    weather.setForcedCondition(wxKind, leaderLap);
+    const nextWx = weather.getSnapshot(leaderLap);
+    sceneCtrl.setWeatherVisual(nextWx.rainIntensity, nextWx.cloudCover, nextWx.waterDepthMm);
+    ensureTrackCamera();
+    closeHqDrawer();
+    showToast(`WEATHER LAB · ${WX_SHORT[wxKind]} (${nextWx.waterDepthMm.toFixed(1)}mm)`, 'info', 2600);
+  };
+
+  // HQ QA Lab: Automated Pit Stop + Weather Conditions
+  document.querySelectorAll<HTMLButtonElement>('#hq-pit-weather .seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const sid = btn.dataset.qaSess as WeekendSessionId | undefined;
-      if (!sid) return;
-      devJumpToSession(sid);
+      const testKind = btn.dataset.test;
+      const wxKind = btn.dataset.wx as WeatherCondition | undefined;
+      if (testKind === 'pit') qaRunPitTest(false);
+      else if (testKind === 'pit-wing') qaRunPitTest(true);
+      else if (testKind === 'double-stack') qaRunDoubleStack();
+      else if (testKind === 'results') qaShowResults();
+      else if (testKind === 'podium') qaShowPodium();
+      else if (wxKind) qaForceWeather(wxKind);
+      syncUI();
     });
   });
 
-// 2) Panel: race flow (standing start / restart session / finish-podium preview)
-document.querySelectorAll<HTMLButtonElement>('#dev-qa-raceflow [data-qa-flow]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const flow = btn.dataset.qaFlow;
-    closeQaPanel();
-    if (flow === 'start') {
-      triggerDevRaceStart();
-      showToast('DEV QA · STANDING START ARMED', 'info', 1800);
-    } else if (flow === 'restart') {
-      startWeekendSession();
-      showToast('DEV QA · SESSION RESTARTED', 'info', 1800);
-    } else if (flow === 'finish') {
-      triggerDevFinishPodium();
+  /** DEV QA: triggers a crash / incident animation + replay PiP on the currently viewed car. */
+  const qaCrashTest = (kind: TestIncidentKind) => {
+    const targetIdx = viewedCarIdx;
+    const d = drivers[targetIdx];
+    if (kind === 'WING_BREAK') {
+      d.dnf = false;
+      d.damage.frontWing = 34;
+      showToast(`QA ANIM · ${d.code} FRONT WING BREAK`, 'warn', 2600);
+    } else if (kind === 'WHEEL_CONTACT') {
+      d.dnf = false;
+      d.damage.frontWing = 68;
+      d.damage.suspension = 78;
+      showToast(`QA ANIM · ${d.code} WHEEL CONTACT SPIN`, 'warn', 2600);
+    } else if (kind === 'WALL_CRASH') {
+      d.damage.frontWing = 15;
+      d.damage.suspension = 18;
+      d.dnf = true;
+      rules.triggerFlag('SC');
+      showToast(`QA ANIM · ${d.code} WALL CRASH (DNF) · SC`, 'penalty', 2800);
+    } else if (kind === 'LOCKUP_WIDE') {
+      d.dnf = false;
+      d.tyreLife = Math.max(5, d.tyreLife - 4);
+      if (d.id === viewedCarIdx) viewedLockupIntensity = 1.0;
+      showToast(`QA ANIM · ${d.code} LOCKUP & RUN WIDE`, 'warn', 2400);
+    } else if (kind === 'SPIN_360') {
+      d.dnf = false;
+      if (d.id === viewedCarIdx) viewedLockupIntensity = 1.0;
+      showToast(`QA ANIM · ${d.code} 360° SPIN RECOVERY`, 'warn', 2400);
+    } else if (kind === 'PU_FAILURE') {
+      d.damage.powerUnit = 10;
+      d.dnf = true;
+      rules.triggerFlag('VSC');
+      showToast(`QA ANIM · ${d.code} PU SMOKE FAILURE (DNF) · VSC`, 'penalty', 2800);
     }
+    sceneCtrl.triggerTestIncident(targetIdx, kind);
+    sceneCtrl.triggerIncidentReplay(
+      targetIdx,
+      `REPLAY · ${kind.replace('_', ' ')}`,
+      `L${carLaps[targetIdx]} · ${d.code} QA INCIDENT CHECK`,
+    );
+    ensureTrackCamera();
+    closeHqDrawer();
     syncUI();
+  };
+
+  // HQ QA Lab: All 6 Crash & Incident Animations
+  document.querySelectorAll<HTMLButtonElement>('#hq-crash-lab .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => qaCrashTest(btn.dataset.crash as TestIncidentKind));
   });
-});
 
-// 3) Panel: race control + weather overrides (panel stays open for repeat testing)
-document.querySelectorAll<HTMLButtonElement>('#dev-qa-rc [data-qa-rc]').forEach((btn) => {
-  btn.addEventListener('click', () => qaRaceControl(btn.dataset.qaRc ?? '', btn));
-});
-document.querySelectorAll<HTMLButtonElement>('#dev-qa-weather [data-qa-wx]').forEach((btn) => {
-  btn.addEventListener('click', () => qaForceWeather(btn.dataset.qaWx as WeatherCondition));
-});
+  // ============================================================================
+  // DEVELOPER QA TEST PANEL (DEBUG · track switcher + all gameplay feature tests)
+  // ============================================================================
+  const openQaPanel = () => {
+    closeHqDrawer();
+    refreshCircuitDebugUi();
+    document.getElementById('dev-qa-panel')?.classList.remove('hidden');
+  };
 
-// 4) Panel: pit stop / classification / podium
-document.querySelectorAll<HTMLButtonElement>('#dev-qa-pits [data-qa-pit]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const k = btn.dataset.qaPit;
-    closeQaPanel();
-    if (k === 'pit') qaRunPitTest(false);
-    else if (k === 'pit-wing') qaRunPitTest(true);
-    else if (k === 'double-stack') qaRunDoubleStack();
-    else if (k === 'results') qaShowResults();
-    else if (k === 'podium') qaShowPodium();
-    syncUI();
+  document.getElementById('hq-open-qa-panel-btn')?.addEventListener('click', openQaPanel);
+  document.getElementById('dev-qa-close-btn')?.addEventListener('click', closeQaPanel);
+  document.getElementById('dev-qa-panel')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) closeQaPanel();
   });
-});
 
-// 5) Panel: crash & incident animation lab
-document.querySelectorAll<HTMLButtonElement>('#dev-qa-crash [data-qa-crash]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const kind = btn.dataset.qaCrash as TestIncidentKind;
-    closeQaPanel();
-    qaCrashTest(kind);
-  });
-});
-
-// 6) Panel: driver / team / career utilities
-document.querySelectorAll<HTMLButtonElement>('#dev-qa-utils [data-qa-util]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const util = btn.dataset.qaUtil;
-    if (util === 'auto') {
-      toggleAutoManage();
-    } else if (util === 'swap') {
-      requestTeamSwap(0, 1);
-    } else if (util === 'next-cam') {
-      const order: CameraPreset[] = ['tv', 'top', 'heli', 'tcam', 'chase'];
-      const next = order[(order.indexOf(activeRaceCam) + 1) % order.length];
-      applyRaceCamera(next);
-      showToast(`QA CAMERA · ${next.toUpperCase()}`, 'info', 1600);
-    } else if (util === 'close-hub') {
-      closeQaPanel();
-      document.getElementById('drawer-team')?.classList.remove('hidden');
-    } else if (util === 'reset-career') {
-      debugCircuitOverride = 'auto';
-      closeQaPanel();
-      gameMenu?.resetCareer();
-      syncCircuitRuntime();
-      showToast('DEV QA · CAREER RESET → R4 BAHRAIN', 'info', 2600);
+  // 0) Shared circuit switcher (Team HQ inline buttons + QA panel buttons)
+  const renderCircuitSwitcherButtons = () => {
+    const hqWrap = document.getElementById('hq-circuit-switch');
+    if (hqWrap) {
+      hqWrap.innerHTML =
+        CIRCUIT_LIST.map(
+          (c) =>
+            `<button class="seg-btn qa-cyan" data-circuit="${c.id}" type="button">R${c.round} ${c.id.toUpperCase()} 1:1</button>`,
+        ).join('') +
+        '<button class="seg-btn qa-warn" data-circuit="auto" type="button">FOLLOW ROUND</button>';
     }
-    syncUI();
+    const qaWrap = document.getElementById('dev-qa-circuits');
+    if (qaWrap) {
+      qaWrap.innerHTML =
+        CIRCUIT_LIST.map((c) => {
+          const laps = computeRaceLaps(c.lengthM, ACTIVE_REGULATIONS);
+          return `<button class="seg-btn qa-cyan" data-qa-circuit="${c.id}" type="button">R${c.round} · ${c.shortLabel} · ${(c.lengthM / 1000).toFixed(3)} km · ${laps}L</button>`;
+        }).join('') +
+        '<button class="seg-btn qa-warn" data-qa-circuit="auto" type="button">FOLLOW CAREER ROUND</button>';
+    }
+  };
+  renderCircuitSwitcherButtons();
+  document.getElementById('hq-circuit-switch')?.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-circuit]');
+    if (btn?.dataset.circuit) setDebugCircuit(btn.dataset.circuit);
   });
-});
+  document.getElementById('dev-qa-circuits')?.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-qa-circuit]');
+    if (btn?.dataset.qaCircuit) setDebugCircuit(btn.dataset.qaCircuit);
+  });
+
+  // 1) Panel: weekend session jump
+  document
+    .querySelectorAll<HTMLButtonElement>('#dev-qa-sessions [data-qa-sess], #dev-qa-sessions2 [data-qa-sess]')
+    .forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sid = btn.dataset.qaSess as WeekendSessionId | undefined;
+        if (!sid) return;
+        devJumpToSession(sid);
+      });
+    });
+
+  // 2) Panel: race flow
+  document.querySelectorAll<HTMLButtonElement>('#dev-qa-raceflow [data-qa-flow]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const flow = btn.dataset.qaFlow;
+      closeQaPanel();
+      if (flow === 'start') {
+        triggerDevRaceStart();
+        showToast('DEV QA · STANDING START ARMED', 'info', 1800);
+      } else if (flow === 'restart') {
+        startWeekendSession();
+        showToast('DEV QA · SESSION RESTARTED', 'info', 1800);
+      } else if (flow === 'finish') {
+        triggerDevFinishPodium();
+      }
+      syncUI();
+    });
+  });
+
+  // 3) Panel: race control + weather overrides
+  document.querySelectorAll<HTMLButtonElement>('#dev-qa-rc [data-qa-rc]').forEach((btn) => {
+    btn.addEventListener('click', () => qaRaceControl(btn.dataset.qaRc ?? '', btn));
+  });
+  document.querySelectorAll<HTMLButtonElement>('#dev-qa-weather [data-qa-wx]').forEach((btn) => {
+    btn.addEventListener('click', () => qaForceWeather(btn.dataset.qaWx as WeatherCondition));
+  });
+
+  // 4) Panel: pit stop / classification / podium
+  document.querySelectorAll<HTMLButtonElement>('#dev-qa-pits [data-qa-pit]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const k = btn.dataset.qaPit;
+      closeQaPanel();
+      if (k === 'pit') qaRunPitTest(false);
+      else if (k === 'pit-wing') qaRunPitTest(true);
+      else if (k === 'double-stack') qaRunDoubleStack();
+      else if (k === 'results') qaShowResults();
+      else if (k === 'podium') qaShowPodium();
+      syncUI();
+    });
+  });
+
+  // 5) Panel: crash & incident animation lab
+  document.querySelectorAll<HTMLButtonElement>('#dev-qa-crash [data-qa-crash]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const kind = btn.dataset.qaCrash as TestIncidentKind;
+      closeQaPanel();
+      qaCrashTest(kind);
+    });
+  });
+
+  // 6) Panel: driver / team / career utilities
+  document.querySelectorAll<HTMLButtonElement>('#dev-qa-utils [data-qa-util]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const util = btn.dataset.qaUtil;
+      if (util === 'auto') {
+        toggleAutoManage();
+      } else if (util === 'swap') {
+        requestTeamSwap(0, 1);
+      } else if (util === 'next-cam') {
+        const order: CameraPreset[] = ['tv', 'top', 'heli', 'tcam', 'chase'];
+        const next = order[(order.indexOf(activeRaceCam) + 1) % order.length];
+        applyRaceCamera(next);
+        showToast(`QA CAMERA · ${next.toUpperCase()}`, 'info', 1600);
+      } else if (util === 'close-hub') {
+        closeQaPanel();
+        document.getElementById('drawer-team')?.classList.remove('hidden');
+      } else if (util === 'reset-career') {
+        debugCircuitOverride = 'auto';
+        closeQaPanel();
+        gameMenu?.resetCareer();
+        syncCircuitRuntime();
+        showToast('DEV QA · CAREER RESET → R4 BAHRAIN', 'info', 2600);
+      }
+      syncUI();
+    });
+  });
+}
 
 // Top-right drawers (Car Livery / Team HQ) share the HUD panel controller (02-panels):
 // same trigger closes, another trigger switches, track tap or Escape closes, aria-expanded stays synced.
@@ -8359,16 +8648,51 @@ document.querySelectorAll('.close-drawer').forEach((btn) => {
   });
 });
 
-// Quick race menu DEV group (03-menu): keep the debug shortcuts in dev sessions, hide them on
-// release builds. Append `?dev` to the URL to reach them in a release build.
-const menuDevEnabled =
-  ((import.meta as { env?: { DEV?: boolean } }).env?.DEV ?? false) ||
-  new URLSearchParams(window.location.search).has('dev');
-document.getElementById('hud-menu-dev')?.classList.toggle('hidden', !menuDevEnabled);
+// Quick race menu DEV group (03-menu): completely stripped in Beta builds (?dev disabled).
+if (__IS_DEV_BUILD__) {
+  const menuDevEnabled =
+    ((import.meta as { env?: { DEV?: boolean } }).env?.DEV ?? false) ||
+    new URLSearchParams(window.location.search).has('dev') ||
+    __IS_DEV_BUILD__;
+  document.getElementById('hud-menu-dev')?.classList.toggle('hidden', !menuDevEnabled);
 
-// DEV shortcuts that restart/preview the session close the menu so the track view is visible again.
-document.getElementById('dev-reset-start-btn')?.addEventListener('click', () => hudPanels.close());
-document.getElementById('dev-finish-anim-btn')?.addEventListener('click', () => hudPanels.close());
+  // DEV shortcuts that restart/preview the session close the menu so the track view is visible again.
+  document.getElementById('dev-reset-start-btn')?.addEventListener('click', () => hudPanels.close());
+  document.getElementById('dev-finish-anim-btn')?.addEventListener('click', () => hudPanels.close());
+}
+
+// Version badges & offline Bug Report (available in both Dev and Beta)
+initErrorLogger();
+const hubVerEl = document.getElementById('hub-ver-badge');
+if (hubVerEl) hubVerEl.textContent = APP_VERSION_BADGE;
+const hudVerEl = document.getElementById('hud-menu-ver');
+if (hudVerEl) hudVerEl.textContent = APP_VERSION_BADGE;
+
+async function handleOpenBugReport() {
+  hudPanels.close();
+  const st = getCareerState();
+  const round = getRound(activeRoundNumber);
+  const teamShort = st.customTeam?.short ?? st.playerTeamId;
+  const teamName = st.customTeam?.name ?? getTeamById(teamShort).name;
+  const text = buildBugReportText({
+    teamName,
+    teamShort,
+    seasonYear: st.seasonYear,
+    roundNumber: activeRoundNumber,
+    totalRounds: CALENDAR_ROUND_COUNT,
+    gpName: round.gp,
+    sessionId: weekend.getMeta().id,
+    raceView: raceViewPref,
+  });
+  const copied = await copyTextToClipboard(text);
+  openBugReportModal(text, copied);
+}
+document.getElementById('hub-bug-btn')?.addEventListener('click', () => {
+  void handleOpenBugReport();
+});
+document.getElementById('hud-bug-btn')?.addEventListener('click', () => {
+  void handleOpenBugReport();
+});
 
 // Livery & Sponsor Live Editor
 const LIVERY_PRESETS: Record<string, LiveryConfig> = {
@@ -8631,6 +8955,7 @@ let hubAlertsCleared = false;
 setInterval(() => {
   // Drain even behind a modal so a paused or hidden session never catches up in one tick.
   const elapsedSimSeconds = sceneCtrl.consumeSimSeconds();
+  syncSetupClockHold();
   if (portrait.matches || document.hidden) return;
   if (gameMenu?.hasLiveSession()) {
     hubAlertsCleared = false;

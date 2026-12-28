@@ -2,6 +2,7 @@
 import { development, diagram } from '../../career-preview/development.js';
 import '../../career-preview/development.css';
 import { getActiveSaveSlotMeta } from '../sim/saveSlots';
+import { exportJsonFile } from './saveExport';
 import { getLocalProfileName } from './startGate';
 import { reveal } from './motion';
 import {
@@ -1582,7 +1583,7 @@ export function createGameMenu(opts: GameMenuOptions) {
     if (rating >= 88) return { label: 'TITLE CONTENDER', cls: 'tier-top' };
     if (rating >= 80) return { label: 'UPPER MIDFIELD', cls: 'tier-upper' };
     if (rating >= 75) return { label: 'MIDFIELD', cls: 'tier-mid' };
-    return { label: 'NEWCOMER', cls: 'tier-back' };
+    return { label: 'BACKMARKER', cls: 'tier-back' };
   }
 
   function renderModeATeamPicker(): string {
@@ -2271,7 +2272,7 @@ export function createGameMenu(opts: GameMenuOptions) {
       <div class="hm-kv-list">
         <div><span>Setup Confidence</span><b>C1 ${wkSum.verSetupPct}% · C2 ${wkSum.norSetupPct}%</b></div>
         <div><span>Next Session</span><b>${wkSum.sessionId} · ${round.dates} · R${round.round}/${CALENDAR_ROUND_COUNT}</b></div>
-        <div><span>3D Circuit</span><b>${round.is3dReady ? `${esc(round.circuit.toUpperCase())} 1:1 READY` : 'BAHRAIN 1:1 (NEXT: MULTI-CIRCUIT)'}</b></div>
+        <div><span>3D Circuit</span><b>${round.is3dReady ? `${esc(round.circuit.toUpperCase())} 1:1 READY` : 'Sirkuit 3D menyusul, memakai trek Bahrain'}</b></div>
       </div>
       ${opts.getTyreAllocationHtml ? `<div class="hm-tyre-alloc">${opts.getTyreAllocationHtml()}</div>` : ''}
       ${
@@ -2618,15 +2619,7 @@ export function createGameMenu(opts: GameMenuOptions) {
   }
 
   function triggerSaveSlotDownload(filename: string, json: string): void {
-    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    exportJsonFile(filename, json);
   }
 
   /** TASK-24: Hub Settings — toggle & program Pre-Season Testing 3 hari Bahrain (H-3 s.d. H-1 GP pembuka). */
@@ -4807,7 +4800,7 @@ export function createGameMenu(opts: GameMenuOptions) {
         <div><span>Board Confidence</span><b class="${fired ? 'hm-txt-red' : 'cyan'}">${Math.round(state.boardConfidence)}%</b></div>
         <div><span>Ambang Pemecatan</span><b>0% → tawaran melatih tim lain (bukan game over)</b></div>
         <div><span>Pemecatan Karier</span><b>${pressure.dismissals}×</b></div>
-        <div><span>Promosi Tim Besar</span><b>Overachieve tim kecil (rating ≤ 82) finis 3 besar → kontrak baru akhir musim</b></div>
+        <div><span>Promosi Tim Besar</span><b>Bawa tim kecil (rating ≤ 82) finis 3 besar → tawaran di akhir musim</b></div>
       </div>
       ${fired ? '<div class="hm-ot-warn">Board Confidence 0% — Board memecatmu. Terima salah satu tawaran tim di bawah untuk bangkit.</div>' : ''}
       ${offerRows ? `<div class="hm-table-list">${offerRows}</div>` : '<div class="hm-ot-note">Belum ada tawaran tim. Jaga Board Confidence di atas 0% atau overachieve bersama tim kecil untuk mendapat kontrak tim besar di akhir musim.</div>'}
@@ -4832,12 +4825,12 @@ export function createGameMenu(opts: GameMenuOptions) {
           ${state.capSanction ? `<div><span>Putusan FIA</span><b>${esc(state.capSanction.summary)}</b></div>` : ''}
           <div><span>Long-Term Objective</span><b>Constructors' Champion</b></div>
           <div><span>Team Reputation</span><b>${Math.round(state.teamReputation)} / 100</b></div>
-          <div><span>Sponsor Trust</span><b>${sponsorBits.length ? esc(sponsorBits.join(' · ')) : 'NO ACTIVE SPONSOR'}</b></div>
-          <div><span>Cost Cap Compliance</span><b class="${cap.overCap ? 'hm-txt-red' : 'cyan'}">${cap.overCap ? `BREACH · $${cap.overageM.toFixed(2)}M OVER` : `COMPLIANT · $${cap.remainingM.toFixed(1)}M headroom`}</b></div>
+          <div><span>Sponsor Trust</span><b>${sponsorBits.length ? esc(sponsorBits.join(' · ')) : 'Belum ada sponsor'}</b></div>
+          <div><span>Cost Cap Compliance</span><b class="${cap.overCap ? 'hm-txt-red' : 'cyan'}">${cap.overCap ? `Lewat $${cap.overageM.toFixed(2)}M` : `Aman · sisa $${cap.remainingM.toFixed(1)}M`}</b></div>
           <div><span>Rookie FP1 Mandatory</span><b>C1 ${state.rookieFp1Counts[0]}/2 · C2 ${state.rookieFp1Counts[1]}/2</b></div>
-          <div><span>Active FIA Ruleset</span><b>${ACTIVE_REGULATIONS.label} (Developer-Locked)</b></div>
+          <div><span>Active FIA Ruleset</span><b>${ACTIVE_REGULATIONS.label}</b></div>
           <div><span>Race Distance / Pit Limit</span><b>${ACTIVE_REGULATIONS.race.targetDistanceKm} km · ${ACTIVE_REGULATIONS.pitLane.speedLimitKmh} km/h</b></div>
-          <div><span>Dry Compound Rule</span><b>Min ${ACTIVE_REGULATIONS.tyres.minDryCompounds} Dry Compounds</b></div>
+          <div><span>Dry Compound Rule</span><b>Pakai minimal ${ACTIVE_REGULATIONS.tyres.minDryCompounds} jenis</b></div>
         </div>
         ${
           cap.overCap

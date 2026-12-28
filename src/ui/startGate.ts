@@ -11,6 +11,7 @@ import {
   type SaveSlotId,
   type SaveSlotMeta,
 } from '../sim/saveSlots';
+import { exportJsonFile } from './saveExport';
 
 const ACCOUNT_KEY = 'f1manager2026.account.v1';
 const SKIP_START_GATE_FLAG = 'f1m.skipStartGateOnce';
@@ -52,15 +53,7 @@ function fmtBalanceM(balanceUsd: number): string {
 }
 
 function triggerJsonDownload(filename: string, json: string): void {
-  const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  exportJsonFile(filename, json);
 }
 
 function readStoredProfile(): LocalProfile | null {

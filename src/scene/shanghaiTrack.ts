@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isLightLoad } from './lightLoad';
 import {
   GARAGE_BAY_SPAN_M,
   buildTeamGarageBays,
@@ -66,9 +67,9 @@ const POND_Y = GROUND_Y + 0.08;
 // ---------------------------------------------------------------- Procedural Crisp Mobile Textures
 function canvasTex(w: number, h: number, draw: (ctx: CanvasRenderingContext2D) => void) {
   const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
-  draw(c.getContext('2d')!);
+  c.width = isLightLoad() ? 1 : w;
+  c.height = isLightLoad() ? 1 : h;
+  if (!isLightLoad()) draw(c.getContext('2d')!);
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;

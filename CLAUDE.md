@@ -21,7 +21,7 @@ node scratch/full-race-audit.mjs --circuit=<id>   # default Bahrain; target 4/4 
 
 ## Peta Modul
 - `src/config/` — Kalender 2026 (`calendar2026.ts`), naming mode, regulasi developer-only (`regulations.ts`).
-- `src/data/` — Database statis 109 pembalap, 51 Car Engineer, 35 Race Engineer, 24 sponsor, 11 tim.
+- `src/data/` — Database statis 113 pembalap, 53 Car Engineer, 35 Race Engineer, 24 sponsor, 11 tim.
 - `src/sim/` — Fisika, AI CMA-ES 27 gen, 16 `*Geometry.ts`, `careerState.ts`, `careerClock.ts`, `carDevelopment.ts`, `aiTeamPrincipal.ts`, `fastSessionSim.ts`, dll.
 - `src/scene/` — 16 `*Track.ts`, `circuitTracks.ts`, `trackShared.ts`, `pitTiming.ts`, `pitCrew.ts`, `f1Car2026.ts`, `podiumCeremony.ts`, `raceScene.ts`.
 - `src/ui/` — `gameMenu.ts` (Hub 12 tab + wizard), `hudPanels.ts`, `hubRaceAlerts.ts`, `startGate.ts`, `landscape.ts`.

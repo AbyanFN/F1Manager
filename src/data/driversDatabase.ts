@@ -165,7 +165,7 @@ const DRIVERS_RAW: DriverRaw[] = [
   // ===== 1. F1 ACTIVE GRID (22 drivers — 1:1 with real 2026 F1 grid & src/main.ts) =====
   // MER — Mercedes-AMG Petronas F1 Team
   ['george_russell', 'RUS', 'George Russell', 'GBR', 28, 'F1', 'F1 · Mercedes-AMG', 'MER', null, 63, 91, 93, 92, 90, 90, 86, 48, 22, 2028, 68],
-  ['kimi_antonelli', 'ANT', 'Kimi Antonelli', 'ITA', 19, 'F1', 'F1 · Mercedes-AMG', 'MER', null, 12, 92, 96, 94, 91, 89, 88, 44, 14, 2029, 75],
+  ['kimi_antonelli', 'ANT', 'Kimi Antonelli', 'ITA', 19, 'F1', 'F1 · Mercedes-AMG', 'MER', null, 12, 84, 96, 90, 82, 82, 88, 44, 14, 2029, 75],
   // FER — Scuderia Ferrari HP
   ['charles_leclerc', 'LEC', 'Charles Leclerc', 'MON', 28, 'F1', 'F1 · Scuderia Ferrari', 'FER', null, 16, 90, 94, 93, 88, 87, 92, 50, 32, 2029, 110],
   ['lewis_hamilton', 'HAM', 'Lewis Hamilton', 'GBR', 41, 'F1', 'F1 · Scuderia Ferrari', 'FER', null, 44, 90, 90, 89, 92, 92, 96, 58, 38, 2027, 60],
@@ -174,18 +174,18 @@ const DRIVERS_RAW: DriverRaw[] = [
   ['isack_hadjar', 'HAD', 'Isack Hadjar', 'FRA', 21, 'F1', 'F1 · Red Bull Racing', 'RBR', null, 6, 83, 90, 85, 82, 81, 76, 42, 6, 2028, 22],
   // MCL — McLaren Mastercard F1 Team
   ['lando_norris', 'NOR', 'Lando Norris', 'GBR', 26, 'F1', 'F1 · McLaren F1 Team', 'MCL', null, 1, 91, 93, 92, 90, 90, 93, 50, 28, 2027, 78],
-  ['oscar_piastri', 'PIA', 'Oscar Piastri', 'AUS', 25, 'F1', 'F1 · McLaren F1 Team', 'MCL', null, 81, 88, 93, 88, 89, 88, 85, 46, 16, 2028, 62],
+  ['oscar_piastri', 'PIA', 'Oscar Piastri', 'AUS', 25, 'F1', 'F1 · McLaren F1 Team', 'MCL', null, 81, 90, 94, 91, 90, 90, 85, 46, 16, 2028, 62],
   // RBS — Visa Cash App Racing Bulls
-  ['liam_lawson', 'LAW', 'Liam Lawson', 'NZL', 24, 'F1', 'F1 · Racing Bulls', 'RBS', null, 30, 82, 87, 83, 83, 80, 74, 42, 6, 2027, 22],
-  ['arvid_lindblad', 'LIN', 'Arvid Lindblad', 'GBR', 18, 'F1', 'F1 · Racing Bulls', 'RBS', 'Red Bull Junior', 41, 80, 91, 83, 79, 79, 76, 40, 2.5, 2027, 10],
+  ['liam_lawson', 'LAW', 'Liam Lawson', 'NZL', 24, 'F1', 'F1 · Racing Bulls', 'RBS', null, 30, 79, 86, 80, 80, 78, 74, 42, 6, 2027, 22],
+  ['arvid_lindblad', 'LIN', 'Arvid Lindblad', 'GBR', 18, 'F1', 'F1 · Racing Bulls', 'RBS', 'Red Bull Junior', 41, 74, 90, 78, 73, 72, 76, 40, 2.5, 2027, 10],
   // ALP — BWT Alpine F1 Team
   ['pierre_gasly', 'GAS', 'Pierre Gasly', 'FRA', 30, 'F1', 'F1 · Alpine F1 Team', 'ALP', null, 10, 83, 86, 83, 84, 83, 79, 45, 11, 2027, 35],
-  ['franco_colapinto', 'COL', 'Franco Colapinto', 'ARG', 23, 'F1', 'F1 · Alpine F1 Team', 'ALP', 'Alpine Academy', 43, 80, 87, 82, 80, 80, 84, 42, 3.5, 2027, 12],
+  ['franco_colapinto', 'COL', 'Franco Colapinto', 'ARG', 23, 'F1', 'F1 · Alpine F1 Team', 'ALP', 'Alpine Academy', 43, 76, 86, 78, 76, 75, 84, 42, 3.5, 2027, 12],
   // HAA — Haas F1 Team
   ['esteban_ocon', 'OCO', 'Esteban Ocon', 'FRA', 29, 'F1', 'F1 · Haas F1 Team', 'HAA', null, 31, 81, 85, 81, 82, 81, 73, 44, 8, 2026, 20],
   ['oliver_bearman', 'BEA', 'Oliver Bearman', 'GBR', 21, 'F1', 'F1 · Haas F1 Team', 'HAA', null, 87, 80, 90, 82, 79, 80, 76, 42, 4, 2028, 16],
-  // AUD — Revolut Audi F1 Team
-  ['nico_hulkenberg', 'HUL', 'Nico Hülkenberg', 'GER', 38, 'F1', 'F1 · Audi F1 Team', 'AUD', null, 27, 82, 84, 83, 82, 84, 75, 48, 8, 2026, 16],
+  // AUD — Audi Revolut F1 Team
+  ['nico_hulkenberg', 'HUL', 'Nico Hülkenberg', 'GER', 38, 'F1', 'F1 · Audi F1 Team', 'AUD', null, 27, 84, 85, 85, 84, 85, 75, 48, 8, 2026, 16],
   ['gabriel_bortoleto', 'BOR', 'Gabriel Bortoleto', 'BRA', 21, 'F1', 'F1 · Audi F1 Team', 'AUD', null, 5, 80, 90, 82, 80, 81, 78, 42, 4, 2028, 20],
   // WIL — Williams F1 Team
   ['carlos_sainz', 'SAI', 'Carlos Sainz', 'ESP', 31, 'F1', 'F1 · Williams Racing', 'WIL', null, 55, 85, 88, 85, 86, 87, 82, 49, 15, 2027, 45],
@@ -196,11 +196,11 @@ const DRIVERS_RAW: DriverRaw[] = [
   // CAD — Cadillac F1 Team
   ['sergio_perez', 'PER', 'Sergio Pérez', 'MEX', 36, 'F1', 'F1 · Cadillac F1 Team', 'CAD', null, 11, 81, 83, 80, 83, 86, 85, 46, 10, 2027, 24],
   ['valtteri_bottas', 'BOT', 'Valtteri Bottas', 'FIN', 36, 'F1', 'F1 · Cadillac F1 Team', 'CAD', null, 77, 80, 82, 80, 79, 85, 78, 47, 7, 2027, 14],
-  // ===== 2. F1_RESERVE / FREE AGENTS (10 drivers) =====
-  ['yuki_tsunoda', 'TSU', 'Yuki Tsunoda', 'JPN', 26, 'F1_RESERVE', 'F1 Reserve · Red Bull Racing', null, 'Red Bull Junior', 22, 81, 85, 82, 80, 79, 74, 43, 6, 2026, 15],
-  ['jack_doohan', 'DOO', 'Jack Doohan', 'AUS', 23, 'F1_RESERVE', 'Free Agent · ex-Alpine F1', null, null, 7, 77, 85, 78, 76, 77, 70, 41, 2.5, 2026, 6],
+  // ===== 2. F1_RESERVE / FREE AGENTS (10 drivers, 4 lagi di bagian 7) =====
+  ['yuki_tsunoda', 'TSU', 'Yuki Tsunoda', 'JPN', 26, 'F1_RESERVE', 'F1 Reserve · Red Bull & Racing Bulls', null, 'Red Bull Junior', 22, 81, 85, 82, 80, 79, 74, 43, 6, 2026, 15],
+  ['jack_doohan', 'DOO', 'Jack Doohan', 'AUS', 23, 'F1_RESERVE', 'F1 Reserve · Haas', null, null, 7, 77, 85, 78, 76, 77, 70, 41, 2.5, 2026, 6],
   ['zhou_guanyu', 'ZHO', 'Zhou Guanyu', 'CHN', 27, 'F1_RESERVE', 'F1 Reserve · Cadillac F1 Team', null, null, 24, 76, 82, 77, 77, 79, 85, 46, 1.8, 2026, 4, 'ZHOU'],
-  ['leonardo_fornaroli', 'FOR', 'Leonardo Fornaroli', 'ITA', 21, 'F1_RESERVE', 'F1 Reserve · Ferrari', null, 'Ferrari Driver Academy', 35, 75, 87, 78, 75, 76, 70, 40, 1.0, 2026, 3],
+  ['leonardo_fornaroli', 'FOR', 'Leonardo Fornaroli', 'ITA', 21, 'F1_RESERVE', 'F1 Reserve · McLaren', null, 'McLaren Academy', 35, 75, 87, 78, 75, 76, 70, 40, 1.0, 2026, 3],
   ['luke_browning', 'BRO', 'Luke Browning', 'GBR', 24, 'F1_RESERVE', 'F1 Reserve · Williams', null, 'Williams Academy', 34, 74, 84, 76, 75, 76, 68, 40, 0.9, 2026, 3],
   ['jak_crawford', 'CRA', 'Jak Crawford', 'USA', 21, 'F1_RESERVE', 'F1 Reserve · Aston Martin', null, 'Aston Martin Academy', 36, 74, 86, 77, 74, 74, 72, 40, 0.9, 2026, 3],
   ['felipe_drugovich', 'DRU', 'Felipe Drugovich', 'BRA', 26, 'F1_RESERVE', 'Free Agent · ex-Aston Martin', null, null, 37, 76, 83, 77, 78, 78, 70, 48, 1.5, 2026, 4],
@@ -234,7 +234,7 @@ const DRIVERS_RAW: DriverRaw[] = [
   ['emerson_fittipaldi_jr', 'FIT', 'Emerson Fittipaldi Jr.', 'BRA', 19, 'F2', 'FIA F2 · DAMS', null, null, 74, 64, 84, 68, 65, 66, 66, 22, 0.25, 2026, 0.75],
   // ===== 4. F3 — FIA FORMULA 3 (22 drivers) =====
   ['ugo_ugochukwu', 'UGO', 'Ugo Ugochukwu', 'USA', 18, 'F3', 'FIA F3 · Prema', null, 'McLaren Academy', 75, 66, 87, 70, 65, 66, 64, 22, 0.22, 2026, 0.5],
-  ['freddie_slater', 'SLA', 'Freddie Slater', 'GBR', 17, 'F3', 'FIA F3 · Prema', null, 'Mercedes Junior', 76, 68, 89, 72, 67, 67, 66, 24, 0.25, 2026, 0.6],
+  ['freddie_slater', 'SLA', 'Freddie Slater', 'GBR', 17, 'F3', 'FIA F3 · Prema', null, 'Audi Academy', 76, 68, 89, 72, 67, 67, 66, 24, 0.25, 2026, 0.6],
   ['tuukka_taponen', 'TAP', 'Tuukka Taponen', 'FIN', 19, 'F3', 'FIA F3 · ART Grand Prix', null, 'Ferrari Driver Academy', 77, 66, 86, 70, 66, 66, 60, 22, 0.22, 2026, 0.5],
   ['theophile_nael', 'NAE', 'Théophile Naël', 'FRA', 19, 'F3', 'FIA F3 · Campos', null, 'Alpine Academy', 78, 65, 85, 69, 65, 65, 58, 21, 0.2, 2026, 0.45],
   ['brando_badoer', 'BAD', 'Brando Badoer', 'ITA', 18, 'F3', 'FIA F3 · Prema', null, 'Ferrari Driver Academy', 79, 63, 84, 68, 63, 64, 60, 18, 0.18, 2026, 0.4],
@@ -292,6 +292,11 @@ const DRIVERS_RAW: DriverRaw[] = [
   ['nina_gademan', 'GAD', 'Nina Gademan', 'NED', 20, 'F1_ACADEMY', 'F1 Academy · Alpine', null, 'Alpine Academy', 125, 57, 78, 61, 56, 57, 68, 9, 0.18, 2026, 0.4],
   ['emma_felbermayr', 'FEL', 'Emma Felbermayr', 'AUT', 18, 'F1_ACADEMY', 'F1 Academy · Audi', null, 'Audi Academy', 126, 55, 76, 59, 54, 55, 66, 7, 0.16, 2026, 0.35],
   ['luna_fluxa', 'FLU', 'Luna Fluxà', 'ESP', 16, 'F1_ACADEMY', 'F1 Academy · Mercedes', null, 'Mercedes Junior', 127, 52, 74, 56, 51, 52, 64, 4, 0.14, 2026, 0.3],
+  // ===== 7. F1 RESERVE tambahan awal 2026 — di akhir agar urutan (temperamen, gaya) driver lain tidak bergeser =====
+  ['antonio_giovinazzi', 'GIO', 'Antonio Giovinazzi', 'ITA', 32, 'F1_RESERVE', 'F1 Reserve · Ferrari', null, null, 99, 76, 78, 77, 76, 77, 68, 44, 1.5, 2026, 4],
+  ['frederik_vesti', 'VES', 'Frederik Vesti', 'DEN', 24, 'F1_RESERVE', 'F1 Reserve · Mercedes', null, 'Mercedes Junior', 42, 74, 82, 76, 74, 75, 62, 40, 0.9, 2026, 3],
+  ['ayumu_iwasa', 'IWA', 'Ayumu Iwasa', 'JPN', 24, 'F1_RESERVE', 'F1 Reserve · Racing Bulls', null, 'Red Bull Junior', 40, 75, 83, 77, 74, 75, 66, 40, 0.9, 2026, 3],
+  ['stoffel_vandoorne', 'VAN', 'Stoffel Vandoorne', 'BEL', 33, 'F1_RESERVE', 'F1 Reserve · Aston Martin', null, null, 47, 75, 77, 76, 75, 78, 64, 42, 1.2, 2026, 3],
 ];
 
 /**
@@ -335,6 +340,10 @@ const DRIVER_PARODY_NAMES: Record<string, [string, string, string]> = {
   pato_oward: ["Pato O'Watch", "O'WATCH", 'OWT'],
   ryo_hirakawa: ['Ryo Hirokawa', 'HIROKAWA', 'HRK'],
   paul_aron: ['Paul Aaronson', 'AARONSON', 'ARN'],
+  antonio_giovinazzi: ['Antonio Giovinetti', 'GIOVINETTI', 'GVT'],
+  frederik_vesti: ['Frederik Vestergo', 'VESTERGO', 'VTG'],
+  ayumu_iwasa: ['Ayumu Iwasaka', 'IWASAKA', 'IWK'],
+  stoffel_vandoorne: ['Stoffel Vandorp', 'VANDORP', 'VDP'],
 };
 
 const REAL_DRIVER_CODES = new Set(DRIVERS_RAW.map((r) => r[1].toUpperCase()));

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isLightLoad } from './lightLoad';
 import type { PitLaneInfo } from './bahrainTrack';
 import { inPitArc, pitQueueOutM, pitScParkT, pitSpeedCapKmh, pitTrackSide, pitTurnWindowM } from './pitTiming';
 
@@ -40,9 +41,10 @@ export function canvasTex(
   opts?: { repeat?: boolean; anisotropy?: number },
 ): THREE.CanvasTexture {
   const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
-  draw(c.getContext('2d')!);
+  // Mode 2D penuh tidak menampilkan trek 3D, jadi teksturnya (20-30 MB per sirkuit) tidak dibuat.
+  c.width = isLightLoad() ? 1 : w;
+  c.height = isLightLoad() ? 1 : h;
+  if (!isLightLoad()) draw(c.getContext('2d')!);
   const tex = new THREE.CanvasTexture(c);
   if (opts?.repeat !== false) {
     tex.wrapS = THREE.RepeatWrapping;

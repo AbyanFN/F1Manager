@@ -8,7 +8,7 @@ export type PitLaneTiming = Pick<PitLaneInfo, 'entryT' | 'wallStartT' | 'wallEnd
 };
 
 export type PitSpeedZone = PitLaneTiming &
-  Pick<PitLaneInfo, 'speedLimitStartT' | 'speedLimitEndT' | 'workLaneStartT' | 'workLaneEndT'>;
+  Pick<PitLaneInfo, 'speedLimitStartT' | 'speedLimitEndT' | 'workLaneStartT' | 'workLaneEndT' | 'approachSpeedKmh' | 'exitBendT' | 'exitBendEndT' | 'exitBendSpeedKmh'>;
 
 /** Normalises any lap-time fraction into [0, 1). */
 export const wrapPitT = (t: number): number => ((t % 1) + 1) % 1;
@@ -43,11 +43,17 @@ export const PIT_TURN_LAT_C = 15.5;
 export const PIT_TURN_LAT_ACC = 30;
 export const PIT_TURN_LAT_JERK = 300;
 
-/** Max speed (km/h) at `t`: the limit between the FIA lines, a braking ramp before them, uncapped after. */
+/** Max speed (km/h) at `t`: the limit between the FIA lines, a braking ramp before them, uncapped after (except optional exit bends). */
 export const pitSpeedCapKmh = (lane: PitSpeedZone, t: number, lengthM: number, limitKmh: number): number => {
   const startT = lane.speedLimitStartT ?? lane.entryT;
   const endT = lane.speedLimitEndT ?? lane.exitT;
   if (inPitArc(startT, endT, t)) return limitKmh;
+  const bendEndT = lane.exitBendEndT ?? lane.exitT;
+  if (lane.exitBendT !== undefined && lane.exitBendSpeedKmh !== undefined && inPitArc(endT, bendEndT, t)) {
+    const bendMs = lane.exitBendSpeedKmh / 3.6;
+    const bendM = inPitArc(lane.exitBendT, bendEndT, t) ? 0 : pitFwdT(t, lane.exitBendT) * lengthM;
+    return Math.sqrt(bendMs * bendMs + 2 * 22 * bendM) * 3.6;
+  }
   let firstT = startT;
   if (lane.workLaneStartT !== undefined && lane.workLaneEndT !== undefined) {
     if (inPitArc(lane.workLaneStartT, lane.workLaneEndT, t)) return limitKmh;
@@ -57,7 +63,13 @@ export const pitSpeedCapKmh = (lane: PitSpeedZone, t: number, lengthM: number, l
   if (ahead > 0.5) return Infinity;
   const limitMs = limitKmh / 3.6;
   const brakeM = Math.max(0, ahead * lengthM - PIT_LINE_MARGIN_M);
-  return Math.sqrt(limitMs * limitMs + 2 * PIT_LINE_BRAKE_MS2 * brakeM) * 3.6;
+  const lineCap = Math.sqrt(limitMs * limitMs + 2 * PIT_LINE_BRAKE_MS2 * brakeM) * 3.6;
+  // Baku's entry narrows and changes direction before the official 80 km/h line.
+  // Brake to the wall, then follow the slower of the chicane and limiter envelopes.
+  if (lane.approachSpeedKmh === undefined) return lineCap;
+  const wallM = Math.max(0, (ahead - pitFwdT(lane.wallStartT, firstT)) * lengthM);
+  const approachMs = lane.approachSpeedKmh / 3.6;
+  return Math.min(lineCap, Math.sqrt(approachMs * approachMs + 2 * 22 * wallM) * 3.6);
 };
 
 /** Constant-deceleration approach speed (km/h) at `distM` metres before the pit box. */

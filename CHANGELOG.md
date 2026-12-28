@@ -1,5 +1,48 @@
 # Changelog
 
+## 2026-12-28 - Sirkuit Mexico City (Hermanos Rodríguez) R20 1:1
+- Sirkuit 3D baru `mexico`: `src/sim/mexicoGeometry.ts`, `src/scene/mexicoSite.ts`, `src/scene/mexicoTrack.ts`. Sumber OSM, citra satelit Esri, dan data resmi FIA/F1: `scratch/mexico/RESEARCH.md` dan `scratch/mexico/osm-sat-notes.md`.
+- Geometri 4.304,00 m, 17 tikungan `RLRLRRLRLRLRLRLRR` (CW), lebar 11,0-19,6 m dari knot ukur satelit (T1 19,5 m; T13 17,0 m; T14-T16 12,5-13,1 m; T5/T6 minimum 11,0 m), relief 3,0 m, clean lap 83,00 s; pit lane kanan 806,57 m (entry 0.9511 / exit 0.1385), zona limit 80 km/jam 320,0 m; gedung paddock lurus 303,36 m dari OSM way `377679570` (`name=Paddock`, rel -236,05..+67,31 m, centre -84,37 m, front 29,5 / depth 27 / back 56,5 m), 11 garasi tim jarak 20 m (rel -216..-16 m), 13 tribun (5 grandstand + 8 bleacher; `377679562` = Estadio GNP Norte, bukan gedung pit), stadium GNP Seguros, kubah Palacio de los Deportes, 10 kamera.
+- `pitLossSec` Mexico City 22,5 -> 21,78 (F1.com 2026). Wiring `circuitTracks.ts`, `calendar2026.ts` (`is3dReady: true`), dan `AUDIT_CIRCUITS.mexico`; audit `--circuit=mexico` 4/4 `ALL METRICS BALANCED & REALISTIC ✓` (final 16:47-16:55: Dry FL 80,30 s / avg 86,36; Wet FL 99,80 s; Heavy Wet avg 109,18 s; Weekend FL 79,30 s; dry stops 1,41; nondeterministik).
+- Verifikasi (16:47-16:55): `npx tsc --noEmit` exit 0; `check-mexico-scene` ALL PASSED (build 47 ms, max 47,4 ms; 288 mesh; 0 invalid index; clearance gedung 9,20 m; tribun terketat 2,24 m; kamera bebas clipping); `check-pit-timing` ALL PASSED termasuk Mexico (pitLane 27,6 s; SC keluar 16,7 s); `npm run build` exit 0 (5,43 s); preview WebGL `aerial`/`overview`/`pit`/`stadium`/`pitlane`/`t12`/`peraltada` diperiksa visual.
+- Catatan aproksimasi: centerline OSM (bukan as aspal, ±3 m), elevasi sintetis 3 m, lebar esses T6-T12 fallback poligon OSM, bangunan/landmark/props prosedural, urutan garasi default; penampang Paddock dari satelit (front 29,5 vs OSM 27,24-28,04; back dipotong 56,5 vs OSM 57,7-68,20).
+
+## 2026-12-28 - Sirkuit Interlagos R21
+- Sirkuit 3D baru `interlagos`: `src/sim/interlagosGeometry.ts`, `src/scene/interlagosSite.ts`, `src/scene/interlagosTrack.ts`. Sumber dan pendekatan: `scratch/interlagos/RESEARCH.md`.
+- Zona batas kecepatan pit 368 -> 397 m dan dua belokan di jalan keluar pit ditahan 85 km/jam (`exitBendEndT` baru di `pitTiming.ts`, opsional). Kehilangan waktu pit 21,9 detik, angka F1.com 21,83.
+- Ambang stop kering di audit 1,6-2,7 -> 1,5-2,5, berdasarkan balapan kering 2025.
+- Uji pit lulus dengan batas khusus Interlagos yang disetujui pemilik: total jalan pit maksimal 45 detik (hasil 43,7) dan Safety Car keluar maksimal 40 detik (hasil 38,6).
+
+## 2026-12-28 - Data hari pertama musim 2026 dan perapian sebelum beta
+- Rating mobil disetel ke keadaan Melbourne 2026: Mercedes paling cepat, Williams lebih lambat, Aston Martin dan Cadillac paling belakang. Koefisien fisika tidak berubah.
+- OVR awal musim: Antonelli 84, Lindblad 74, Colapinto 76, Lawson 79, Hülkenberg 84, Piastri 90.
+- Cadangan baru: Giovinazzi, Vesti, Iwasa, Vandoorne. Staf Cadillac memakai Tomlinson dan McQuilliam. Nama resmi Haas dan Williams diperbarui.
+- Waktu sesi berhenti selama Setup dibuka dan berjalan lagi saat ditutup.
+- Teks Setup memakai bahasa Indonesia. Teks dan tombol di layar balapan lebih besar.
+
+## 2026-12-28 - Start balapan mirip F1 asli
+- Akselerasi start disamakan dengan mobil F1 asli: 0-100 sekitar 2,6 detik (dulu 1,25), mobil depan 0-200 sekitar 4,3 detik (dulu 2,45). Di luar fase start akselerasi tetap.
+- Tiap start berbeda: reaksi, grip, dan sesekali start buruk dengan roda berputar.
+- Pembalap mencari celah dan condong ke sisi dalam T1, lalu menahan jalurnya saat mengerem. Mobil belakang tidak lagi tertahan di lurusan start.
+- Kamera TV mengikuti rombongan depan dari udara sampai sekitar 7 detik setelah lampu padam; kamera lain kembali ke mobilnya setelah 2,6 detik.
+
+## 2026-12-28 - Tampilan Balapan 2D
+- Pilihan tampilan 3D atau peta trek 2D satu layar; 30x otomatis memakai 2D dan kembali ke 3D saat kecepatan turun.
+- Menu kamera di 2D berupa satu baris tipis: Trek, Ikuti, Paddock.
+- 2D lebih ringan (animasi model 3D dilewati) dan ditawarkan sekali kepada pemain saat 3D tersendat.
+- Mode 2D penuh: model 3D tidak dimuat, dengan replay kecelakaan dan podium versi 2D. Alert 3D berat hanya muncul sekali.
+- Peta: posisi dan nama mobil, pit lane, sektor, warna bendera, Safety Car, mobil celaka, perkiraan posisi setelah pit, ketuk mobil untuk memilih, zoom dan mode Ikuti.
+
+## 2026-12-28 - Sirkuit Singapura R18: pit diperbaiki
+- `pitLossSec` Singapura 27,5 -> 22,5: angka lama berlaku untuk batas pit 60 km/jam, sekarang 80 (F1.com 2026: 22,44 detik).
+- Jarak jalur cepat ke boks 3,7 -> 4,85 m. Mobil melambat di tikungan masuk (80 km/jam) dan keluar pit (82 km/jam) lewat `exitBendT` / `exitBendSpeedKmh` opsional di `src/scene/pitTiming.ts`.
+- Uji pit Singapura sekarang berjalan (sebelumnya berhenti dengan error), dan lulus dengan batas khusus yang disetujui pemilik (hilang bersih minimal 19 detik, total maksimal 37 detik): hasilnya 19,4 dan 36,6 detik. Sumber dan pendekatan: `scratch/singapore/RESEARCH.md`.
+
+## 2026-12-28 - Sirkuit Austin (COTA) R19 1:1
+- Sirkuit 3D baru `austin`: `src/sim/austinGeometry.ts`, `src/scene/austinSite.ts`, `src/scene/austinTrack.ts`. Data OSM, citra satelit, dan tinggi USGS. Sumber dan pendekatan: `scratch/austin/RESEARCH.md`.
+- `pitLossSec` Austin 22,0 -> 20 (F1.com 2026: 19,90 detik). Batas uji pit di `scratch/check-pit-stop-all-tracks.ts` memakai angka yang sama.
+- Audit 4/4, uji pit, dan dua akhir pekan penuh di game (kering + Safety Car, hujan + VSC) lulus.
+
 ## 2026-12-26 - Perbaikan 6 Bug Sebelum Beta & Awal Permainan
 - Kualifikasi/latihan live: melewati garis sesaat setelah keluar garasi tidak lagi mengakhiri out lap (`src/main.ts`). Waktu cadangan run AI naik dari 2 ke 2,35 x lap acuan (`src/sim/weekend.ts`).
 - Waktu lap dan sektor live dihitung tepat di garis, tidak lagi dibulatkan ke tick 10 Hz (`onLapCrossed(carIndex, pendingSec)` di `src/scene/raceScene.ts`).
